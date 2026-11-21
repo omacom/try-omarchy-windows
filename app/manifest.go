@@ -16,13 +16,13 @@ const maxSumsBytes = 1 << 20
 // Variables so the signed test-launcher workflow can pin an isolated release
 // with -ldflags -X. Normal builds retain these production defaults.
 var (
-	defaultReleaseURL        = "https://github.com/omacom/try-omarchy-windows/releases/download/v0.15.0"
-	defaultSumsSHA256        = "b3ba68944b68545ca67b1b7d8278c6216d9320556b01a4befba8c5e311b76a50"
+	defaultReleaseURL        = "https://github.com/omacom/try-omarchy-windows/releases/download/v0.16.0"
+	defaultSumsSHA256        = "42dc247db20d0b620791f4b4365dca30d5fb8ee43cc637ecef5cb81a0c54242d"
 	defaultRuntimeReleaseURL = ""
 	defaultRuntimeSumsSHA256 = ""
 )
 
-//go:embed testdata/SHA256SUMS.v0.15.0
+//go:embed testdata/SHA256SUMS.v0.16.0
 var defaultSums []byte
 
 // releaseSums returns the embedded, authenticated manifest for the default
