@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.16.0 - 2026-11-28
 
 - Vulkan apps no longer freeze Omarchy. Closing one, such as vkcube or Zed,
   and then starting another could stop the whole guest, so the window,
