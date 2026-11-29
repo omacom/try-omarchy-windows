@@ -23,14 +23,17 @@ import (
 // CRLF corrupts the guest's base64 -d.
 
 type clipBridge struct {
-	mu                sync.Mutex
-	clipboardMu       sync.Mutex
-	writeMu           sync.Mutex
-	revision          uint64
-	prepareCancel     context.CancelFunc
-	authorizePeer     func(net.Conn) bool
-	readHost          func() (clipItem, clipboardReadStatus)
-	readPaths         func() ([]string, clipboardReadStatus)
+	mu            sync.Mutex
+	clipboardMu   sync.Mutex
+	writeMu       sync.Mutex
+	revision      uint64
+	prepareCancel context.CancelFunc
+	authorizePeer func(net.Conn) bool
+	readHost      func() (clipItem, clipboardReadStatus)
+	readPaths     func() ([]string, clipboardReadStatus)
+	// hostShareable says whether the Windows clipboard's owner allows the
+	// current copy to leave Windows; see clipboardHostPrivacy.
+	hostShareable     func() clipboardReadStatus
 	lastSequenceKnown bool
 	state             clipboardSyncState
 	pullConn          net.Conn
@@ -200,7 +203,16 @@ func (b *clipBridge) sendCurrentHost(conn net.Conn) {
 	if b.sequence != nil {
 		sequence = b.sequence()
 	}
-	paths, status := b.hostPaths()
+	// A copy its owner marked private (a password manager's, for example) is
+	// not read at all. Rejected consumes the sequence like any refused item.
+	var paths []string
+	status := clipboardReady
+	if b.hostShareable != nil {
+		status = b.hostShareable()
+	}
+	if status == clipboardReady {
+		paths, status = b.hostPaths()
+	}
 	var cur clipItem
 	if status == clipboardReady && negotiating {
 		b.clipboardMu.Unlock()

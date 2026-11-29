@@ -2,44 +2,26 @@
 
 package main
 
-import (
-	"fmt"
-	"net"
-	"sync/atomic"
-)
+import "net"
 
+// runHelloBridge serves Windows Hello requests from QEMU's authentication
+// chardev. It is optional: without its port Omarchy starts and signs in with
+// a password.
 func runHelloBridge() {
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", helloBridgePort))
+	listener, err := net.Listen("tcp", qemuBridgeAddress(helloBridgePort))
 	if err != nil {
-		fatal(uiTextWith("fatal.port.authentication", map[string]string{"port": fmt.Sprint(helloBridgePort)}))
+		message := uiTextWith("tray.port.authentication", map[string]string{"reason": optionalPortReason(helloBridgePort, err)})
+		logf("Windows Hello: %s (%v)", message, err)
+		showTrayNotice(uiText("tray.port.title"), message)
+		return
 	}
-	logf("Windows Hello: guest port listening on %d", helloBridgePort)
-	var active atomic.Bool
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				logf("Windows Hello: accept: %v", err)
-				return
-			}
-			// Only this launcher's QEMU may use the port. Any other local
-			// process, including one in another Windows session, could
-			// otherwise take the single slot or ask for prompts.
-			if pid, err := loopbackPeerPID(conn); err != nil || pid == 0 || pid != qemuPid.Load() {
-				logf("Windows Hello: refused a connection that is not from Omarchy's QEMU")
-				conn.Close()
-				continue
-			}
-			if !active.CompareAndSwap(false, true) {
-				conn.Close()
-				continue
-			}
-			go func() {
-				defer active.Store(false)
-				if err := serveHelloBridge(conn, approveHelloRequest); err != nil {
-					logf("Windows Hello: guest request rejected: %v", err)
-				}
-			}()
+	logf("Windows Hello: guest port listening on %s", listener.Addr())
+	// Only this launcher's QEMU chardev may ask for prompts or change the
+	// enrollment. The gate admits it by being QEMU's first connection, not by
+	// happening to hold the only slot; see serveQEMUBridge.
+	go acceptQEMUBridge(listener, "Windows Hello", func(conn net.Conn) {
+		if err := serveHelloBridge(conn, approveHelloRequest); err != nil {
+			logf("Windows Hello: guest request rejected: %v", err)
 		}
-	}()
+	})
 }

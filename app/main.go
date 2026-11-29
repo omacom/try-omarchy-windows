@@ -109,10 +109,56 @@ func logf(format string, a ...any) {
 	}
 }
 
+// flushEarlyLog writes the lines held while shell.log was not open.
+func flushEarlyLog() {
+	if logFile == nil {
+		return
+	}
+	for _, line := range earlyLog {
+		fmt.Fprintln(logFile, line)
+	}
+	earlyLog = nil
+}
+
+var (
+	// updateTransactionDir is the data folder whose pending update this
+	// launch is trying out; nil in every mode that does not start Omarchy.
+	updateTransactionDir atomic.Pointer[string]
+	// guestBootAttempted is set once QEMU has been started in this launch.
+	guestBootAttempted atomic.Bool
+)
+
+// excuseExitBeforeBoot runs on every way out of a launch. If QEMU was never
+// started, the launch says nothing about a pending update, so the next start
+// tries it again instead of rolling it back. counted exits are failures the
+// launcher reported itself; they are excused a limited number of times so a
+// new launcher that can never reach a boot is still rolled back.
+func excuseExitBeforeBoot(counted bool) {
+	if guestBootAttempted.Load() {
+		return
+	}
+	excuseUpdateExit(counted)
+}
+
+// excusePendingUpdates excuses a QEMU start that failed for a reason that
+// lies with this PC, not with the update, such as too little free memory.
+func excusePendingUpdates() { excuseUpdateExit(true) }
+
+func excuseUpdateExit(counted bool) {
+	dir := updateTransactionDir.Load()
+	if dir == nil {
+		return
+	}
+	if err := excuseEarlyExit(*dir, counted); err != nil {
+		logf("recording an exit before boot: %v", err)
+	}
+}
+
 // fatal shows a finished message, already in the launcher's language, and
 // exits. Messages come from the catalog: uiText or uiTextWith.
 func fatal(msg string) {
 	logf("FATAL %s", msg)
+	excuseExitBeforeBoot(true)
 	uiDone()
 	errorBox(msg)
 	os.Exit(1)
@@ -150,7 +196,7 @@ func main() {
 	removeDataOnCancel := false
 	defaultDir := filepath.Join(os.Getenv("LOCALAPPDATA"), defaultDataDirectoryName)
 	flag.StringVar(&cfg.dir, "dir", defaultDir, "Try Omarchy data directory (virtual machine, runtime, and settings)")
-	flag.StringVar(&cfg.winqEmu, "winq", `C:\WINQ-EMU`, "WINQ-EMU install path (GPU mode)")
+	registerRuntimeOverride(flag.CommandLine, cfg)
 	flag.StringVar(&cfg.share, "share", "", "Windows folder shared into Omarchy at /mnt/host and as ~/<folder name>")
 	flag.BoolVar(&cfg.fresh, "fresh", false, "start over and retain the previous writable disk for recovery")
 	flag.IntVar(&cfg.displays, "displays", 1, "number of guest displays (1 to 16)")
@@ -241,9 +287,8 @@ func main() {
 		if !explicitFlags["dir"] || cfg.portable || *openDevices || maintenance || *openSettings || *uninstall {
 			fatal(uiText("fatal.cli.usb_selection"))
 		}
-		qemu := filepath.Join(cfg.dir, "runtime", "bin", "qemu-system-x86_64w.exe")
-		external := filepath.Join(cfg.winqEmu, "bin", "qemu-system-x86_64w.exe")
-		if info, e := os.Stat(external); e == nil && info.Mode().IsRegular() {
+		qemu := filepath.Join(cfg.dir, "runtime", "bin", qemuExecutable)
+		if external, ok := externalRuntimeQEMU(cfg.winqEmu); ok {
 			qemu = external
 		}
 		if err := runUSBSelectionUI(cfg.dir, qemu); err != nil {
@@ -323,6 +368,12 @@ func main() {
 	// while the VM owns the lifecycle port.
 	if !*openSettings && !*diagnostics && !*applyLauncherUpdateFlag && !*applyLauncherRollbackFlag && !installWalkthrough {
 		runLifecycleListener()
+		// This process now owns the installation. A QEMU left behind by a
+		// launcher that died still has the disk and runtime open, so settle
+		// it before anything below reads or changes them.
+		if !settleOrphanedRuntime() {
+			return
+		}
 	}
 	if !cfg.portable {
 		resolved, moveErr := prepareMovedLocation(cfg.dir, !*openSettings && !*diagnostics && !*applyLauncherUpdateFlag && !*applyLauncherRollbackFlag && !installWalkthrough, *uninstall || *recoveryAction == "uninstall")
@@ -404,6 +455,11 @@ func main() {
 		} else if rollingBack {
 			return
 		}
+		// From here a pending update counts as started. A launch that ends
+		// before QEMU runs (a declined question, a cancelled repair) has not
+		// tested it and must not cause a rollback on the next start.
+		updateTransactionDir.Store(&cfg.dir)
+		defer excuseExitBeforeBoot(false)
 	}
 	if *recoveryAction != "" {
 		err := runRecoveryUI(cfg.dir, *recoveryAction)
@@ -602,12 +658,10 @@ func main() {
 	if err := os.MkdirAll(cfg.hostDir, 0o755); err != nil {
 		fatal(uiTextWith("fatal.host_state_directory", map[string]string{"error": err.Error()}))
 	}
+	consoleStderr := os.Stderr
 	logFile, _ = os.OpenFile(filepath.Join(cfg.vmDir, "shell.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if logFile != nil {
-		for _, line := range earlyLog {
-			fmt.Fprintln(logFile, line)
-		}
-		earlyLog = nil
+		flushEarlyLog()
 		// A windowsgui process has no console: an unhandled panic (any
 		// goroutine) writes its trace to stderr and vanishes. It happened - the
 		// shell died silently mid-session leaving QEMU orphaned. Route stderr
@@ -719,6 +773,8 @@ func main() {
 				if started, err := startStagedLauncherUpdate(cfg, manifest, os.Args[1:]); err != nil {
 					logf("staged update deferred: %v", err)
 				} else if started {
+					// The update state now belongs to the new launcher.
+					updateTransactionDir.Store(nil)
 					uiDone()
 					return
 				}
@@ -766,11 +822,12 @@ func main() {
 	}
 
 	// Machine setup the old bootstrap.ps1 handled: hypervisor on (may walk the
-	// user through one restart and exit), then a QEMU to run: C:\WINQ-EMU if
-	// present, otherwise the bundled runtime, downloaded when missing. Stock QEMU
-	// from the old bootstrap is only a fallback when the runtime cannot be set
-	// up, CPU rendering included: stock WHPX misses QMP at startup and wedges
-	// instead of exiting after a guest poweroff (docs/FINDINGS.md).
+	// user through one restart and exit), then a QEMU to run: the verified
+	// bundled runtime, downloaded when missing, unless the user named their own
+	// WINQ-EMU tree with -winq. Stock QEMU from the old bootstrap is only a
+	// fallback when the runtime cannot be set up, CPU rendering included: stock
+	// WHPX misses QMP at startup and wedges instead of exiting after a guest
+	// poweroff (docs/FINDINGS.md).
 	ensureWHP(cfg)
 	if finishSetupCancellation(cfg, checkSetupCancelled()) {
 		return
@@ -780,16 +837,16 @@ func main() {
 		return
 	}
 
-	const qemuExe = "qemu-system-x86_64w.exe"
+	const qemuExe = qemuExecutable
 	stockQemu := `C:\Program Files\qemu\` + qemuExe
 	_, stockErr := os.Stat(stockQemu)
 	haveStock := stockErr == nil && !cfg.portable && !snapshotRecovery && guestDisplayCount(cfg.displays) == 1
 	gpuRoot := ""
 	if !cfg.portable && !snapshotRecovery && guestDisplayCount(cfg.displays) == 1 {
-		_, err := os.Stat(filepath.Join(cfg.winqEmu, "bin", qemuExe))
-		if err == nil {
-			// A user-managed WINQ-EMU install stays under the user's control. Only
-			// the bundled runtime under cfg.dir participates in automatic updates.
+		if _, ok := externalRuntimeQEMU(cfg.winqEmu); ok {
+			// A WINQ-EMU tree named with -winq stays under the user's control.
+			// Only the bundled runtime under cfg.dir is verified and updated.
+			logf("runtime: using the WINQ-EMU tree given with -winq instead of the verified runtime")
 			gpuRoot = cfg.winqEmu
 		}
 	}
@@ -897,10 +954,19 @@ func main() {
 		}
 		fatal(uiTextWith("fatal.disk", map[string]string{"error": err.Error()}))
 	}
-	if unclean, err := previousGuestExitUnclean(cfg.dir); err != nil {
+	// An orphaned Omarchy this launch shut down cleanly did not lose anything,
+	// whatever its dead launcher last recorded.
+	if offer, err := offerSnapshotRecovery(cfg.dir); err != nil {
 		logf("could not read previous guest exit: %v", err)
-	} else if unclean && msgBox(uiText("shutdown.unclean_recovery"), mbYesNo|mbIconQuestion|mbDefbutton2) == idYes {
-		if err := runRecoveryUI(cfg.dir, "snapshots"); err != nil {
+	} else if offer && !orphanShutDownCleanly && msgBox(uiText("shutdown.unclean_recovery"), mbYesNo|mbIconQuestion|mbDefbutton2) == idYes {
+		// A restore moves the vm folder aside, which Windows refuses while
+		// this process holds shell.log open inside it.
+		resumeLog := suspendLogFile(&logFile, &os.Stderr, consoleStderr)
+		err := runRecoveryUI(cfg.dir, "snapshots")
+		resumeLog()
+		flushEarlyLog()
+		if err != nil {
+			logf("snapshot recovery: %v", err)
 			errorBox(err.Error())
 		}
 		return
@@ -1152,7 +1218,9 @@ func supervise(cfg *config, cmdline string) bool {
 		}
 		guestRuntimeGeneration.Add(1)
 		guestExitedCleanly.Store(false)
-		if err := recordGuestExit(cfg.dir, false, "running"); err != nil {
+		// Not "running" yet: a launch that fails or is cancelled before the
+		// guest is supervised must not look like an interrupted session.
+		if err := recordGuestExit(cfg.dir, false, guestExitStarting); err != nil {
 			logf("could not record guest start: %v", err)
 		}
 		if windowsSessionEnding.Load() {
@@ -1162,6 +1230,9 @@ func supervise(cfg *config, cmdline string) bool {
 			}
 			return false
 		}
+		// QEMU runs from here on. How this launch ends now says something
+		// about a pending update.
+		guestBootAttempted.Store(true)
 		err = proc.Start()
 		// QEMU inherits its own handle. Closing ours per attempt keeps retries
 		// and guest reboots from leaking one handle each.
@@ -1224,6 +1295,7 @@ func supervise(cfg *config, cmdline string) bool {
 						attempt--
 						break probe
 					}
+					excusePendingUpdates()
 					fatal(uiText("fatal.qemu.port"))
 				}
 				// The host refused nested virtualization for the partition
@@ -1259,6 +1331,8 @@ func supervise(cfg *config, cmdline string) bool {
 						logf("QEMU exited at startup - low memory, retrying with %d MiB", cfg.memMiB)
 						break probe
 					}
+					// Windows had no memory to spare. That is not the update's fault.
+					excusePendingUpdates()
 					fatal(uiText("fatal.memory"))
 				}
 				// Broken host GL (remote sessions, ancient drivers) kills the
@@ -1293,6 +1367,9 @@ func supervise(cfg *config, cmdline string) bool {
 		}
 		if qmp != nil {
 			guestUp.Store(true)
+			if err := recordGuestExit(cfg.dir, false, guestExitRunning); err != nil {
+				logf("could not record the running guest: %v", err)
+			}
 			if pref, e := loadUSBPreferences(cfg.dir); e != nil {
 				logf("USB choice not applied: %v", e)
 			} else if pref.Enabled {
@@ -1405,6 +1482,14 @@ func watch(cfg *config, qmp *qmpConn, exited <-chan error) bool {
 	procDown := false
 	movedBootPending := false
 	diskPauseNotified := false
+	cancelledStartup := false
+	defer clearDiskPause()
+	// A Retry answered after the previous guest was gone must not reach
+	// this one.
+	select {
+	case <-diskResumeRequests:
+	default:
+	}
 	// Cancel in the setup window, which stays up while Omarchy boots, shuts
 	// the guest down. Early in its boot the guest misses the power button, so
 	// it is pressed again once Omarchy reports that it is up; stopping it
@@ -1480,11 +1565,16 @@ func watch(cfg *config, qmp *qmpConn, exited <-chan error) bool {
 					guestCompositorHealth.power(time.Now(), false)
 				}
 			}
-			if diskFullPauseEvent(line) && !diskPauseNotified {
+			if status.Event == "RESUME" && diskPauseNotified {
+				diskPauseNotified = false
+				clearDiskPause()
+				logf("guest resumed after the disk pause")
+			}
+			if kind := diskPauseEvent(line, func() bool { return hostDriveFull(cfg.dir) }); kind != diskPauseNone && !diskPauseNotified {
+				// One failed write can report several requests; this is
+				// still a single pause until the guest resumes.
 				diskPauseNotified = true
-				message := uiText("tray.disk.paused")
-				logf("%s", message)
-				showTrayNotice(uiText("tray.disk.paused_title"), message)
+				reportDiskPause(cfg.dir, kind)
 			}
 			if paths, point, ok := droppedFilesEvent(line); ok {
 				logf("file drop: received %d item(s)", len(paths))
@@ -1496,9 +1586,16 @@ func watch(cfg *config, qmp *qmpConn, exited <-chan error) bool {
 				reason = r
 				cleanExit = cleanGuestShutdown(line)
 			}
+		case <-diskResumeRequests:
+			// The failed writes are retried when the guest continues. If the
+			// drive is still full QEMU pauses again and reports it again.
+			if err := qmp.writeLine(`{"execute":"cont"}`); err != nil {
+				logf("could not resume the guest after the disk pause: %v", err)
+			}
 		case <-setupCancelWake:
 			cancelBackgroundUpdate()
 			if stopDeadline == nil {
+				cancelledStartup = !postReady
 				guestCompositorHealth.stop()
 				logf("startup cancelled - shutting the guest down")
 				if err := qmp.writeLine(`{"execute":"system_powerdown"}`); err != nil {
@@ -1626,6 +1723,11 @@ drained:
 	if reason == "" && pendingReboot.Swap(false) {
 		reason = "reboot"
 	}
+	// Cancel during startup stops a guest that was not up yet. The user asked
+	// for that; it is not a session that was cut short.
+	if !cleanExit && cancelledStartup && !postReady && reason != "reboot" {
+		reason = guestExitCancelled
+	}
 	if err := recordGuestExit(cfg.dir, cleanExit, reason); err != nil {
 		logf("could not record guest exit: %v", err)
 	}
@@ -1657,6 +1759,11 @@ var (
 func runLifecycleListener() {
 	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", lifecyclePort))
 	if err != nil {
+		// Only a port someone is listening on can mean Try Omarchy is running.
+		// A port Windows has reserved is not a running copy.
+		if classifyPortBind(err) != portBindInUse {
+			fatal(portBindMessage(lifecyclePort, err))
+		}
 		if activateRunningInstance() {
 			os.Exit(0)
 		}

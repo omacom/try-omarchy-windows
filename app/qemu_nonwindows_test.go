@@ -311,13 +311,20 @@ func TestBuildQemuArgsUsesReconnectMSForTheCameraChardev(t *testing.T) {
 	if strings.Contains(args, "reconnect=") {
 		t.Fatalf("camera chardev uses the removed reconnect option: %s", args)
 	}
-	want := fmt.Sprintf("socket,id=cam0,host=127.0.0.1,port=%d,reconnect-ms=1000", cameraPort)
+	want := fmt.Sprintf("socket,id=cam0,host=127.0.0.2,port=%d,reconnect-ms=1000", cameraPort)
 	if !strings.Contains(args, want) {
 		t.Fatalf("camera chardev missing %q: %s", want, args)
 	}
-	hello := fmt.Sprintf("socket,id=hello0,host=127.0.0.1,port=%d,reconnect-ms=1000", helloBridgePort)
+	hello := fmt.Sprintf("socket,id=hello0,host=127.0.0.2,port=%d,reconnect-ms=1000", helloBridgePort)
 	if !strings.Contains(args, hello) || !strings.Contains(args, "virtserialport,chardev=hello0,name=dev.tryomarchy.authentication") {
 		t.Fatalf("authentication chardev missing: %s", args)
+	}
+	// 127.0.0.1 is where QEMU's user network delivers guest connections, so a
+	// bridge there is open to every guest process.
+	for _, id := range []string{"cam0", "hello0", "audio0"} {
+		if strings.Contains(args, "id="+id+",host=127.0.0.1") {
+			t.Fatalf("%s bridge is reachable from the guest network: %s", id, args)
+		}
 	}
 }
 
@@ -345,7 +352,7 @@ func TestBuildQemuArgsUsesConfiguredDiskFormat(t *testing.T) {
 		audio:      "none",
 	}
 	args := strings.Join(buildQemuArgs(cfg, "root=/dev/vda"), " ")
-	if !strings.Contains(args, "file=/usb/data/vm/disk.qcow2,format=qcow2,if=virtio") {
+	if !strings.Contains(args, "file=/usb/data/vm/disk.qcow2,format=qcow2,if=virtio,werror=stop ") {
 		t.Fatalf("configured disk format missing from QEMU args: %s", args)
 	}
 }

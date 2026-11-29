@@ -12,6 +12,19 @@ import (
 const endSessionBudget = 10 * time.Second
 const guestExitFilename = "guest-exit.json"
 
+// Reasons recorded with clean=false that are not an interrupted session.
+const (
+	// QEMU has been launched but is not under supervision yet. A launch that
+	// ends here (startup failure, Cancel in the first seconds) never ran the
+	// user's session.
+	guestExitStarting = "starting"
+	// The user cancelled startup and the guest was stopped before it was up.
+	guestExitCancelled = "startup-cancelled"
+	// The guest is up and supervised; this stays on disk if it never reports
+	// a shutdown.
+	guestExitRunning = "running"
+)
+
 type guestExitRecord struct {
 	Clean  bool      `json:"clean"`
 	Reason string    `json:"reason"`
@@ -69,7 +82,25 @@ func previousGuestExitUnclean(dir string) (bool, error) {
 	if err := json.Unmarshal(data, &record); err != nil {
 		return false, err
 	}
+	if record.Reason == guestExitStarting || record.Reason == guestExitCancelled {
+		return false, nil
+	}
 	return !record.Clean, nil
+}
+
+// offerSnapshotRecovery reports whether the next launch should ask about the
+// snapshot tools: the last session was cut short and there is a snapshot to
+// go back to. Without one the question leads to an empty window.
+func offerSnapshotRecovery(dir string) (bool, error) {
+	unclean, err := previousGuestExitUnclean(dir)
+	if err != nil || !unclean {
+		return false, err
+	}
+	snapshots, err := (checkpointStore{dir}).List()
+	if err != nil {
+		return false, err
+	}
+	return len(snapshots) > 0, nil
 }
 
 // The same deadline covers negotiation, poweroff and confirmation. A command

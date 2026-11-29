@@ -203,9 +203,24 @@ func writeUpdateFile(path string, data []byte) error {
 
 const failedUpdateFilename = "failed-update"
 
+// failedUpdateVersion is the release this installation rolled back from and
+// will not try again.
 func failedUpdateVersion(dir string) string {
-	data, _ := os.ReadFile(filepath.Join(launcherUpdateDir(dir), failedUpdateFilename))
-	return string(data)
+	return failedUpdateVersionFor(dir, currentVersion)
+}
+
+// A failure is remembered for one release. Once a newer launcher than that
+// release runs here the record has done its job, and keeping it would only
+// leave a stale refusal behind.
+func failedUpdateVersionFor(dir, running string) string {
+	path := filepath.Join(launcherUpdateDir(dir), failedUpdateFilename)
+	data, _ := os.ReadFile(path)
+	version := string(data)
+	if version != "" && updateIsNewer(running, version) {
+		_ = removeUpdateFile(path)
+		return ""
+	}
+	return version
 }
 func recordFailedUpdate(dir, version string) {
 	if err := writeUpdateFile(filepath.Join(launcherUpdateDir(dir), failedUpdateFilename), []byte(version)); err != nil {

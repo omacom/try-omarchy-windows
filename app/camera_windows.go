@@ -3,7 +3,6 @@
 package main
 
 import (
-	"fmt"
 	"net"
 	"os"
 	"time"
@@ -21,20 +20,24 @@ func newCameraFrameSource() cameraFrameSource {
 }
 
 // runCameraBridge listens for QEMU's camera chardev and serves the guest
-// protocol on each connection. Listening here also fails loudly if another
-// copy of the app already owns the port.
+// protocol on it. The camera is optional: when its port cannot be opened
+// Omarchy still starts, without a camera for this session.
 func runCameraBridge(preferences desktopPreferences) {
 	if preferences.CameraDisabled {
 		cameraState.Store(uiText("camera.off"))
 	}
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cameraPort))
+	listener, err := net.Listen("tcp", qemuBridgeAddress(cameraPort))
 	if err != nil {
-		fatal(uiTextWith("fatal.port.camera", map[string]string{"port": fmt.Sprint(cameraPort)}))
+		message := uiTextWith("tray.port.camera", map[string]string{"reason": optionalPortReason(cameraPort, err)})
+		logf("camera: %s (%v)", message, err)
+		cameraState.Store(message)
+		showTrayNotice(uiText("tray.port.title"), message)
+		return
 	}
-	logf("camera: bridge listening on %d", cameraPort)
-	// Only this launcher's QEMU may receive frames. One connection is QEMU's
-	// own; the second slot covers a reconnect while the old one closes.
-	go acceptQEMUBridge(listener, "camera", 2, func(conn net.Conn) {
+	logf("camera: bridge listening on %s", listener.Addr())
+	// Only this launcher's QEMU chardev may receive frames; see
+	// serveQEMUBridge.
+	go acceptQEMUBridge(listener, "camera", func(conn net.Conn) {
 		if err := serveCamera(conn, configuredCameraSource(preferences)); err != nil {
 			logf("camera: %v", err)
 		}

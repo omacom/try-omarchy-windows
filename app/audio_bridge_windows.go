@@ -395,15 +395,19 @@ func serveAudioBridge(conn net.Conn, dataDir, qemu string, microphoneDisabledAtB
 }
 
 func runAudioBridge(dataDir, qemu string, microphoneDisabledAtBoot bool) {
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", audioBridgePort))
+	listener, err := net.Listen("tcp", qemuBridgeAddress(audioBridgePort))
 	if err != nil {
-		fatal(uiTextWith("fatal.port.audio", map[string]string{"port": fmt.Sprint(audioBridgePort)}))
+		// Sound itself does not use this port. Only choosing devices and
+		// volume from inside Omarchy is lost, so the launch continues.
+		message := uiTextWith("tray.port.audio", map[string]string{"reason": optionalPortReason(audioBridgePort, err)})
+		logf("audio: %s (%v)", message, err)
+		showTrayNotice(uiText("tray.port.title"), message)
+		return
 	}
-	logf("audio: bridge listening on %d", audioBridgePort)
-	// Only this launcher's QEMU may read or change audio devices. Each
-	// connection polls the device catalog, so the slots stay few: QEMU's own
-	// and one for a reconnect while the old connection closes.
-	go acceptQEMUBridge(listener, "audio bridge", 2, func(conn net.Conn) {
+	logf("audio: bridge listening on %s", listener.Addr())
+	// Only this launcher's QEMU chardev may read or change audio devices;
+	// see serveQEMUBridge.
+	go acceptQEMUBridge(listener, "audio bridge", func(conn net.Conn) {
 		if err := serveAudioBridge(conn, dataDir, qemu, microphoneDisabledAtBoot); err != nil {
 			logf("audio bridge: %v", err)
 		}

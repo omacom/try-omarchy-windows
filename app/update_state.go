@@ -26,6 +26,9 @@ type launcherUpdateState struct {
 	Started        bool   `json:"started"`
 	HasPrevious    bool   `json:"hasPrevious"`
 	Portable       bool   `json:"portable,omitempty"`
+	// EarlyExits counts launches that reported a failure before QEMU ran;
+	// see excuseEarlyExit.
+	EarlyExits int `json:"earlyExits,omitempty"`
 }
 
 func readLauncherUpdateState(dir string) (*launcherUpdateState, error) {

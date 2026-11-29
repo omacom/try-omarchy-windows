@@ -58,11 +58,29 @@ func boundedDiskBytes(bytes uint64) int64 {
 	return int64(bytes)
 }
 
-// QMP's structured nospace flag distinguishes a full host disk from other
-// storage errors. Only a stop action means QEMU paused the guest.
-func diskFullPauseEvent(line string) bool {
+type diskPauseKind int32
+
+const (
+	diskPauseNone diskPauseKind = iota
+	// The Windows drive holding the guest's disk is full.
+	diskPauseFull
+	// A write to the guest's disk failed for another reason.
+	diskPauseWriteError
+)
+
+// diskPauseEvent reads QEMU's report of a guest paused by a failed disk
+// write. The guest's drive runs with werror=stop, so a failed write pauses
+// the guest and is retried when it continues, instead of reaching Linux as
+// an I/O error that corrupts or freezes its filesystem.
+//
+// QEMU's nospace flag would say whether the drive is full, but the Windows
+// block backend reports a full drive as a plain write error, so the flag
+// stays false there (block/file-win32.c returns EINVAL for a failed
+// WriteFile without looking at ERROR_DISK_FULL). hostFull settles it from the
+// free space Windows reports. Only a stop action means the guest is paused.
+func diskPauseEvent(line string, hostFull func() bool) diskPauseKind {
 	if !strings.Contains(line, "BLOCK_IO_ERROR") {
-		return false
+		return diskPauseNone
 	}
 	var event struct {
 		Event string `json:"event"`
@@ -71,6 +89,23 @@ func diskFullPauseEvent(line string) bool {
 			NoSpace bool   `json:"nospace"`
 		} `json:"data"`
 	}
-	return json.Unmarshal([]byte(line), &event) == nil && event.Event == "BLOCK_IO_ERROR" &&
-		event.Data.Action == "stop" && event.Data.NoSpace
+	// A line that does not parse leaves the event empty.
+	_ = json.Unmarshal([]byte(line), &event)
+	if event.Event != "BLOCK_IO_ERROR" || event.Data.Action != "stop" {
+		return diskPauseNone
+	}
+	if event.Data.NoSpace || hostFull != nil && hostFull() {
+		return diskPauseFull
+	}
+	return diskPauseWriteError
+}
+
+// diskSpaceExhausted reports whether a failed write on this volume is
+// explained by a full drive: less than the urgent warning tier is free.
+func diskSpaceExhausted(space diskVolumeSpace) bool {
+	if space.total <= 0 || space.available < 0 {
+		return false
+	}
+	_, critical, _, _ := hostDiskThresholds(space.total)
+	return space.available < critical
 }
