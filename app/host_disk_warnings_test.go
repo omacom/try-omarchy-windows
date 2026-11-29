@@ -142,3 +142,23 @@ func TestDiskSpaceExhausted(t *testing.T) {
 		}
 	}
 }
+
+func TestDiskSpaceStillBlocked(t *testing.T) {
+	const gib = int64(1) << 30
+	for _, tc := range []struct {
+		space diskVolumeSpace
+		want  bool
+	}{
+		{diskVolumeSpace{available: 0, total: 1000 * gib}, true},
+		{diskVolumeSpace{available: 32 << 20, total: 1000 * gib}, true},
+		// Freeing a few GiB on a 1 TB drive must allow Retry to resume.
+		{diskVolumeSpace{available: 3 * gib, total: 1000 * gib}, false},
+		{diskVolumeSpace{available: 64 << 20, total: 256 * gib}, false},
+		{diskVolumeSpace{}, false},
+		{diskVolumeSpace{available: -1, total: 256 * gib}, false},
+	} {
+		if got := diskSpaceStillBlocked(tc.space); got != tc.want {
+			t.Errorf("%+v: got %v want %v", tc.space, got, tc.want)
+		}
+	}
+}

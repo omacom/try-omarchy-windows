@@ -109,3 +109,16 @@ func diskSpaceExhausted(space diskVolumeSpace) bool {
 	_, critical, _, _ := hostDiskThresholds(space.total)
 	return space.available < critical
 }
+
+// diskSpaceStillBlocked is the fixed low floor below which Retry refuses to
+// send `cont` immediately. Using a small fixed floor (64 MiB) rather than the
+// 1% critical tier lets a user who freed a few GiB on a 1 TB drive resume
+// cleanly instead of being locked out until 10+ GiB is free.
+const diskPauseResumeFloorBytes = 64 << 20
+
+func diskSpaceStillBlocked(space diskVolumeSpace) bool {
+	if space.total <= 0 || space.available < 0 {
+		return false
+	}
+	return space.available < diskPauseResumeFloorBytes
+}

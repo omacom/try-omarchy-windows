@@ -67,7 +67,7 @@ func offerDiskResume(dir string) {
 			return
 		}
 		if currentDiskPause() == diskPauseFull {
-			if space, err := platformDiskVolumeSpace(dir); err == nil && diskSpaceExhausted(space) {
+			if space, err := platformDiskVolumeSpace(dir); err == nil && diskSpaceStillBlocked(space) {
 				infoBox(uiTextWith("tray.disk.still_full", map[string]string{"available": formatGiB(space.available)}))
 				continue
 			}
