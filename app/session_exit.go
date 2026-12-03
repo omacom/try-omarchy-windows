@@ -103,6 +103,22 @@ func offerSnapshotRecovery(dir string) (bool, error) {
 	return len(snapshots) > 0, nil
 }
 
+// powerdownGuest asks the guest to shut down via ACPI, continuing it first if
+// its CPUs are stopped (host sleep pause or a werror=stop disk pause), since
+// stopped CPUs cannot process the power button.
+func powerdownGuest(call func(command string, result any) error) error {
+	var state vmRuntimeStatus
+	if err := call("query-status", &state); err != nil {
+		return err
+	}
+	if state.Status == "paused" || state.Status == "io-error" {
+		if err := call("cont", nil); err != nil {
+			return err
+		}
+	}
+	return call("system_powerdown", nil)
+}
+
 // The same deadline covers negotiation, poweroff and confirmation. A command
 // acknowledgement is not proof of a clean exit; wait for the supervisor's
 // recorded SHUTDOWN and process exit. Never spend a fresh budget per poll.

@@ -12,9 +12,14 @@ import (
 // It is deliberately not 127.0.0.1. QEMU's user network turns a guest
 // connection to 10.0.2.2 into a connection to 127.0.0.1 made by the QEMU
 // process itself, so a listener there is reachable by every guest process
-// and the peer still looks like QEMU. Nothing in the user network maps to
-// another loopback address, and a guest connecting to 127.0.0.2 reaches its
-// own loopback, so only QEMU's chardev arrives here.
+// and the peer still looks like QEMU. Only 10.0.2.2 (to 127.0.0.1) and
+// explicit hostfwd rules are mapped, so an unprivileged guest process
+// reaches its own loopback at 127.0.0.2 instead of the host. Libslirp does
+// not filter guest packets sent directly to 127.0.0.2, so guest root could
+// still make QEMU connect there; the control that stops a guest connection
+// from taking a bridge is qemuBridgeGate, which serves only the first
+// connection from the current QEMU's PID (its chardev, connected before the
+// guest boots).
 const qemuBridgeHost = "127.0.0.2"
 
 func qemuBridgeAddress(port int) string {

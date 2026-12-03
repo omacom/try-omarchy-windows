@@ -33,12 +33,15 @@ type clipBridge struct {
 	readPaths     func() ([]string, clipboardReadStatus)
 	// hostShareable says whether the Windows clipboard's owner allows the
 	// current copy to leave Windows; see clipboardHostPrivacy.
-	hostShareable     func() clipboardReadStatus
-	lastSequenceKnown bool
-	state             clipboardSyncState
-	pullConn          net.Conn
-	getHost           func() (clipItem, bool)
-	setHost           func(clipItem) bool
+	hostShareable            func() clipboardReadStatus
+	log                      func(string, ...any)
+	lastSequenceKnown        bool
+	lastPrivateSequence      uint32
+	lastPrivateSequenceKnown bool
+	state                    clipboardSyncState
+	pullConn                 net.Conn
+	getHost                  func() (clipItem, bool)
+	setHost                  func(clipItem) bool
 	// sequence reports the Windows clipboard sequence number when available,
 	// so an unchanged clipboard (which may hold a large image) is not read
 	// and converted on every poll.
@@ -62,6 +65,14 @@ type clipBridge struct {
 	// sessionStarted runs when the guest connects: the bridge starts with
 	// the desktop session.
 	sessionStarted func()
+}
+
+func (b *clipBridge) logf(format string, args ...any) {
+	if b.log != nil {
+		b.log(format, args...)
+		return
+	}
+	logf(format, args...)
 }
 
 func (b *clipBridge) acceptPush(l net.Listener) {
@@ -207,8 +218,10 @@ func (b *clipBridge) sendCurrentHost(conn net.Conn) {
 	// not read at all. Rejected consumes the sequence like any refused item.
 	var paths []string
 	status := clipboardReady
+	privateCopy := false
 	if b.hostShareable != nil {
 		status = b.hostShareable()
+		privateCopy = status == clipboardRejected
 	}
 	if status == clipboardReady {
 		paths, status = b.hostPaths()
@@ -240,6 +253,11 @@ func (b *clipBridge) sendCurrentHost(conn net.Conn) {
 	cancel, outgoing := b.invalidatePreparationLocked()
 	revision = b.revision
 	b.lastSequence, b.lastSequenceKnown = sequence, b.sequence != nil
+	logPrivate := false
+	if privateCopy && (b.sequence == nil || !b.lastPrivateSequenceKnown || b.lastPrivateSequence != sequence) {
+		b.lastPrivateSequence, b.lastPrivateSequenceKnown = sequence, b.sequence != nil
+		logPrivate = true
+	}
 	ctx, prepareCancel := context.WithCancel(context.Background())
 	if status == clipboardReady && len(paths) != 0 {
 		b.prepareCancel = prepareCancel
@@ -247,6 +265,9 @@ func (b *clipBridge) sendCurrentHost(conn net.Conn) {
 	b.mu.Unlock()
 	b.clipboardMu.Unlock()
 	b.cancelPreparation(cancel, outgoing)
+	if logPrivate {
+		b.logf("clipboard: skipped a copy marked private by its Windows app")
+	}
 	if status != clipboardReady {
 		prepareCancel()
 		return

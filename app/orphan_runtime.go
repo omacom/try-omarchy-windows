@@ -31,6 +31,7 @@ type orphanRuntime struct {
 	quit         func() error       // stop QEMU without waiting for the guest
 	confirmForce func() bool        // the guest did not shut down: stop it anyway?
 	failed       func()             // QEMU could not be stopped
+	now          func() time.Time
 	sleep        func(time.Duration)
 }
 
@@ -44,9 +45,12 @@ func (o orphanRuntime) resolve() (proceed, clean bool) {
 	if !o.confirm() {
 		return false, false
 	}
+	now := o.now
+	if now == nil {
+		now = time.Now
+	}
+	deadline := now().Add(orphanShutdownGrace)
 	clean = o.powerdown() == nil
-	waited := time.Duration(0)
-	grace := orphanShutdownGrace
 	forced := false
 	for {
 		switch o.state() {
@@ -56,7 +60,7 @@ func (o orphanRuntime) resolve() (proceed, clean bool) {
 			// The guest is down; only the QEMU process is left to reap.
 			_ = o.quit()
 		}
-		if waited >= grace {
+		if !now().Before(deadline) {
 			if forced {
 				o.failed()
 				return false, false
@@ -65,10 +69,9 @@ func (o orphanRuntime) resolve() (proceed, clean bool) {
 				return false, false
 			}
 			forced, clean = true, false
+			deadline = now().Add(orphanForceGrace)
 			_ = o.quit()
-			waited, grace = 0, orphanForceGrace
 		}
 		o.sleep(orphanPollInterval)
-		waited += orphanPollInterval
 	}
 }

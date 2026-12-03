@@ -102,11 +102,18 @@ func TestDiskPauseEvent(t *testing.T) {
 		{`{"event":"BLOCK_IO_ERROR","data":{"action":"report","nospace":true}}`, true, diskPauseNone},
 		{`{"event":"BLOCK_IO_ERROR","data":{"action":"ignore","nospace":true}}`, true, diskPauseNone},
 		{`{"event":"STOP","data":{"action":"stop","nospace":true}}`, true, diskPauseNone},
-		{`{"return":{"status":"io-error"}}`, true, diskPauseNone},
+		// A guest paused before QMP connected shows up on query-status.
+		{`{"return":{"status":"io-error"}}`, true, diskPauseFull},
+		{`{"return":{"running":false,"status":"io-error"}}`, false, diskPauseWriteError},
+		{`{"return":{"running":false,"status":"paused"}}`, true, diskPauseNone},
+		{`{"return":{"running":true,"status":"running"}}`, true, diskPauseNone},
+		{`{"return":{"status":"io-error"`, true, diskPauseNone},
 		{`{"event":"BLOCK_IO_ERROR"`, true, diskPauseNone},
 		{`{"event":"BLOCK_IO_ERROR","data":{"action":"stop","nospace":true}`, true, diskPauseNone},
 		// Another event that merely mentions the name.
 		{`{"event":"JOB_STATUS_CHANGE","data":{"action":"stop","id":"BLOCK_IO_ERROR","nospace":true}}`, true, diskPauseNone},
+		{`{"event":"JOB_STATUS_CHANGE","data":{"status":"io-error"}}`, true, diskPauseNone},
+		{`{"data":"io-error"}`, true, diskPauseNone},
 	} {
 		asked := false
 		got := diskPauseEvent(tc.line, func() bool { asked = true; return tc.hostFull })
@@ -119,6 +126,52 @@ func TestDiskPauseEvent(t *testing.T) {
 	}
 	if got := diskPauseEvent(fullWindows, nil); got != diskPauseWriteError {
 		t.Errorf("without a free-space check: got %v", got)
+	}
+	if got := diskPauseEvent(`{"return":{"status":"io-error"}}`, nil); got != diskPauseWriteError {
+		t.Errorf("io-error without a free-space check: got %v", got)
+	}
+}
+
+func TestDiskPauseTrackerReportsQueryStatusOnceUntilResume(t *testing.T) {
+	var tracker diskPauseTracker
+	queries := 0
+	hostFull := func() bool { queries++; return true }
+
+	const ioErrorReply = `{"return":{"running":false,"status":"io-error"}}`
+	const blockEvent = `{"event":"BLOCK_IO_ERROR","data":{"action":"stop","nospace":true}}`
+
+	// First io-error status reply reports the pause.
+	paused, resumed := tracker.observe(ioErrorReply, hostFull)
+	if paused != diskPauseFull || resumed || queries != 1 {
+		t.Fatalf("first io-error: paused=%v resumed=%t queries=%d", paused, resumed, queries)
+	}
+	// Repeated polls, late events, and unrelated events mentioning RESUME
+	// must not report again, clear the pause, or re-query space.
+	for _, line := range []string{
+		ioErrorReply,
+		blockEvent,
+		`{"return":{"running":false,"status":"io-error"}}`,
+		`{"event":"JOB_STATUS_CHANGE","data":{"id":"RESUME"}}`,
+	} {
+		paused, resumed = tracker.observe(line, hostFull)
+		if paused != diskPauseNone || resumed || queries != 1 {
+			t.Fatalf("repeat %s: paused=%v resumed=%t queries=%d", line, paused, resumed, queries)
+		}
+	}
+	// RESUME clears the pause so a later failure reports again.
+	paused, resumed = tracker.observe(`{"event":"RESUME"}`, hostFull)
+	if paused != diskPauseNone || !resumed {
+		t.Fatalf("resume: paused=%v resumed=%t", paused, resumed)
+	}
+	// A duplicate RESUME does not clear again.
+	paused, resumed = tracker.observe(`{"event":"RESUME"}`, hostFull)
+	if paused != diskPauseNone || resumed {
+		t.Fatalf("duplicate resume: paused=%v resumed=%t", paused, resumed)
+	}
+	// A new io-error after resume reports once more.
+	paused, resumed = tracker.observe(ioErrorReply, func() bool { return false })
+	if paused != diskPauseWriteError || resumed {
+		t.Fatalf("second pause: paused=%v resumed=%t", paused, resumed)
 	}
 }
 

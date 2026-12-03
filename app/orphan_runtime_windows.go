@@ -44,20 +44,7 @@ func settleOrphanedRuntime() bool {
 			logf("startup: Omarchy is still running without a launcher")
 			return msgBox(uiText("startup.orphan.confirm"), mbYesNo|mbIconQuestion) == idYes
 		},
-		powerdown: func() error {
-			var status vmRuntimeStatus
-			if err := call("query-status", &status); err != nil {
-				return err
-			}
-			// A launcher that died while the guest was paused for host sleep
-			// left it paused, and a paused guest cannot shut down.
-			if status.Status == "paused" {
-				if err := call("cont", nil); err != nil {
-					return err
-				}
-			}
-			return call("system_powerdown", nil)
-		},
+		powerdown: func() error { return powerdownGuest(call) },
 		state: func() orphanState {
 			var status vmRuntimeStatus
 			if err := call("query-status", &status); err != nil {
@@ -76,6 +63,7 @@ func settleOrphanedRuntime() bool {
 			return msgBox(uiText("startup.orphan.force"), mbYesNo|mbIconQuestion|mbDefbutton2) == idYes
 		},
 		failed: func() { errorBox(uiText("startup.orphan.failed")) },
+		now:    time.Now,
 		sleep:  time.Sleep,
 	}
 	proceed, clean := runtime.resolve()

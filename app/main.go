@@ -1481,7 +1481,7 @@ func watch(cfg *config, qmp *qmpConn, exited <-chan error) bool {
 	defer ticker.Stop()
 	procDown := false
 	movedBootPending := false
-	diskPauseNotified := false
+	var diskPauseState diskPauseTracker
 	cancelledStartup := false
 	defer clearDiskPause()
 	// A Retry answered after the previous guest was gone must not reach
@@ -1565,16 +1565,14 @@ func watch(cfg *config, qmp *qmpConn, exited <-chan error) bool {
 					guestCompositorHealth.power(time.Now(), false)
 				}
 			}
-			if status.Event == "RESUME" && diskPauseNotified {
-				diskPauseNotified = false
+			if paused, resumed := diskPauseState.observe(line, func() bool { return hostDriveFull(cfg.dir) }); resumed {
 				clearDiskPause()
 				logf("guest resumed after the disk pause")
-			}
-			if kind := diskPauseEvent(line, func() bool { return hostDriveFull(cfg.dir) }); kind != diskPauseNone && !diskPauseNotified {
-				// One failed write can report several requests; this is
-				// still a single pause until the guest resumes.
-				diskPauseNotified = true
-				reportDiskPause(cfg.dir, kind)
+			} else if paused != diskPauseNone {
+				// One failed write can report several requests, and periodic
+				// query-status polls repeat io-error; this is still a single
+				// pause until the guest resumes.
+				reportDiskPause(cfg.dir, paused)
 			}
 			if paths, point, ok := droppedFilesEvent(line); ok {
 				logf("file drop: received %d item(s)", len(paths))

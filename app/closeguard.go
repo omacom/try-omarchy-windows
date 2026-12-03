@@ -67,17 +67,9 @@ func finishEndSession(hwnd uintptr, ending bool) {
 			return err
 		}
 		defer c.Close()
-		var state vmRuntimeStatus
-		if err = c.Call(ctx, "query-status", nil, &state); err != nil {
-			return err
-		}
-		// A paused CPU cannot process the ACPI power button.
-		if state.Status == "paused" {
-			if err = c.Call(ctx, "cont", nil, nil); err != nil {
-				return err
-			}
-		}
-		return c.Call(ctx, "system_powerdown", nil, nil)
+		return powerdownGuest(func(command string, result any) error {
+			return c.Call(ctx, command, nil, result)
+		})
 	}, func() bool { return noGuest || guestExitedCleanly.Load() })
 	logf("session: Windows end-session shutdown finished: clean=%t", clean)
 }
