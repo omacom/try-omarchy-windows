@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Files in the shared folder can open in their Windows app. In Files,
+  right-click a file in the shared folder and choose **Open in Windows**, or
+  run `open-in-windows FILE` in a terminal. The entry shows for the file types
+  you allowed in Windows **Try Omarchy Settings > Apps**; any other type is
+  refused with a message saying where to allow it. Existing installs get the
+  command on their next start and the Files entry after **Update > Omarchy**
+  (#375).
+
 ## v0.16.0 - 2026-11-28
 
 - Vulkan apps no longer freeze Omarchy. Closing one, such as vkcube or Zed,

@@ -240,6 +240,24 @@ mode recorded for config reloads. The contract tests need a Lua interpreter on
 the build host, so the guest jobs install one. Compatibility
 revision 76 delivers it; the runtime package is unchanged.
 
+Patch 0192 lets Omarchy open shared files in Windows apps (#375), the guest
+side of the launcher's `open-file` request from v0.14.0. `open-in-windows FILE`
+sends the path relative to `/mnt/host`, base64-encoded UTF-8, on its own agent
+connection and reads `ok` or `unavailable`; the home directory link to the
+share resolves to it, and links and files outside the share are refused
+without a request. A nautilus-python extension in
+`/usr/share/nautilus-python/extensions` adds **Open in Windows** to Files for
+one regular file in the share whose type the launcher's `file-types` line
+allows. The agent keeps that list in `/run/try-omarchy/file-types`, drops it
+with every connection and removes it when a list is malformed; it only decides
+where the entry shows and which notification follows `unavailable`, since the
+launcher checks every request. Omarchy lists `nautilus-python` in its base
+packages but the image did not ship it, so it joins `integrationDepends` and
+runtime `4.5.0-17` brings it to existing disks on their next **Update >
+Omarchy**. Compatibility revision 77 delivers the command, the extension and
+the agent before login. The lock gains only nautilus-python 4.2.0-1, whose
+dependencies were already locked.
+
 Patch 0157 refreshes the guest package lock, which brings in Hyprland 0.57.1,
 aquamarine 0.16.0 and kernel 7.2.14. Patch 0158 re-pins the managed aquamarine
 rebuild to 0.16.0 as `0.16.0-1.1` with the same cursor hotspot patch and SONAME

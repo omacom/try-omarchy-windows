@@ -1,6 +1,14 @@
 # Shared files in Windows apps
 
-[Issue #375](https://github.com/omacom/try-omarchy-windows/issues/375) lets Omarchy ask Windows to open a file in the shared folder. The guest side ships separately; the Windows settings alone do not add a file-opening action inside Omarchy.
+[Issue #375](https://github.com/omacom/try-omarchy-windows/issues/375) lets Omarchy ask Windows to open a file in the shared folder.
+
+## In Omarchy
+
+In Files, right-click one file in the shared folder and choose **Open in Windows**. The entry appears only for a single regular file inside the shared folder, reached through `/mnt/host` or the link to it in the home directory, whose type is allowed in Windows. In a terminal, `open-in-windows FILE` does the same for any file in the shared folder. Names with spaces and non-ASCII characters work. A file outside the shared folder or a link is refused in Omarchy and never sent. When Windows does not open the file, a notification says why: a type that is not allowed yet points to **Try Omarchy Settings > Apps** on Windows, an allowed type says Windows could not open it, and a launcher that is not running says to start Omarchy from Windows.
+
+The command sends `open-file` with the path relative to the shared folder, base64-encoded UTF-8, on a separate connection to the launcher's agent port, and reads `ok` or `unavailable`. The guest agent keeps the launcher's `file-types` list in `/run/try-omarchy/file-types`, drops it with every new connection and removes it when a list is malformed. Omarchy uses that list only to decide where Files offers the entry and which message to show; the launcher checks every request against its own settings. Files loads the entry through `nautilus-python`. Guest compatibility revision 77 brings the command and the agent to existing installs on their next start; the Files entry needs runtime `4.5.0-17`, which installs `nautilus-python` with the next **Update > Omarchy**.
+
+## In Windows
 
 In Windows **Try Omarchy Settings → Apps**, the **Files in Windows** section lists allowed file types and their openers. Choose a file type and **Default Windows app**, or choose an app from **Approved Windows apps**, then choose **Add file type** and save Settings. The default uses the current Windows file association. To stop allowing a type, select its row, choose **Remove selected** and save. Removing an approved app also removes the file types assigned to it; they never switch to the default app. Opening a file reveals Windows; use the tray icon to return to Omarchy.
 

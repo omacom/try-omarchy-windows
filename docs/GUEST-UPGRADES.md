@@ -192,6 +192,12 @@ all of them taking the last display's mode. An output the user configured in
 Hyprland's config or in the display panel is left alone. One display is
 unchanged.
 
+Compatibility revision 77 adds `open-in-windows` and the **Open in Windows**
+entry in Files for shared files whose type is allowed in Windows Settings. The
+command works on existing disks from their first start with a launcher that
+carries the revision. The Files entry needs `nautilus-python`, which runtime
+`4.5.0-17` installs with the next **Update > Omarchy**.
+
 If repository publication fails, inspect:
 
 ```sh
