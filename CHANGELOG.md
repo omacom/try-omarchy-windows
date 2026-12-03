@@ -77,6 +77,26 @@
   comes back into the window. Pressed within a moment of the pointer entering
   the window, or let go quickly while Omarchy was busy, it reached Omarchy as
   keys instead and the window stayed as it was until the next press (#427).
+- Programs inside Omarchy can no longer reach the camera, audio and Windows
+  Hello bridges on Windows, and a `C:\WINQ-EMU` folder no longer replaces the
+  verified runtime unless explicitly selected (#435).
+- Windows clipboard copies marked private, such as from a password manager, are
+  no longer read or sent to Omarchy (#435).
+- Restoring a snapshot from the unclean-shutdown question now succeeds instead
+  of failing while the launcher holds the VM log file open (#435).
+- An Omarchy left running without its launcher is now detected on the next
+  start, and Try Omarchy asks to shut it down before touching its files (#435).
+- A full Windows drive pauses Omarchy and offers Retry (and Resume Omarchy in
+  the tray) instead of passing write errors into Linux (#435).
+- Early exits before Omarchy starts no longer roll back and block a launcher
+  update, and stale failed-update records are dropped once a newer release runs
+  (#435).
+- A busy camera, audio or Windows Hello port now disables just that feature
+  with a tray notice instead of stopping the launch, and clipboard or transfer
+  port failures no longer say Try Omarchy is already running (#435).
+- The unclean-shutdown question no longer appears after a cancelled or failed
+  start or when there are no snapshots, and turning Windows Hypervisor Platform
+  off later offers to enable it again instead of showing BIOS advice (#435).
 - Runtime r28 carries the graphics runtime and QEMU fixes above (#404, #405,
   #415, #416, #423, #427, #428, #430).
 - The guest package lock is refreshed, bringing in kernel 7.3.5, Mesa 26.3.1,
