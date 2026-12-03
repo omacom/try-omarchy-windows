@@ -9,19 +9,21 @@ import (
 	"time"
 )
 
-func TestAcceptQEMUBridgeServesOnlyQEMUWithinTheLimit(t *testing.T) {
+// The bridges listen on qemuBridgeHost. The peer lookup and the gate must work
+// there exactly as they do on 127.0.0.1, or QEMU's chardevs would be refused.
+func TestAcceptQEMUBridgeServesOnlyQEMUOnTheBridgeAddress(t *testing.T) {
 	previous := qemuPid.Load()
 	defer qemuPid.Store(previous)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", qemuBridgeAddress(0))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("cannot listen on the bridge address: %v", err)
 	}
 	served := make(chan net.Conn, 4)
 	release := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		acceptQEMUBridge(listener, "test bridge", 1, func(conn net.Conn) {
+		acceptQEMUBridge(listener, "test bridge", func(conn net.Conn) {
 			served <- conn
 			<-release
 		})
@@ -43,7 +45,7 @@ func TestAcceptQEMUBridgeServesOnlyQEMUWithinTheLimit(t *testing.T) {
 	closedByBridge := func(conn net.Conn) bool {
 		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 		_, err := conn.Read(make([]byte, 1))
-		return err != nil && !isTimeout(err)
+		return err != nil && !isTimeoutError(err)
 	}
 
 	// The test process is the peer, so it stands in for QEMU only when its
@@ -61,18 +63,39 @@ func TestAcceptQEMUBridgeServesOnlyQEMUWithinTheLimit(t *testing.T) {
 	qemuPid.Store(uint32(os.Getpid()))
 	dial()
 	select {
-	case <-served:
+	case conn := <-served:
+		if host, _, _ := net.SplitHostPort(conn.LocalAddr().String()); host != qemuBridgeHost {
+			t.Fatalf("bridge accepted on %s, want %s", host, qemuBridgeHost)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("QEMU's connection was not served")
 	}
+	// The same PID again is what a guest process reaching the port through
+	// QEMU's user network would look like.
 	if extra := dial(); !closedByBridge(extra) {
-		t.Fatal("a connection over the limit was not refused")
+		t.Fatal("a second connection from QEMU's PID was not refused")
+	}
+	select {
+	case <-served:
+		t.Fatal("a second connection from QEMU's PID was served")
+	default:
 	}
 }
 
-func isTimeout(err error) bool {
-	ne, ok := err.(net.Error)
-	return ok && ne.Timeout()
+// QEMU's user network delivers a guest's connection to 10.0.2.2 on
+// 127.0.0.1. A bridge port must not answer there.
+func TestQEMUBridgePortIsNotOpenOnTheGuestReachableAddress(t *testing.T) {
+	listener, err := net.Listen("tcp", qemuBridgeAddress(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, _ := net.SplitHostPort(listener.Addr().String())
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), 2*time.Second)
+	if err == nil {
+		conn.Close()
+		t.Fatalf("bridge port %s also answers on 127.0.0.1", port)
+	}
 }
 
 func TestLifecycleConnectionWaitsForPublishedQEMUPID(t *testing.T) {

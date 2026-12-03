@@ -195,10 +195,9 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		audioPrefs.Output, endpointPrefs.OutputID, audioEndpointDevices.Output)
 	audioPrefs.Input, endpointPrefs.InputID = resolveAudioSelection(
 		audioPrefs.Input, endpointPrefs.InputID, audioEndpointDevices.Input)
-	audioQEMU := filepath.Join(dataDir, "runtime", "bin", "qemu-system-x86_64w.exe")
+	audioQEMU := filepath.Join(dataDir, "runtime", "bin", qemuExecutable)
 	if f := flag.Lookup("winq"); f != nil && guestDisplayCount(current.Displays) == 1 && !portable {
-		candidate := filepath.Join(f.Value.String(), "bin", "qemu-system-x86_64w.exe")
-		if info, e := os.Stat(candidate); e == nil && info.Mode().IsRegular() {
+		if candidate, ok := externalRuntimeQEMU(f.Value.String()); ok {
 			audioQEMU = candidate
 		}
 	}

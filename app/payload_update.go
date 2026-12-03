@@ -21,7 +21,15 @@ type payloadUpdateState struct {
 	RuntimePending bool   `json:"runtimePending"`
 	Interrupted    bool   `json:"interrupted,omitempty"`
 	Started        bool   `json:"started"`
+	// EarlyExits counts launches that reported a failure before QEMU ran;
+	// see excuseEarlyExit.
+	EarlyExits int `json:"earlyExits,omitempty"`
 }
+
+// maxExcusedEarlyExits is how many failures in a row, each before QEMU was
+// started, leave a pending update in place. One more and the next launch
+// rolls the update back as it does after a failed boot.
+const maxExcusedEarlyExits = 2
 
 func publishDirectoryUpdate(current, staged, previous string) error {
 	if err := os.RemoveAll(previous); err != nil {
@@ -264,6 +272,43 @@ func rollbackPendingRuntimeUpdate(dir string) (bool, error) {
 		return true, os.Remove(filepath.Join(dir, payloadUpdateStateFilename))
 	}
 	return true, writePayloadUpdateState(dir, state)
+}
+
+// excuseEarlyExit records that a launch ended before QEMU was started, so it
+// could not show whether a pending update boots. The next launch then tries
+// the same update again instead of rolling it back and refusing the version.
+//
+// counted is for failures the launcher reported itself (a port in use, too
+// little memory, an unreadable file). Those usually lie with the PC, but a
+// broken new launcher fails the same way on every start, so only
+// maxExcusedEarlyExits of them in a row are excused. Exits the user chose
+// (declining a question, cancelling a repair) are not counted.
+func excuseEarlyExit(dir string, counted bool) error {
+	launcher, err := readLauncherUpdateState(dir)
+	if err != nil {
+		return err
+	}
+	if launcher != nil && (!counted || launcher.EarlyExits < maxExcusedEarlyExits) {
+		if counted {
+			launcher.EarlyExits++
+		}
+		launcher.Interrupted = true
+		if err := writeLauncherUpdateState(dir, launcher); err != nil {
+			return err
+		}
+	}
+	payload, err := readPayloadUpdateState(dir)
+	if err != nil {
+		return err
+	}
+	if payload != nil && (!counted || payload.EarlyExits < maxExcusedEarlyExits) {
+		if counted {
+			payload.EarlyExits++
+		}
+		payload.Interrupted = true
+		return writePayloadUpdateState(dir, payload)
+	}
+	return nil
 }
 
 // An orderly pre-ready stop retries the same published transaction. A missing

@@ -272,7 +272,8 @@ func TestQuitBeforeReadyRetriesThenRealFailureRollsBack(t *testing.T) {
 	if rolled, err := rollbackPendingPayloadUpdates(dir); err != nil || rolled {
 		t.Fatal("recovery looped")
 	}
-	if failedUpdateVersion(dir) != "v0.10.0" {
+	// As the restored launcher, which is older than the failed release, sees it.
+	if failedUpdateVersionFor(dir, "v0.9.0") != "v0.10.0" {
 		t.Fatal("failed version was not suppressed")
 	}
 }

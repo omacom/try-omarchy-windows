@@ -84,7 +84,11 @@ func buildQemuArgs(cfg *config, cmdline string) []string {
 		render = "cpu"
 	}
 	args = append(args,
-		"-drive", "file="+qemuOptionValue(cfg.disk)+",format="+cfg.diskFormat+",if=virtio",
+		// werror=stop: a failed write (in practice a full Windows drive)
+		// pauses the guest and is retried on resume. QEMU's default only
+		// pauses for ENOSPC, which its Windows file backend never reports,
+		// so the guest would get I/O errors on its root filesystem instead.
+		"-drive", "file="+qemuOptionValue(cfg.disk)+",format="+cfg.diskFormat+",if=virtio,werror=stop",
 		"-kernel", filepath.Join(cfg.guestDir, "vmlinuz-linux"),
 		"-initrd", filepath.Join(cfg.guestDir, "initramfs-linux.img"),
 		"-append", cmdline+" tryomarchy.render="+render,
@@ -97,8 +101,8 @@ func buildQemuArgs(cfg *config, cmdline string) []string {
 		"-device", "virtio-net-pci,netdev=n0,romfile=", "-netdev", netdevArg(cfg.forwards),
 		"-device", "virtio-rng-pci",
 		// The camera bridge needs a bulk channel the host can write without
-		// going through slirp. The launcher listens on loopback (as it does
-		// for the clipboard and transfer ports) and QEMU connects to it, with
+		// going through slirp. The launcher listens on a loopback address
+		// guests cannot reach (qemuBridgeHost) and QEMU connects to it, with
 		// reconnect so QEMU rejoins if the launcher restarts. The guest reads
 		// the virtio port named dev.tryomarchy.camera.
 		//
@@ -107,12 +111,13 @@ func buildQemuArgs(cfg *config, cmdline string) []string {
 		// bundled WINQ-EMU build and the QEMU 11 stock fallback) rejects it
 		// with "Invalid parameter 'reconnect'", which killed QEMU at startup
 		// before the guest ever booted.
-		"-chardev", fmt.Sprintf("socket,id=cam0,host=127.0.0.1,port=%d,reconnect-ms=1000", cameraPort),
+		"-chardev", qemuBridgeChardev("cam0", cameraPort),
 		"-device", "virtio-serial-pci,id=virtioserial0",
 		"-device", "virtserialport,chardev=cam0,name=dev.tryomarchy.camera",
-		// Root-only in the guest. The host sends only bounded responses to a
-		// matching request; enrollment remains opt-in through guest sudo.
-		"-chardev", fmt.Sprintf("socket,id=hello0,host=127.0.0.1,port=%d,reconnect-ms=1000", helloBridgePort),
+		// The guest's virtio port is root-only. The host sends only bounded
+		// responses to a matching request; enrollment remains opt-in through
+		// guest sudo.
+		"-chardev", qemuBridgeChardev("hello0", helloBridgePort),
 		"-device", "virtserialport,chardev=hello0,name=dev.tryomarchy.authentication",
 		// The q35 root bus cannot hotplug a PCIe controller. USB devices
 		// attach to this controller after the guest has started.
@@ -144,7 +149,7 @@ func buildQemuArgs(cfg *config, cmdline string) []string {
 	}
 	if cfg.audio == "sdl" && audioRuntimeSupportsLiveRouting(cfg.qemu) {
 		args = append(args,
-			"-chardev", fmt.Sprintf("socket,id=audio0,host=127.0.0.1,port=%d,reconnect-ms=1000", audioBridgePort),
+			"-chardev", qemuBridgeChardev("audio0", audioBridgePort),
 			"-device", "virtserialport,chardev=audio0,name=dev.tryomarchy.audio",
 		)
 	}

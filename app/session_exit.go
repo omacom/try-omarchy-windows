@@ -12,6 +12,19 @@ import (
 const endSessionBudget = 10 * time.Second
 const guestExitFilename = "guest-exit.json"
 
+// Reasons recorded with clean=false that are not an interrupted session.
+const (
+	// QEMU has been launched but is not under supervision yet. A launch that
+	// ends here (startup failure, Cancel in the first seconds) never ran the
+	// user's session.
+	guestExitStarting = "starting"
+	// The user cancelled startup and the guest was stopped before it was up.
+	guestExitCancelled = "startup-cancelled"
+	// The guest is up and supervised; this stays on disk if it never reports
+	// a shutdown.
+	guestExitRunning = "running"
+)
+
 type guestExitRecord struct {
 	Clean  bool      `json:"clean"`
 	Reason string    `json:"reason"`
@@ -69,7 +82,41 @@ func previousGuestExitUnclean(dir string) (bool, error) {
 	if err := json.Unmarshal(data, &record); err != nil {
 		return false, err
 	}
+	if record.Reason == guestExitStarting || record.Reason == guestExitCancelled {
+		return false, nil
+	}
 	return !record.Clean, nil
+}
+
+// offerSnapshotRecovery reports whether the next launch should ask about the
+// snapshot tools: the last session was cut short and there is a snapshot to
+// go back to. Without one the question leads to an empty window.
+func offerSnapshotRecovery(dir string) (bool, error) {
+	unclean, err := previousGuestExitUnclean(dir)
+	if err != nil || !unclean {
+		return false, err
+	}
+	snapshots, err := (checkpointStore{dir}).List()
+	if err != nil {
+		return false, err
+	}
+	return len(snapshots) > 0, nil
+}
+
+// powerdownGuest asks the guest to shut down via ACPI, continuing it first if
+// its CPUs are stopped (host sleep pause or a werror=stop disk pause), since
+// stopped CPUs cannot process the power button.
+func powerdownGuest(call func(command string, result any) error) error {
+	var state vmRuntimeStatus
+	if err := call("query-status", &state); err != nil {
+		return err
+	}
+	if state.Status == "paused" || state.Status == "io-error" {
+		if err := call("cont", nil); err != nil {
+			return err
+		}
+	}
+	return call("system_powerdown", nil)
 }
 
 // The same deadline covers negotiation, poweroff and confirmation. A command

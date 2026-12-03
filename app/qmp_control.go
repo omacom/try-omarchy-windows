@@ -59,6 +59,23 @@ func dialQMPControl(ctx context.Context, role int) (*qmpClient, error) {
 	return newQMPClient(ctx, conn)
 }
 
+// qmpControlAnswering reports whether a QEMU still listens on a private
+// control socket. Before this launcher has started one, that is a runtime
+// whose own launcher is gone.
+func qmpControlAnswering() bool {
+	for _, role := range platformQMPControlRoles() {
+		// A path that cannot be built, a missing file, an ordinary file and a
+		// socket nobody listens on all fail the same way: the dial errors.
+		path, _ := qmpControlPath(role)
+		conn, err := net.DialTimeout("unix", path, 300*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			return true
+		}
+	}
+	return false
+}
+
 func prepareQMPControl() (string, error) {
 	dir, err := qmpControlDirectory()
 	if err != nil {

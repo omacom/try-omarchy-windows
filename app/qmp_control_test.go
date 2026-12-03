@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,5 +56,53 @@ func TestQemuControlArgumentsUsePrivateSockets(t *testing.T) {
 	}
 	if count != len(platformQMPControlRoles()) {
 		t.Fatalf("expected %d private control channels, got %d", len(platformQMPControlRoles()), count)
+	}
+}
+
+func TestQMPControlAnsweringFindsOnlyALiveRuntime(t *testing.T) {
+	dir, err := os.MkdirTemp(os.TempDir(), "tom-ipc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	previous := qmpControlDirectory
+	qmpControlDirectory = func() (string, error) { return dir, nil }
+	defer func() { qmpControlDirectory = previous }()
+
+	if qmpControlAnswering() {
+		t.Fatal("an empty control folder was taken for a running Omarchy")
+	}
+	path, err := qmpControlPath(qmpSupPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("not a socket"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if qmpControlAnswering() {
+		t.Fatal("an ordinary file was taken for a running Omarchy")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	// A QEMU whose launcher died still listens on its control sockets.
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.(*net.UnixListener).SetUnlinkOnClose(false)
+	if !qmpControlAnswering() {
+		listener.Close()
+		t.Fatal("a listening control socket was not found")
+	}
+
+	// After QEMU exits the socket file stays behind but nobody answers.
+	listener.Close()
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("fixture lost the stale socket file: %v", err)
+	}
+	if qmpControlAnswering() {
+		t.Fatal("a stale socket file was taken for a running Omarchy")
 	}
 }

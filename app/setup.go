@@ -27,8 +27,9 @@ import (
 //   - QEMU. A portable WINQ-EMU tree (the validated GPU stack, same bin/
 //     layout as C:\WINQ-EMU) is downloaded from the release into
 //     %LOCALAPPDATA%\TryOmarchy\runtime, SHA256-verified like the image.
-//     Existing installs (C:\WINQ-EMU, stock QEMU from the old bootstrap)
-//     still win, so nothing already set up changes behavior.
+//     It always wins. A WINQ-EMU tree elsewhere is used only when named
+//     with -winq, and stock QEMU from the old bootstrap only when the
+//     runtime cannot be set up.
 
 const (
 	legacyRuntimeRelease  = "https://github.com/tsouth89/try-omarchy-windows/releases/download/v0.0.6-preview"
@@ -163,6 +164,7 @@ func restartWindows() {
 	if err := cmd.Start(); err != nil {
 		fatal(uiTextWith("fatal.whp.restart", map[string]string{"error": err.Error()}))
 	}
+	excuseExitBeforeBoot(false)
 	os.Exit(0)
 }
 
@@ -177,26 +179,26 @@ func ensureWHP(cfg *config) {
 	if reason := hostArchUnsupportedReason(); reason != "" {
 		fatal(reason)
 	}
-	if whpPresent() {
+	marker := filepath.Join(cfg.hostDir, whpRequestedFilename)
+	uptimeMs, _, _ := procGetTickCount64.Call()
+	bootTime := time.Now().Add(-time.Duration(uptimeMs) * time.Millisecond)
+	switch whpNextStep(cfg.hostDir, whpPresent(), bootTime) {
+	case whpReady:
 		return
-	}
-	marker := filepath.Join(cfg.hostDir, "whp-requested")
-	if st, err := os.Stat(marker); err == nil {
-		// The feature was already enabled on an earlier run. If the machine
-		// has rebooted since and the hypervisor is still absent, dism did its
-		// part and firmware is the blocker; otherwise the restart just hasn't
-		// happened yet.
-		uptimeMs, _, _ := procGetTickCount64.Call()
-		bootTime := time.Now().Add(-time.Duration(uptimeMs) * time.Millisecond)
-		if st.ModTime().Before(bootTime) {
-			fatal(uiText("fatal.whp.firmware"))
-		}
+	case whpFirmwareDisabled:
+		// The feature was enabled on an earlier run and the machine has
+		// rebooted since without the hypervisor appearing: dism did its part
+		// and firmware is the blocker.
+		fatal(uiText("fatal.whp.firmware"))
+	case whpRestartPending:
 		if msgBox(uiText("setup.whp.restart_pending"), mbYesNo|mbIconQuestion) == idYes {
 			restartWindows()
 		}
+		excuseExitBeforeBoot(false)
 		os.Exit(0)
 	}
 	if msgBox(uiText("setup.whp.confirm"), mbOkCancel|mbIconInfo) != idOk {
+		excuseExitBeforeBoot(false)
 		os.Exit(0)
 	}
 	logf("enabling WHP (elevated dism)")
@@ -218,11 +220,13 @@ func ensureWHP(cfg *config) {
 	}
 	logf("WHP enable requested (dism exit %d)", code)
 	if code == 0 && whpPresent() {
+		_ = os.Remove(marker)
 		return
 	}
 	if msgBox(uiText("setup.whp.restart_now"), mbYesNo|mbIconQuestion) == idYes {
 		restartWindows()
 	}
+	excuseExitBeforeBoot(false)
 	os.Exit(0)
 }
 

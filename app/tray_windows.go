@@ -51,6 +51,7 @@ const (
 	trayPowerStateMessage     = 0x8005
 	trayCommandRestartUpdate  = 3022
 	trayCommandInstallUpdate  = 3023
+	trayCommandDiskResume     = 3024
 
 	nimAdd           = 0
 	nimDelete        = 2
@@ -341,6 +342,8 @@ func runTray(cfg trayLaunchConfig, ready chan<- uintptr, done chan<- struct{}) {
 		appendItem(mfSeparator, 0, "")
 		if HostPowerState().Phase == "recovery" {
 			appendItem(mfString, trayCommandResume, uiText("tray.menu.resume"))
+		} else if currentDiskPause() != diskPauseNone {
+			appendItem(mfString, trayCommandDiskResume, uiText("tray.menu.resume"))
 		}
 		appendItem(mfString, trayCommandShutdown, uiText("tray.menu.shutdown"))
 
@@ -403,6 +406,8 @@ func runTray(cfg trayLaunchConfig, ready chan<- uintptr, done chan<- struct{}) {
 			case powerEvents <- manualPowerResume:
 			default:
 			}
+		case trayCommandDiskResume:
+			go offerDiskResume(cfg.dataDir)
 		case trayCommandInstallUpdate:
 			installUpdateFromFolder(cfg, hwnd)
 		case trayCommandRestartUpdate:

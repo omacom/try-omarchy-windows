@@ -84,22 +84,134 @@ func TestHostDiskVolumeSpaceUsesDataDirectory(t *testing.T) {
 	}
 }
 
-func TestDiskFullPauseEvent(t *testing.T) {
+func TestDiskPauseEvent(t *testing.T) {
+	const fullWindows = `{"event":"BLOCK_IO_ERROR","data":{"device":"virtio0","operation":"write","action":"stop","nospace":false,"reason":"Invalid argument"}}`
 	for _, tc := range []struct {
-		line string
-		want bool
+		line     string
+		hostFull bool
+		want     diskPauseKind
 	}{
-		{`{"event":"BLOCK_IO_ERROR","data":{"action":"stop","nospace":true,"operation":"write"}}`, true},
-		{`{"event":"BLOCK_IO_ERROR","data":{"action":"stop","nospace":false}}`, false},
-		{`{"event":"BLOCK_IO_ERROR","data":{"action":"report","nospace":true}}`, false},
-		{`{"event":"BLOCK_IO_ERROR","data":{"action":"ignore","nospace":true}}`, false},
-		{`{"event":"BLOCK_IO_ERROR","data":{"action":"stop","reason":"No space left on device"}}`, false},
-		{`{"event":"STOP","data":{"action":"stop","nospace":true}}`, false},
-		{`{"return":{"status":"io-error"}}`, false},
-		{`{"event":"BLOCK_IO_ERROR"`, false},
+		// QEMU's own flag, as other hosts and a fixed runtime report it.
+		{`{"event":"BLOCK_IO_ERROR","data":{"action":"stop","nospace":true,"operation":"write"}}`, false, diskPauseFull},
+		// What the Windows runtime reports for a full drive: no flag, so the
+		// free space decides.
+		{fullWindows, true, diskPauseFull},
+		{fullWindows, false, diskPauseWriteError},
+		{`{"event":"BLOCK_IO_ERROR","data":{"action":"stop","reason":"No space left on device"}}`, false, diskPauseWriteError},
+		// Not paused: the guest got the error, or nothing happened.
+		{`{"event":"BLOCK_IO_ERROR","data":{"action":"report","nospace":true}}`, true, diskPauseNone},
+		{`{"event":"BLOCK_IO_ERROR","data":{"action":"ignore","nospace":true}}`, true, diskPauseNone},
+		{`{"event":"STOP","data":{"action":"stop","nospace":true}}`, true, diskPauseNone},
+		// A guest paused before QMP connected shows up on query-status.
+		{`{"return":{"status":"io-error"}}`, true, diskPauseFull},
+		{`{"return":{"running":false,"status":"io-error"}}`, false, diskPauseWriteError},
+		{`{"return":{"running":false,"status":"paused"}}`, true, diskPauseNone},
+		{`{"return":{"running":true,"status":"running"}}`, true, diskPauseNone},
+		{`{"return":{"status":"io-error"`, true, diskPauseNone},
+		{`{"event":"BLOCK_IO_ERROR"`, true, diskPauseNone},
+		{`{"event":"BLOCK_IO_ERROR","data":{"action":"stop","nospace":true}`, true, diskPauseNone},
+		// Another event that merely mentions the name.
+		{`{"event":"JOB_STATUS_CHANGE","data":{"action":"stop","id":"BLOCK_IO_ERROR","nospace":true}}`, true, diskPauseNone},
+		{`{"event":"JOB_STATUS_CHANGE","data":{"status":"io-error"}}`, true, diskPauseNone},
+		{`{"data":"io-error"}`, true, diskPauseNone},
 	} {
-		if got := diskFullPauseEvent(tc.line); got != tc.want {
-			t.Errorf("%s: got %v want %v", tc.line, got, tc.want)
+		asked := false
+		got := diskPauseEvent(tc.line, func() bool { asked = true; return tc.hostFull })
+		if got != tc.want {
+			t.Errorf("%s (host full %v): got %v want %v", tc.line, tc.hostFull, got, tc.want)
+		}
+		if tc.want == diskPauseNone && asked {
+			t.Errorf("%s: queried the drive for a line that is not a pause", tc.line)
+		}
+	}
+	if got := diskPauseEvent(fullWindows, nil); got != diskPauseWriteError {
+		t.Errorf("without a free-space check: got %v", got)
+	}
+	if got := diskPauseEvent(`{"return":{"status":"io-error"}}`, nil); got != diskPauseWriteError {
+		t.Errorf("io-error without a free-space check: got %v", got)
+	}
+}
+
+func TestDiskPauseTrackerReportsQueryStatusOnceUntilResume(t *testing.T) {
+	var tracker diskPauseTracker
+	queries := 0
+	hostFull := func() bool { queries++; return true }
+
+	const ioErrorReply = `{"return":{"running":false,"status":"io-error"}}`
+	const blockEvent = `{"event":"BLOCK_IO_ERROR","data":{"action":"stop","nospace":true}}`
+
+	// First io-error status reply reports the pause.
+	paused, resumed := tracker.observe(ioErrorReply, hostFull)
+	if paused != diskPauseFull || resumed || queries != 1 {
+		t.Fatalf("first io-error: paused=%v resumed=%t queries=%d", paused, resumed, queries)
+	}
+	// Repeated polls, late events, and unrelated events mentioning RESUME
+	// must not report again, clear the pause, or re-query space.
+	for _, line := range []string{
+		ioErrorReply,
+		blockEvent,
+		`{"return":{"running":false,"status":"io-error"}}`,
+		`{"event":"JOB_STATUS_CHANGE","data":{"id":"RESUME"}}`,
+	} {
+		paused, resumed = tracker.observe(line, hostFull)
+		if paused != diskPauseNone || resumed || queries != 1 {
+			t.Fatalf("repeat %s: paused=%v resumed=%t queries=%d", line, paused, resumed, queries)
+		}
+	}
+	// RESUME clears the pause so a later failure reports again.
+	paused, resumed = tracker.observe(`{"event":"RESUME"}`, hostFull)
+	if paused != diskPauseNone || !resumed {
+		t.Fatalf("resume: paused=%v resumed=%t", paused, resumed)
+	}
+	// A duplicate RESUME does not clear again.
+	paused, resumed = tracker.observe(`{"event":"RESUME"}`, hostFull)
+	if paused != diskPauseNone || resumed {
+		t.Fatalf("duplicate resume: paused=%v resumed=%t", paused, resumed)
+	}
+	// A new io-error after resume reports once more.
+	paused, resumed = tracker.observe(ioErrorReply, func() bool { return false })
+	if paused != diskPauseWriteError || resumed {
+		t.Fatalf("second pause: paused=%v resumed=%t", paused, resumed)
+	}
+}
+
+func TestDiskSpaceExhausted(t *testing.T) {
+	const gib = int64(1) << 30
+	for _, tc := range []struct {
+		space diskVolumeSpace
+		want  bool
+	}{
+		{diskVolumeSpace{available: 0, total: 256 * gib}, true},
+		{diskVolumeSpace{available: 200 << 20, total: 256 * gib}, true},
+		// Below 1% of a large drive is still out of room for a growing disk.
+		{diskVolumeSpace{available: 15 * gib, total: 2000 * gib}, true},
+		{diskVolumeSpace{available: 3 * gib, total: 256 * gib}, false},
+		{diskVolumeSpace{available: 100 * gib, total: 256 * gib}, false},
+		{diskVolumeSpace{}, false},
+		{diskVolumeSpace{available: -1, total: 256 * gib}, false},
+	} {
+		if got := diskSpaceExhausted(tc.space); got != tc.want {
+			t.Errorf("%+v: got %v want %v", tc.space, got, tc.want)
+		}
+	}
+}
+
+func TestDiskSpaceStillBlocked(t *testing.T) {
+	const gib = int64(1) << 30
+	for _, tc := range []struct {
+		space diskVolumeSpace
+		want  bool
+	}{
+		{diskVolumeSpace{available: 0, total: 1000 * gib}, true},
+		{diskVolumeSpace{available: 32 << 20, total: 1000 * gib}, true},
+		// Freeing a few GiB on a 1 TB drive must allow Retry to resume.
+		{diskVolumeSpace{available: 3 * gib, total: 1000 * gib}, false},
+		{diskVolumeSpace{available: 64 << 20, total: 256 * gib}, false},
+		{diskVolumeSpace{}, false},
+		{diskVolumeSpace{available: -1, total: 256 * gib}, false},
+	} {
+		if got := diskSpaceStillBlocked(tc.space); got != tc.want {
+			t.Errorf("%+v: got %v want %v", tc.space, got, tc.want)
 		}
 	}
 }
