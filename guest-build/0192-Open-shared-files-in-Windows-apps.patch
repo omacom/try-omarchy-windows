@@ -1,0 +1,1097 @@
+From 6b856de4087a353bf2db0228678c07c13bc5a6d0 Mon Sep 17 00:00:00 2001
+From: Tyler South <tsouth2@gmail.com>
+Date: Thu, 3 Dec 2026 17:47:07 -0500
+Subject: [PATCH] Open shared files in Windows apps
+
+The launcher accepts a one-shot open-file request for a file in the shared
+folder (#375), but nothing in Omarchy sent one. Add open-in-windows FILE,
+which sends the file's path relative to /mnt/host, and an "Open in Windows"
+entry in Files for one file in the shared folder whose type is allowed in Try
+Omarchy Settings > Apps on Windows. The home directory link to the share
+resolves to it, so both work; links and files outside the share are refused
+in the guest too.
+
+The agent keeps the launcher's file-types snapshot in /run/try-omarchy, drops
+it with every connection, and removes it when a snapshot is malformed. It only
+decides where Files offers the entry and which message to show when the
+launcher answers unavailable: a type that is not allowed says where to allow
+it, an allowed one says Windows could not open the file. Any other answer
+gets that plain message too. The command gives connecting 5 seconds and the
+answer 20, since the launcher answers only once Windows has started the app,
+and a missing answer says so instead of asking to start Omarchy.
+
+Files loads the entry through nautilus-python, which Omarchy lists in its base
+packages but the image did not ship. It joins the integration packages, and
+runtime 4.5.0-17 brings it to existing disks on their next Update > Omarchy.
+Files then also loads Omarchy's own extensions, already in /etc/skel, so images
+and videos gain Omarchy's Transcode entry as on a normal install.
+Compatibility revision 77 delivers the command, the entry and the agent before
+login, so the command works at once on existing disks.
+
+The lock gains nautilus-python 4.2.0-1 only. Everything it depends on was
+already locked, so the rest waits for the next lock refresh.
+---
+ .../usr/local/bin/open-in-windows             | 188 ++++++++
+ .../usr/local/lib/try-omarchy/agent           |  14 +-
+ .../extensions/try-omarchy-open-in-windows.py |  56 +++
+ guest/packages.lock.json                      |   3 +-
+ guest/packages.txt                            |   1 +
+ guest/scripts/finalize-rootfs.sh              |   6 +-
+ guest/spec.json                               |   3 +-
+ guest/tests/test_aquamarine_contract.py       |   2 +-
+ guest/tests/test_battery_details.py           |   2 +-
+ guest/tests/test_clipboard_pull.py            |   2 +-
+ guest/tests/test_compositor_health.py         |   2 +-
+ guest/tests/test_desktop_drawn.py             |   2 +-
+ guest/tests/test_ghostty_gl.py                |   2 +-
+ guest/tests/test_guest_qol.py                 |   2 +-
+ guest/tests/test_kernel_headers_hold.py       |   2 +-
+ guest/tests/test_live_update.py               |   2 +-
+ guest/tests/test_native_nightlight.py         |   2 +-
+ guest/tests/test_notification_privacy.py      |   4 +-
+ guest/tests/test_open_in_windows.py           | 418 ++++++++++++++++++
+ guest/tests/test_qt612_palette.py             |   4 +-
+ guest/tests/test_refresh_pacman.py            |   2 +-
+ guest/tests/test_snapper_guest.py             |   4 +-
+ guest/tests/test_url_schemes.py               |   2 +-
+ guest/tests/test_windows_volume_sync.py       |   2 +-
+ guest/tests/verify.py                         |  10 +-
+ 25 files changed, 713 insertions(+), 24 deletions(-)
+ create mode 100755 guest/factory-overlay/usr/local/bin/open-in-windows
+ create mode 100644 guest/factory-overlay/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+ create mode 100644 guest/tests/test_open_in_windows.py
+
+diff --git a/guest/factory-overlay/usr/local/bin/open-in-windows b/guest/factory-overlay/usr/local/bin/open-in-windows
+new file mode 100755
+index 0000000..924b132
+--- /dev/null
++++ b/guest/factory-overlay/usr/local/bin/open-in-windows
+@@ -0,0 +1,188 @@
++#!/usr/bin/env python3
++"""Ask Windows to open a file from the shared folder in its Windows app.
++
++  open-in-windows FILE         send one open-file request to the launcher
++  open-in-windows --file-types store the launcher's allowed types (agent, root)
++
++The launcher checks the path again, opens only the file types allowed in
++Try Omarchy Settings > Apps on Windows, and answers ok or unavailable. The
++allowed types the agent stores only choose which message to show and when Files
++offers "Open in Windows".
++"""
++import base64
++import json
++import os
++import re
++import shutil
++import socket
++import subprocess
++import sys
++import tempfile
++import time
++
++SHARE = os.environ.get("TRY_OMARCHY_SHARE_ROOT", "/mnt/host")
++STATE = os.environ.get("TRY_OMARCHY_FILE_TYPES_STATE", "/run/try-omarchy/file-types")
++HOST = os.environ.get("TRY_OMARCHY_AGENT_HOST", "10.0.2.2")
++PORT = int(os.environ.get("TRY_OMARCHY_AGENT_PORT", "4451"))
++# The launcher answers once Windows has started the app, which can take a while
++# for a large app that is not running yet.
++CONNECT_SECONDS = float(os.environ.get("TRY_OMARCHY_CONNECT_SECONDS", "5"))
++ANSWER_SECONDS = float(os.environ.get("TRY_OMARCHY_ANSWER_SECONDS", "20"))
++NOT_RUNNING = object()
++NO_ANSWER = object()
++MAX_PATH_BYTES = 4096
++EXTENSION = re.compile(r"\.[a-z0-9]{1,15}\Z")
++SETTINGS = "Try Omarchy Settings > Apps on Windows"
++
++
++def extension(name: str) -> str:
++    """The launcher's rule: from the last dot, ASCII letters lowercased."""
++    dot = name.rfind(".")
++    return "" if dot < 0 else name[dot:].translate(str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"))
++
++
++def allowed_types() -> set[str]:
++    try:
++        with open(STATE, encoding="utf-8") as state:
++            value = json.loads(state.read(4096))
++    except (OSError, ValueError):
++        return set()
++    if not isinstance(value, list):
++        return set()
++    return {item for item in value if isinstance(item, str) and EXTENSION.fullmatch(item)}
++
++
++def shared_path(path: str) -> str | None:
++    """The path relative to the shared folder, or None outside it.
++
++    The link in the home directory resolves to the share, so both work. The
++    file itself must be a regular file, not a link to one.
++    """
++    try:
++        absolute = os.path.abspath(path)
++        parent = os.path.realpath(os.path.dirname(absolute))
++        if not os.path.isfile(absolute) or os.path.islink(absolute):
++            return None
++        share = os.path.realpath(SHARE)
++    except (OSError, ValueError):
++        return None
++    if parent != share and not parent.startswith(share + os.sep):
++        return None
++    return os.path.relpath(os.path.join(parent, os.path.basename(absolute)), share)
++
++
++def notify(message: str) -> None:
++    # A file name that is not UTF-8 shows its odd bytes escaped; notify-send
++    # refuses the raw bytes and would show nothing.
++    message = os.fsencode(message).decode("utf-8", "backslashreplace")
++    print(message, file=sys.stderr)
++    if shutil.which("notify-send"):
++        subprocess.run(["notify-send", "Try Omarchy", message], check=False, timeout=10)
++
++
++def request(relative: str) -> object:
++    """The launcher's answer line, NOT_RUNNING or NO_ANSWER."""
++    payload = base64.b64encode(relative.encode("utf-8")).decode("ascii")
++    try:
++        connection = socket.create_connection((HOST, PORT), timeout=CONNECT_SECONDS)
++    except OSError:
++        return NOT_RUNNING
++    answer = b""
++    with connection:
++        try:
++            deadline = time.monotonic() + ANSWER_SECONDS
++            connection.settimeout(ANSWER_SECONDS)
++            connection.sendall(f"open-file {payload}\n".encode("ascii"))
++            while b"\n" not in answer and len(answer) < 64:
++                remaining = deadline - time.monotonic()
++                if remaining <= 0:
++                    return NO_ANSWER
++                connection.settimeout(remaining)
++                chunk = connection.recv(64 - len(answer))
++                if not chunk:
++                    break
++                answer += chunk
++        except socket.timeout:
++            return NO_ANSWER
++        except OSError:
++            return ""
++    return answer.split(b"\n", 1)[0].decode("ascii", "replace").strip()
++
++
++def open_file(path: str) -> int:
++    name = os.path.basename(path.rstrip("/")) or path
++    relative = shared_path(path)
++    if relative is None:
++        notify(f"Only files in the shared folder can open in Windows, so {name} was not opened.")
++        return 2
++    try:
++        size = len(relative.encode("utf-8"))
++    except UnicodeEncodeError:
++        size = MAX_PATH_BYTES + 1
++    if size > MAX_PATH_BYTES:
++        notify(f"Windows can't open {name}: its name or folder path is not supported.")
++        return 2
++    answer = request(relative)
++    if answer == "ok":
++        return 0
++    if answer is NOT_RUNNING:
++        notify("Opening files in Windows is unavailable. Start Omarchy from Windows and try again.")
++        return 1
++    if answer is NO_ANSWER:
++        notify(f"Windows did not answer in time. {name} may still open there.")
++        return 1
++    if answer != "unavailable":
++        notify(f"Windows could not open {name}. Try again in a moment.")
++        return 1
++    ext = extension(os.path.basename(relative))
++    if ext not in allowed_types():
++        kind = f"{ext} files" if EXTENSION.fullmatch(ext) else "This file type"
++        notify(f"{kind} can't open in Windows yet. Allow the type in {SETTINGS}.")
++    else:
++        notify(f"Windows could not open {name}. Try again in a moment, or check {SETTINGS}.")
++    return 1
++
++
++def store_file_types() -> int:
++    """Install the launcher's file-types snapshot; anything malformed revokes it."""
++    data = sys.stdin.readline(4097).strip()
++    try:
++        if not data or sys.stdin.read(1):
++            raise ValueError("invalid input")
++        value = json.loads(base64.b64decode(data, validate=True))
++        if not isinstance(value, list) or len(value) > 64:
++            raise ValueError("invalid list")
++        if not all(isinstance(item, str) and EXTENSION.fullmatch(item) for item in value):
++            raise ValueError("invalid file type")
++        directory = os.path.dirname(STATE)
++        os.makedirs(directory, mode=0o755, exist_ok=True)
++        fd, temp = tempfile.mkstemp(prefix=".file-types.", dir=directory)
++        try:
++            with os.fdopen(fd, "w", encoding="utf-8") as output:
++                json.dump(sorted(set(value)), output)
++            os.chmod(temp, 0o644)
++            os.replace(temp, STATE)
++        finally:
++            if os.path.exists(temp):
++                os.unlink(temp)
++    except (OSError, ValueError) as error:
++        try:
++            os.unlink(STATE)
++        except FileNotFoundError:
++            pass
++        print(f"could not apply allowed file types: {error}", file=sys.stderr)
++        return 1
++    return 0
++
++
++def main(argv: list[str]) -> int:
++    if argv == ["--file-types"]:
++        return store_file_types()
++    if len(argv) != 1 or argv[0].startswith("-"):
++        print("Usage: open-in-windows FILE", file=sys.stderr)
++        return 2
++    return open_file(argv[0])
++
++
++if __name__ == "__main__":
++    sys.exit(main(sys.argv[1:]))
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/agent b/guest/factory-overlay/usr/local/lib/try-omarchy/agent
+index 4b130b0..3563397 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/agent
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/agent
+@@ -20,6 +20,8 @@ desktop_probe=${TRY_OMARCHY_DESKTOP_PROBE:-/usr/local/lib/try-omarchy/desktop-dr
+ app_sync=${TRY_OMARCHY_APP_SYNC:-/usr/local/lib/try-omarchy/approved-apps-sync}
+ url_schemes=${TRY_OMARCHY_URL_SCHEMES:-/usr/local/lib/try-omarchy/url-schemes}
+ url_state=${TRY_OMARCHY_URL_STATE:-/run/try-omarchy/url-schemes-approved}
++open_in_windows=${TRY_OMARCHY_OPEN_IN_WINDOWS:-/usr/local/bin/open-in-windows}
++file_types_state=${TRY_OMARCHY_FILE_TYPES_STATE:-/run/try-omarchy/file-types}
+ write_lock=${TRY_OMARCHY_AGENT_WRITE_LOCK:-/run/try-omarchy/agent-write.lock}
+ max_drift=2
+ # Space left free while zero-filling, so running programs keep working.
+@@ -104,6 +106,16 @@ handle() {
+     open-url|open-url[[:space:]]*)
+       echo 'did not open a link from Windows' >&2
+       ;;
++    file-types\ *)
++      # The file types allowed in Settings decide where Files offers
++      # "Open in Windows"; the launcher still checks every request.
++      printf '%s\n' "${line#file-types }" | TRY_OMARCHY_FILE_TYPES_STATE=$file_types_state timeout 5 "$open_in_windows" --file-types 3>&- ||
++        rm -f -- "$file_types_state"
++      ;;
++    file-types|file-types[[:space:]]*)
++      rm -f -- "$file_types_state"
++      echo 'could not apply allowed file types' >&2
++      ;;
+     battery-details\ *)
+       printf '%s\n' "${line#battery-details }" | /usr/local/lib/try-omarchy/battery-apply --details ||
+         echo 'could not apply host battery details' >&2
+@@ -142,7 +154,7 @@ mkdir -p -- "${write_lock%/*}" 2>/dev/null || true
+ /usr/local/lib/try-omarchy/battery-apply --offline || true
+ while :; do
+   # Every connection starts with links disabled until the launcher sends approvals.
+-  rm -f -- "$url_state"
++  rm -f -- "$url_state" "$file_types_state"
+   exec 3<>"/dev/tcp/$host/$port" 2>/dev/null || { sleep 10; continue; }
+   printf 'hello %s\n' "$version" >&3
+   # Probe separately so clock/app handling and disk reclaim cannot hold up
+diff --git a/guest/factory-overlay/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py b/guest/factory-overlay/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+new file mode 100644
+index 0000000..81d2383
+--- /dev/null
++++ b/guest/factory-overlay/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+@@ -0,0 +1,56 @@
++# "Open in Windows" in Files, for one file in the shared folder whose type is
++# allowed in Try Omarchy Settings > Apps on Windows. The command does the work
++# and says why when Windows does not open the file.
++import importlib.machinery
++import importlib.util
++import os
++
++from gi import require_version
++
++require_version("Nautilus", "4.1")
++
++from gi.repository import GObject, Gio, Nautilus  # noqa: E402
++
++COMMAND = os.environ.get("TRY_OMARCHY_OPEN_IN_WINDOWS", "/usr/local/bin/open-in-windows")
++
++
++def _load_command():
++    loader = importlib.machinery.SourceFileLoader("try_omarchy_open_in_windows", COMMAND)
++    spec = importlib.util.spec_from_loader(loader.name, loader)
++    module = importlib.util.module_from_spec(spec)
++    loader.exec_module(module)
++    return module
++
++
++class OpenInWindows(GObject.GObject, Nautilus.MenuProvider):
++    def __init__(self):
++        super().__init__()
++        try:
++            self._command = _load_command()
++        except Exception:
++            self._command = None
++
++    def _path(self, files):
++        if self._command is None or len(files) != 1:
++            return None
++        info = files[0]
++        if info.get_uri_scheme() != "file" or info.is_directory():
++            return None
++        location = info.get_location()
++        path = location.get_path() if location else None
++        if not path or self._command.shared_path(path) is None:
++            return None
++        if self._command.extension(os.path.basename(path)) not in self._command.allowed_types():
++            return None
++        return path
++
++    def _on_activate(self, _item, path):
++        Gio.Subprocess.new([COMMAND, path], Gio.SubprocessFlags.NONE)
++
++    def get_file_items(self, *args):
++        path = self._path(args[-1])
++        if path is None:
++            return []
++        item = Nautilus.MenuItem(name="TryOmarchy::OpenInWindows", label="Open in Windows")
++        item.connect("activate", self._on_activate, path)
++        return [item]
+diff --git a/guest/packages.lock.json b/guest/packages.lock.json
+index e5e382d..fa305c3 100644
+--- a/guest/packages.lock.json
++++ b/guest/packages.lock.json
+@@ -471,6 +471,7 @@
+     "mujs": "1.3.11-1",
+     "muparser": "2.3.5-2",
+     "nautilus": "51.1-1",
++    "nautilus-python": "4.2.0-1",
+     "ncurses": "6.6-2",
+     "neovim": "0.12.6-1",
+     "netpbm": "10.86.51-2",
+@@ -695,6 +696,6 @@
+     "zram-generator": "1.2.1-1",
+     "zstd": "1.5.7-3"
+   },
+-  "requestedFileSha256": "48d45447a2d508732e2ffe36fd1a31afbaf061528bf107853a425ce540a1828c",
++  "requestedFileSha256": "3b89fb657815224e0208363cd176119c27e03fba7536bd0a0555615b2a71cec7",
+   "schemaVersion": 1
+ }
+diff --git a/guest/packages.txt b/guest/packages.txt
+index 375168b..4be181d 100644
+--- a/guest/packages.txt
++++ b/guest/packages.txt
+@@ -51,6 +51,7 @@ mesa
+ mkinitcpio
+ mpv
+ nautilus
++nautilus-python
+ neovim
+ networkmanager
+ noto-fonts
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index 1679648..8b4ca44 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -147,6 +147,8 @@ compat_paths=(
+   usr/local/bin/try-omarchy-windows-app
+   usr/local/lib/try-omarchy/approved-apps-sync
+   usr/local/lib/try-omarchy/url-schemes
++  usr/local/bin/open-in-windows
++  usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+   etc/systemd/user/clipboard-bridge.service
+   etc/systemd/user/omarchy-fcitx5.service.d/10-try-omarchy.conf
+   etc/systemd/user/graphical-session.target.wants/clipboard-bridge.service
+@@ -300,7 +302,9 @@ tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
+ # the launcher shows more than one display.
+ # Revision 76 gives each display its own synced mode when there are several, so
+ # a second display window keeps its size instead of taking the first one's.
+-compat_revision=76
++# Revision 77 adds open-in-windows and the "Open in Windows" entry in Files,
++# and has the agent keep the file types allowed in Settings for them.
++compat_revision=77
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ 
+ # Fail the build if DKMS or networking modules were not packaged for this kernel.
+diff --git a/guest/spec.json b/guest/spec.json
+index 2b3e617..3a18000 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -30,7 +30,7 @@
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+-    "packageRelease": 16,
++    "packageRelease": 17,
+     "integrationDepends": [
+       "disktree-bin",
+       "fcitx5",
+@@ -45,6 +45,7 @@
+       "libnotify",
+       "libpulse",
+       "man-db",
++      "nautilus-python",
+       "noto-fonts-cjk",
+       "omasnap",
+       "openssl",
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index 60fb746..df0c3a9 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -76,7 +76,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=76', finalizer)
++        self.assertIn('compat_revision=77', finalizer)
+         self.assertIn('cp /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index 9404f99..3131152 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=76", finalize)
++        self.assertIn("compat_revision=77", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index b53b94b..0dd8ba5 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=76', finalizer)
++        self.assertIn('compat_revision=77', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index 60a6ad3..b953c9a 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=76', finalizer)
++        self.assertIn('compat_revision=77', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index ad18e52..b37945f 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=76', finalizer)
++        self.assertIn('compat_revision=77', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index 334bd56..59950a9 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=76', finalizer)
++        self.assertIn('compat_revision=77', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index d54d798..3bd8206 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=76", finalize)
++        self.assertIn("compat_revision=77", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index 3b8e71a..8b13420 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=76', finalize)
++        self.assertIn('compat_revision=77', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index 137c55e..d7acfa2 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -176,7 +176,7 @@ class LiveUpdateTests(unittest.TestCase):
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=76', finalizer)
++        self.assertIn('compat_revision=77', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index 3ddf6ed..a95bf42 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=76', finalizer)
++        self.assertIn('compat_revision=77', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index faa3928..e553c78 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,8 +116,8 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=76', finalizer)
++        self.assertIn('compat_revision=77', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 16)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 17)
+diff --git a/guest/tests/test_open_in_windows.py b/guest/tests/test_open_in_windows.py
+new file mode 100644
+index 0000000..6d21f42
+--- /dev/null
++++ b/guest/tests/test_open_in_windows.py
+@@ -0,0 +1,418 @@
++"""Shared files in Windows apps: open-in-windows, the Files entry and the agent."""
++from __future__ import annotations
++
++import base64
++import importlib.util
++import json
++import os
++import socket
++import subprocess
++import sys
++import tempfile
++import threading
++import time
++import types
++import unittest
++from importlib.machinery import SourceFileLoader
++from pathlib import Path
++
++GUEST = Path(__file__).resolve().parents[1]
++OVERLAY = GUEST / "factory-overlay"
++COMMAND = OVERLAY / "usr/local/bin/open-in-windows"
++EXTENSION = OVERLAY / "usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py"
++AGENT = OVERLAY / "usr/local/lib/try-omarchy/agent"
++
++
++def b64(value: str) -> str:
++    return base64.b64encode(value.encode()).decode()
++
++
++class Launcher:
++    """A one-shot agent listener that records each request and gives one answer."""
++
++    def __init__(self, answer: bytes, delay: float | None = 0) -> None:
++        self.delay = delay
++        self.server = socket.socket()
++        self.server.bind(("127.0.0.1", 0))
++        self.server.listen(4)
++        self.server.settimeout(0.1)
++        self.stopped = threading.Event()
++        self.answer = answer
++        self.requests: list[bytes] = []
++        self.thread = threading.Thread(target=self.serve, daemon=True)
++        self.thread.start()
++
++    @property
++    def port(self) -> int:
++        return self.server.getsockname()[1]
++
++    def serve(self) -> None:
++        try:
++            while not self.stopped.is_set():
++                try:
++                    connection, _ = self.server.accept()
++                except TimeoutError:
++                    continue
++                connection.settimeout(10)
++                with connection:
++                    data = b""
++                    while not data.endswith(b"\n") and len(data) < 16384:
++                        chunk = connection.recv(4096)
++                        if not chunk:
++                            break
++                        data += chunk
++                    self.requests.append(data)
++                    # None never answers and holds the connection until close().
++                    if self.stopped.wait(self.delay if self.delay is not None else 3600):
++                        continue
++                    connection.sendall(self.answer)
++        except OSError:
++            return
++
++    def close(self) -> None:
++        self.stopped.set()
++        self.thread.join(timeout=5)
++        self.server.close()
++
++
++class OpenInWindowsCase(unittest.TestCase):
++    def setUp(self) -> None:
++        self.temp = tempfile.TemporaryDirectory()
++        self.root = Path(self.temp.name)
++        self.share = self.root / "mnt-host"
++        self.share.mkdir()
++        self.home = self.root / "home"
++        self.home.mkdir()
++        # share-link puts the share in the home directory under its own name.
++        (self.home / "Work").symlink_to(self.share)
++        self.state = self.root / "run/file-types"
++        self.bin = self.root / "bin"
++        self.bin.mkdir()
++        self.notes = self.root / "notifications"
++        # Never reach the real desktop: no session bus, and a notify-send that
++        # only records, refusing text that is not UTF-8 as the real one does.
++        notify = self.bin / "notify-send"
++        notify.write_text("#!/bin/sh\n"
++                          'printf "%s" "$2" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 1\n'
++                          f'printf "%s|%s\\n" "$1" "$2" >>"{self.notes}"\n')
++        notify.chmod(0o755)
++        base = {key: value for key, value in os.environ.items()
++                if key not in ("DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY")}
++        self.env = dict(base, PATH=f"{self.bin}:{os.environ['PATH']}",
++                        TRY_OMARCHY_SHARE_ROOT=str(self.share),
++                        TRY_OMARCHY_FILE_TYPES_STATE=str(self.state),
++                        TRY_OMARCHY_AGENT_HOST="127.0.0.1",
++                        PYTHONDONTWRITEBYTECODE="1")
++        self.launcher: Launcher | None = None
++
++    def tearDown(self) -> None:
++        if self.launcher:
++            self.launcher.close()
++        self.temp.cleanup()
++
++    def listen(self, answer: bytes, delay: float | None = 0) -> None:
++        self.launcher = Launcher(answer, delay)
++        self.env["TRY_OMARCHY_AGENT_PORT"] = str(self.launcher.port)
++
++    def allow(self, *types: str) -> None:
++        line = b64(json.dumps(list(types)))
++        result = subprocess.run([str(COMMAND), "--file-types"], input=line + "\n", env=self.env,
++                                capture_output=True, text=True, timeout=10)
++        self.assertEqual(result.returncode, 0, result.stderr)
++
++    def run_command(self, *args: str) -> subprocess.CompletedProcess[str]:
++        return subprocess.run([str(COMMAND), *args], env=self.env, capture_output=True, text=True, timeout=20)
++
++    def notifications(self) -> list[str]:
++        return self.notes.read_text().splitlines() if self.notes.exists() else []
++
++
++class CommandTests(OpenInWindowsCase):
++    def test_sends_the_share_relative_path_for_spaces_and_korean_names(self) -> None:
++        folder = self.share / "보고서 2026"
++        folder.mkdir()
++        for name in ["회의 메모.pdf", "Quarterly report.PDF", "..draft.pdf"]:
++            (folder / name).write_bytes(b"%PDF")
++            self.listen(b"ok\n")
++            # Through the link in the home directory, as Files shows it.
++            result = self.run_command(str(self.home / "Work" / folder.name / name))
++            self.assertEqual(result.returncode, 0, result.stderr)
++            self.launcher.close()
++            self.assertEqual(self.launcher.requests, [f"open-file {b64(f'보고서 2026/{name}')}\n".encode()])
++        self.assertEqual(self.notifications(), [])
++
++    def test_unavailable_for_a_type_that_is_not_allowed_says_where_to_allow_it(self) -> None:
++        (self.share / "notes.txt").write_text("x")
++        self.allow(".pdf")
++        self.listen(b"unavailable\n")
++        result = self.run_command(str(self.share / "notes.txt"))
++        self.assertEqual(result.returncode, 1)
++        self.assertEqual(self.launcher.requests, [f"open-file {b64('notes.txt')}\n".encode()])
++        self.assertEqual(self.notifications(), [
++            "Try Omarchy|.txt files can't open in Windows yet. Allow the type in Try Omarchy Settings > Apps on Windows."])
++
++    def test_unavailable_for_an_allowed_type_says_windows_could_not_open_it(self) -> None:
++        (self.share / "notes.txt").write_text("x")
++        self.allow(".txt")
++        self.listen(b"unavailable\n")
++        result = self.run_command(str(self.share / "notes.txt"))
++        self.assertEqual(result.returncode, 1)
++        self.assertEqual(len(self.notifications()), 1)
++        self.assertIn("Windows could not open notes.txt.", self.notifications()[0])
++
++    def test_files_outside_the_share_and_links_are_never_sent(self) -> None:
++        self.listen(b"ok\n")
++        outside = self.root / "outside.pdf"
++        outside.write_text("x")
++        (self.share / "link.pdf").symlink_to(outside)
++        (self.share / "inside-link.pdf").symlink_to(self.share / "real.pdf")
++        (self.share / "real.pdf").write_text("x")
++        (self.share / "folder").mkdir()
++        (self.root / "outside-dir").mkdir()
++        (self.root / "outside-dir" / "b.pdf").write_text("x")
++        (self.share / "linked-dir").symlink_to(self.root / "outside-dir")
++        sibling = self.root / "mnt-host-other"
++        sibling.mkdir()
++        (sibling / "a.pdf").write_text("x")
++        for path in [outside, self.share / "link.pdf", self.share / "inside-link.pdf", self.share / "folder",
++                     self.share / "missing.pdf", sibling / "a.pdf", self.share / ".." / "outside.pdf",
++                     self.share / "linked-dir" / "b.pdf", self.home / "Work" / "linked-dir" / "b.pdf"]:
++            result = self.run_command(str(path))
++            self.assertEqual(result.returncode, 2, path)
++        self.launcher.close()
++        self.assertEqual(self.launcher.requests, [])
++        self.assertTrue(all("Only files in the shared folder" in note for note in self.notifications()))
++
++    def test_no_launcher_says_to_start_omarchy_from_windows(self) -> None:
++        (self.share / "a.pdf").write_text("x")
++        with socket.socket() as unused:
++            unused.bind(("127.0.0.1", 0))
++            self.env["TRY_OMARCHY_AGENT_PORT"] = str(unused.getsockname()[1])
++        result = self.run_command(str(self.share / "a.pdf"))
++        self.assertEqual(result.returncode, 1)
++        self.assertIn("Start Omarchy from Windows", self.notifications()[0])
++
++    def test_a_slow_launcher_answer_still_counts(self) -> None:
++        # The launcher answers after Windows has started the app; a cold start
++        # can take longer than connecting may.
++        # The default wait, past the five seconds connecting may take.
++        (self.share / "a.pdf").write_text("x")
++        self.listen(b"ok\n", delay=5.5)
++        result = self.run_command(str(self.share / "a.pdf"))
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.notifications(), [])
++
++    def test_no_answer_in_time_is_not_reported_as_no_launcher(self) -> None:
++        (self.share / "a.pdf").write_text("x")
++        self.env["TRY_OMARCHY_ANSWER_SECONDS"] = "1"
++        self.listen(b"ok\n", delay=None)
++        started = time.monotonic()
++        result = self.run_command(str(self.share / "a.pdf"))
++        self.assertLess(time.monotonic() - started, 4)
++        self.assertEqual(result.returncode, 1)
++        self.assertEqual(self.notifications(), ["Try Omarchy|Windows did not answer in time. a.pdf may still open there."])
++
++    def test_only_unavailable_says_where_to_allow_the_type(self) -> None:
++        (self.share / "notes.txt").write_text("x")
++        for answer in [b"", b"\n", b"error\n", b"unavailable-ish\n", b"x" * 80]:
++            self.listen(answer)
++            result = self.run_command(str(self.share / "notes.txt"))
++            self.launcher.close()
++            self.assertEqual(result.returncode, 1, answer)
++            self.assertEqual(self.notifications()[-1],
++                             "Try Omarchy|Windows could not open notes.txt. Try again in a moment.", answer)
++        self.assertFalse(any("Allow the type" in note for note in self.notifications()))
++
++    def test_a_name_that_is_not_utf8_is_refused_with_a_readable_message(self) -> None:
++        name = b"bad\xff name.pdf"
++        (self.share / os.fsdecode(name)).write_text("x")
++        self.listen(b"ok\n")
++        result = subprocess.run([os.fsencode(COMMAND), os.fsencode(self.share) + b"/" + name], env=self.env,
++                                capture_output=True, timeout=20)
++        self.launcher.close()
++        self.assertEqual(result.returncode, 2)
++        self.assertEqual(self.launcher.requests, [])
++        self.assertEqual(self.notifications(), [
++            "Try Omarchy|Windows can't open bad\\xff name.pdf: its name or folder path is not supported."])
++
++    def test_a_path_longer_than_the_launcher_takes_is_never_sent(self) -> None:
++        self.listen(b"ok\n")
++        parts = [f"{i:02d}" + "d" * 240 for i in range(18)]
++        fd = os.open(self.share, os.O_RDONLY | os.O_DIRECTORY)
++        try:
++            for part in parts:
++                os.mkdir(part, dir_fd=fd)
++                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
++                os.close(fd)
++                fd = child
++            os.close(os.open("long.pdf", os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd))
++        finally:
++            os.close(fd)
++        relative = "/".join(parts) + "/long.pdf"
++        self.assertGreater(len(relative.encode()), 4096)
++        result = self.run_command(str(self.share / relative))
++        self.launcher.close()
++        self.assertEqual(result.returncode, 2, result.stderr)
++        self.assertEqual(self.launcher.requests, [])
++        self.assertEqual(len(self.notifications()), 1)
++        self.assertIn("long.pdf", self.notifications()[0])
++
++    def test_file_types_snapshot_is_validated_and_revoked(self) -> None:
++        self.allow(*[f".t{i}" for i in range(64)])
++        self.assertEqual(len(json.loads(self.state.read_text())), 64)
++        self.allow(".pdf", ".md", ".pdf")
++        self.assertEqual(json.loads(self.state.read_text()), [".md", ".pdf"])
++        self.assertEqual(self.state.stat().st_mode & 0o777, 0o644)
++        for bad in [b64(json.dumps([f".t{i}" for i in range(65)])), b64('[".PDF"]'), b64('[".exe/x"]'), b64('{"ext":".pdf"}'), b64("[1]"), "not base64!"]:
++            self.allow(".pdf")
++            result = subprocess.run([str(COMMAND), "--file-types"], input=bad + "\n", env=self.env,
++                                    capture_output=True, text=True, timeout=10)
++            self.assertEqual(result.returncode, 1, bad)
++            self.assertFalse(self.state.exists(), bad)
++
++
++class AgentTests(OpenInWindowsCase):
++    def handle(self, line: str) -> None:
++        env = dict(self.env, TRY_OMARCHY_OPEN_IN_WINDOWS=str(COMMAND))
++        result = subprocess.run([str(AGENT), "--handle"], input=line + "\n", env=env,
++                                capture_output=True, text=True, timeout=10)
++        self.assertEqual(result.returncode, 0, result.stderr)
++
++    def test_agent_installs_and_revokes_the_allowed_file_types(self) -> None:
++        self.handle(f"file-types {b64(json.dumps(['.pdf', '.txt']))}")
++        self.assertEqual(json.loads(self.state.read_text()), [".pdf", ".txt"])
++        self.handle(f"file-types {b64('[]')}")
++        self.assertEqual(json.loads(self.state.read_text()), [])
++        self.allow(".pdf")
++        self.handle(f"file-types {b64('[\"../x\"]')}")
++        self.assertFalse(self.state.exists())
++        self.allow(".pdf")
++        self.handle("file-types")
++        self.assertFalse(self.state.exists())
++
++    def test_agent_drops_the_snapshot_with_each_connection(self) -> None:
++        probe = self.bin / "probe"
++        probe.write_text("#!/bin/sh\nexit 0\n")
++        probe.chmod(0o755)
++        self.allow(".pdf")
++        with socket.socket() as server:
++            server.bind(("127.0.0.1", 0))
++            server.listen(1)
++            server.settimeout(15)
++            env = dict(self.env, TRY_OMARCHY_AGENT_PORT=str(server.getsockname()[1]),
++                       TRY_OMARCHY_OPEN_IN_WINDOWS=str(COMMAND),
++                       TRY_OMARCHY_HEALTH_PROBE=str(probe), TRY_OMARCHY_DESKTOP_PROBE=str(probe),
++                       TRY_OMARCHY_URL_STATE=str(self.root / "run/url-state"),
++                       TRY_OMARCHY_AGENT_WRITE_LOCK=str(self.root / "run/agent-write.lock"))
++            agent = subprocess.Popen([str(AGENT)], env=env, stdin=subprocess.DEVNULL,
++                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
++            try:
++                for _ in range(2):
++                    connection, _ = server.accept()
++                    with connection:
++                        # A list left from an earlier launcher is gone before it says hello.
++                        self.assertEqual(connection.makefile("rb").readline(), b"hello 7\n")
++                        self.assertFalse(self.state.exists())
++                        connection.sendall(f"file-types {b64(json.dumps(['.pdf']))}\n".encode())
++                        deadline = time.monotonic() + 10
++                        while not self.state.exists() and time.monotonic() < deadline:
++                            time.sleep(0.05)
++                        self.assertEqual(json.loads(self.state.read_text()), [".pdf"])
++            finally:
++                os.killpg(agent.pid, 9)
++                agent.wait(timeout=5)
++
++
++class FakeMenuItem:
++    def __init__(self, name: str, label: str) -> None:
++        self.name, self.label, self.handlers = name, label, []
++
++    def connect(self, signal: str, handler, *args) -> None:
++        self.handlers.append((signal, handler, args))
++
++
++class FakeLocation:
++    def __init__(self, path: str | None) -> None:
++        self.path = path
++
++    def get_path(self) -> str | None:
++        return self.path
++
++
++class FakeFile:
++    def __init__(self, path: str, scheme: str = "file") -> None:
++        self.path, self.scheme = path, scheme
++
++    def get_uri_scheme(self) -> str:
++        return self.scheme
++
++    def is_directory(self) -> bool:
++        return os.path.isdir(self.path)
++
++    def get_location(self) -> FakeLocation:
++        return FakeLocation(self.path)
++
++
++class FilesEntryTests(OpenInWindowsCase):
++    def load_extension(self):
++        launched: list[list[str]] = []
++        self.required: list[tuple[str, str]] = []
++        gi = types.ModuleType("gi")
++        gi.require_version = lambda name, version: self.required.append((name, version))
++        repository = types.ModuleType("gi.repository")
++        repository.GObject = types.SimpleNamespace(GObject=type("GObject", (), {}))
++        repository.Gio = types.SimpleNamespace(
++            Subprocess=types.SimpleNamespace(new=lambda argv, flags: launched.append(argv)),
++            SubprocessFlags=types.SimpleNamespace(NONE=0))
++        repository.Nautilus = types.SimpleNamespace(MenuProvider=type("MenuProvider", (), {}), MenuItem=FakeMenuItem)
++        gi.repository = repository
++        saved = {name: sys.modules.get(name) for name in ["gi", "gi.repository"]}
++        sys.modules.update({"gi": gi, "gi.repository": repository})
++        for key in ["TRY_OMARCHY_SHARE_ROOT", "TRY_OMARCHY_FILE_TYPES_STATE"]:
++            os.environ[key] = self.env[key]
++        try:
++            loader = SourceFileLoader("try_omarchy_open_in_windows_extension", str(EXTENSION))
++            spec = importlib.util.spec_from_loader(loader.name, loader)
++            module = importlib.util.module_from_spec(spec)
++            os.environ["TRY_OMARCHY_OPEN_IN_WINDOWS"] = str(COMMAND)
++            loader.exec_module(module)
++            return module.OpenInWindows(), launched
++        finally:
++            for name, value in saved.items():
++                if value is None:
++                    sys.modules.pop(name, None)
++                else:
++                    sys.modules[name] = value
++            for key in ["TRY_OMARCHY_SHARE_ROOT", "TRY_OMARCHY_FILE_TYPES_STATE", "TRY_OMARCHY_OPEN_IN_WINDOWS"]:
++                os.environ.pop(key, None)
++
++    def test_entry_only_for_one_allowed_file_in_the_share(self) -> None:
++        self.allow(".pdf")
++        (self.share / "회의 메모.pdf").write_text("x")
++        (self.share / "b.PDF").write_text("x")
++        (self.share / "c.txt").write_text("x")
++        (self.share / "dir.pdf").mkdir()
++        outside = self.root / "outside.pdf"
++        outside.write_text("x")
++        provider, launched = self.load_extension()
++        # The typelib that nautilus-python 4.x and Omarchy's own extensions use.
++        self.assertEqual(self.required, [("Nautilus", "4.1")])
++        through_home = str(self.home / "Work" / "회의 메모.pdf")
++        items = provider.get_file_items([FakeFile(through_home)])
++        self.assertEqual([item.label for item in items], ["Open in Windows"])
++        signal, handler, args = items[0].handlers[0]
++        self.assertEqual(signal, "activate")
++        handler(items[0], *args)
++        self.assertEqual(launched, [[str(COMMAND), through_home]])
++        # The Nautilus 3 signature passes the window first.
++        self.assertEqual(len(provider.get_file_items(None, [FakeFile(str(self.share / "b.PDF"))])), 1)
++        for files in [[FakeFile(str(self.share / "c.txt"))], [FakeFile(str(self.share / "dir.pdf"))],
++                      [FakeFile(str(outside))], [FakeFile(str(self.share / "b.PDF"), "sftp")],
++                      [FakeFile(through_home), FakeFile(str(self.share / "b.PDF"))], []]:
++            self.assertEqual(provider.get_file_items(files), [], files)
++        self.state.unlink()
++        self.assertEqual(provider.get_file_items([FakeFile(through_home)]), [])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index 810b766..fa255fd 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,10 +170,10 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=76', finalizer)
++        self.assertIn('compat_revision=77', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+-        self.assertEqual(self.build_spec['upstream']['packageRelease'], 16)
++        self.assertEqual(self.build_spec['upstream']['packageRelease'], 17)
+         service = (OVERLAY / 'etc/systemd/system/try-omarchy-catch-up.service').read_text()
+         self.assertIn('Before=display-manager.service', service)
+         catch_up = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index 0c01492..d4a597a 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -157,7 +157,7 @@ class BackportTests(unittest.TestCase):
+         copies = finalize.index('install -D -m 0644 "/usr/bin/$command" "/usr/share/try-omarchy/refresh-pacman/$command"')
+         self.assertLess(copies, finalize.index('tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar'))
+         self.assertIn('for command in omarchy-refresh-pacman omarchy-reinstall-pkgs; do', finalize)
+-        self.assertIn('compat_revision=76', finalize)
++        self.assertIn('compat_revision=77', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -D -m 0644 /etc/pacman.d/mirrorlist "$root/usr/share/try-omarchy/arch-mirrorlist"',
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index db07c1e..1747aff 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=76', finalizer)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 16)
++        self.assertIn('compat_revision=77', finalizer)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 17)
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index 4a81d8e..043985e 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=76", finalizer)
++        self.assertIn("compat_revision=77", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index d1a9057..aca57b9 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=76", finalize)
++        self.assertIn("compat_revision=77", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 1207753..7a03407 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -374,13 +374,21 @@ def main() -> None:
+         and 'IMPORT{file}="/run/try-omarchy/head-tablets/$attr{uniq}"' in head_rules,
+         "each display window's pointer stays on its own output, on new and existing disks",
+     )
++    # Files offers "Open in Windows" for shared files of the types allowed on Windows.
++    check(
++        "usr/local/bin/open-in-windows" in compat_paths
++        and "usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py" in compat_paths
++        and '"$open_in_windows" --file-types' in read(GUEST / "factory-overlay/usr/local/lib/try-omarchy/agent")
++        and "nautilus-python" in json.loads(read(GUEST / "spec.json"))["upstream"]["integrationDepends"],
++        "shared files open in Windows apps from Files and the command line, on new and existing disks",
++    )
+     watchdog_dropin = read(GUEST / "factory-overlay/etc/systemd/system/service.d/10-try-omarchy-watchdog.conf")
+     check(
+         "[Service]\nWatchdogSec=0\n" in watchdog_dropin,
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=76" in finalize_rootfs
++        "compat_revision=77" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
+-- 
+2.56.1
+
