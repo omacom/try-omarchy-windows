@@ -8,7 +8,8 @@
   you allowed in Windows **Try Omarchy Settings > Apps**; any other type is
   refused with a message saying where to allow it. Existing installs get the
   command on their next start and the Files entry after **Update > Omarchy**
-  (#375).
+  (#375). Files now also shows Omarchy's own Transcode entry for images and
+  videos, as on a normal Omarchy install.
 
 ## v0.16.0 - 2026-11-28
 

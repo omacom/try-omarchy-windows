@@ -243,7 +243,10 @@ revision 76 delivers it; the runtime package is unchanged.
 Patch 0192 lets Omarchy open shared files in Windows apps (#375), the guest
 side of the launcher's `open-file` request from v0.14.0. `open-in-windows FILE`
 sends the path relative to `/mnt/host`, base64-encoded UTF-8, on its own agent
-connection and reads `ok` or `unavailable`; the home directory link to the
+connection and reads `ok` or `unavailable`. It gives connecting 5 seconds and
+the answer 20, since the launcher answers only once Windows has started the
+app; an answer that does not come says so rather than that Omarchy is not
+running. The home directory link to the
 share resolves to it, and links and files outside the share are refused
 without a request. A nautilus-python extension in
 `/usr/share/nautilus-python/extensions` adds **Open in Windows** to Files for
@@ -254,7 +257,9 @@ where the entry shows and which notification follows `unavailable`, since the
 launcher checks every request. Omarchy lists `nautilus-python` in its base
 packages but the image did not ship it, so it joins `integrationDepends` and
 runtime `4.5.0-17` brings it to existing disks on their next **Update >
-Omarchy**. Compatibility revision 77 delivers the command, the extension and
+Omarchy**. With it, Files also loads Omarchy's own extensions, which the image
+already copies to `/etc/skel`, so images and videos gain Omarchy's Transcode
+entry as on a normal install. Compatibility revision 77 delivers the command, the extension and
 the agent before login. The lock gains only nautilus-python 4.2.0-1, whose
 dependencies were already locked.
 

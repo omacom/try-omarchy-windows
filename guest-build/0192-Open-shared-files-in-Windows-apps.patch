@@ -1,4 +1,4 @@
-From 1d80b743fa3e478defcd5c3672fd7adebe8d4779 Mon Sep 17 00:00:00 2001
+From 6b856de4087a353bf2db0228678c07c13bc5a6d0 Mon Sep 17 00:00:00 2001
 From: Tyler South <tsouth2@gmail.com>
 Date: Thu, 3 Dec 2026 17:47:07 -0500
 Subject: [PATCH] Open shared files in Windows apps
@@ -15,20 +15,25 @@ The agent keeps the launcher's file-types snapshot in /run/try-omarchy, drops
 it with every connection, and removes it when a snapshot is malformed. It only
 decides where Files offers the entry and which message to show when the
 launcher answers unavailable: a type that is not allowed says where to allow
-it, an allowed one says Windows could not open the file.
+it, an allowed one says Windows could not open the file. Any other answer
+gets that plain message too. The command gives connecting 5 seconds and the
+answer 20, since the launcher answers only once Windows has started the app,
+and a missing answer says so instead of asking to start Omarchy.
 
 Files loads the entry through nautilus-python, which Omarchy lists in its base
 packages but the image did not ship. It joins the integration packages, and
 runtime 4.5.0-17 brings it to existing disks on their next Update > Omarchy.
+Files then also loads Omarchy's own extensions, already in /etc/skel, so images
+and videos gain Omarchy's Transcode entry as on a normal install.
 Compatibility revision 77 delivers the command, the entry and the agent before
 login, so the command works at once on existing disks.
 
 The lock gains nautilus-python 4.2.0-1 only. Everything it depends on was
 already locked, so the rest waits for the next lock refresh.
 ---
- .../usr/local/bin/open-in-windows             | 154 +++++++++
+ .../usr/local/bin/open-in-windows             | 188 ++++++++
  .../usr/local/lib/try-omarchy/agent           |  14 +-
- .../extensions/try-omarchy-open-in-windows.py |  56 ++++
+ .../extensions/try-omarchy-open-in-windows.py |  56 +++
  guest/packages.lock.json                      |   3 +-
  guest/packages.txt                            |   1 +
  guest/scripts/finalize-rootfs.sh              |   6 +-
@@ -44,24 +49,24 @@ already locked, so the rest waits for the next lock refresh.
  guest/tests/test_live_update.py               |   2 +-
  guest/tests/test_native_nightlight.py         |   2 +-
  guest/tests/test_notification_privacy.py      |   4 +-
- guest/tests/test_open_in_windows.py           | 310 ++++++++++++++++++
+ guest/tests/test_open_in_windows.py           | 418 ++++++++++++++++++
  guest/tests/test_qt612_palette.py             |   4 +-
  guest/tests/test_refresh_pacman.py            |   2 +-
  guest/tests/test_snapper_guest.py             |   4 +-
  guest/tests/test_url_schemes.py               |   2 +-
  guest/tests/test_windows_volume_sync.py       |   2 +-
  guest/tests/verify.py                         |  10 +-
- 25 files changed, 571 insertions(+), 24 deletions(-)
+ 25 files changed, 713 insertions(+), 24 deletions(-)
  create mode 100755 guest/factory-overlay/usr/local/bin/open-in-windows
  create mode 100644 guest/factory-overlay/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
  create mode 100644 guest/tests/test_open_in_windows.py
 
 diff --git a/guest/factory-overlay/usr/local/bin/open-in-windows b/guest/factory-overlay/usr/local/bin/open-in-windows
 new file mode 100755
-index 0000000..66af041
+index 0000000..924b132
 --- /dev/null
 +++ b/guest/factory-overlay/usr/local/bin/open-in-windows
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,188 @@
 +#!/usr/bin/env python3
 +"""Ask Windows to open a file from the shared folder in its Windows app.
 +
@@ -82,11 +87,18 @@ index 0000000..66af041
 +import subprocess
 +import sys
 +import tempfile
++import time
 +
 +SHARE = os.environ.get("TRY_OMARCHY_SHARE_ROOT", "/mnt/host")
 +STATE = os.environ.get("TRY_OMARCHY_FILE_TYPES_STATE", "/run/try-omarchy/file-types")
 +HOST = os.environ.get("TRY_OMARCHY_AGENT_HOST", "10.0.2.2")
 +PORT = int(os.environ.get("TRY_OMARCHY_AGENT_PORT", "4451"))
++# The launcher answers once Windows has started the app, which can take a while
++# for a large app that is not running yet.
++CONNECT_SECONDS = float(os.environ.get("TRY_OMARCHY_CONNECT_SECONDS", "5"))
++ANSWER_SECONDS = float(os.environ.get("TRY_OMARCHY_ANSWER_SECONDS", "20"))
++NOT_RUNNING = object()
++NO_ANSWER = object()
 +MAX_PATH_BYTES = 4096
 +EXTENSION = re.compile(r"\.[a-z0-9]{1,15}\Z")
 +SETTINGS = "Try Omarchy Settings > Apps on Windows"
@@ -129,20 +141,41 @@ index 0000000..66af041
 +
 +
 +def notify(message: str) -> None:
++    # A file name that is not UTF-8 shows its odd bytes escaped; notify-send
++    # refuses the raw bytes and would show nothing.
++    message = os.fsencode(message).decode("utf-8", "backslashreplace")
 +    print(message, file=sys.stderr)
 +    if shutil.which("notify-send"):
 +        subprocess.run(["notify-send", "Try Omarchy", message], check=False, timeout=10)
 +
 +
-+def request(relative: str) -> str | None:
++def request(relative: str) -> object:
++    """The launcher's answer line, NOT_RUNNING or NO_ANSWER."""
 +    payload = base64.b64encode(relative.encode("utf-8")).decode("ascii")
 +    try:
-+        with socket.create_connection((HOST, PORT), timeout=5) as connection:
-+            connection.sendall(f"open-file {payload}\n".encode("ascii"))
-+            answer = connection.makefile("rb").readline(64)
++        connection = socket.create_connection((HOST, PORT), timeout=CONNECT_SECONDS)
 +    except OSError:
-+        return None
-+    return answer.decode("ascii", "replace").strip()
++        return NOT_RUNNING
++    answer = b""
++    with connection:
++        try:
++            deadline = time.monotonic() + ANSWER_SECONDS
++            connection.settimeout(ANSWER_SECONDS)
++            connection.sendall(f"open-file {payload}\n".encode("ascii"))
++            while b"\n" not in answer and len(answer) < 64:
++                remaining = deadline - time.monotonic()
++                if remaining <= 0:
++                    return NO_ANSWER
++                connection.settimeout(remaining)
++                chunk = connection.recv(64 - len(answer))
++                if not chunk:
++                    break
++                answer += chunk
++        except socket.timeout:
++            return NO_ANSWER
++        except OSError:
++            return ""
++    return answer.split(b"\n", 1)[0].decode("ascii", "replace").strip()
 +
 +
 +def open_file(path: str) -> int:
@@ -161,8 +194,14 @@ index 0000000..66af041
 +    answer = request(relative)
 +    if answer == "ok":
 +        return 0
-+    if answer is None:
++    if answer is NOT_RUNNING:
 +        notify("Opening files in Windows is unavailable. Start Omarchy from Windows and try again.")
++        return 1
++    if answer is NO_ANSWER:
++        notify(f"Windows did not answer in time. {name} may still open there.")
++        return 1
++    if answer != "unavailable":
++        notify(f"Windows could not open {name}. Try again in a moment.")
 +        return 1
 +    ext = extension(os.path.basename(relative))
 +    if ext not in allowed_types():
@@ -536,10 +575,10 @@ index faa3928..e553c78 100644
 +        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 17)
 diff --git a/guest/tests/test_open_in_windows.py b/guest/tests/test_open_in_windows.py
 new file mode 100644
-index 0000000..0b800e3
+index 0000000..6d21f42
 --- /dev/null
 +++ b/guest/tests/test_open_in_windows.py
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,418 @@
 +"""Shared files in Windows apps: open-in-windows, the Files entry and the agent."""
 +from __future__ import annotations
 +
@@ -552,6 +591,7 @@ index 0000000..0b800e3
 +import sys
 +import tempfile
 +import threading
++import time
 +import types
 +import unittest
 +from importlib.machinery import SourceFileLoader
@@ -571,7 +611,8 @@ index 0000000..0b800e3
 +class Launcher:
 +    """A one-shot agent listener that records each request and gives one answer."""
 +
-+    def __init__(self, answer: bytes) -> None:
++    def __init__(self, answer: bytes, delay: float | None = 0) -> None:
++        self.delay = delay
 +        self.server = socket.socket()
 +        self.server.bind(("127.0.0.1", 0))
 +        self.server.listen(4)
@@ -602,6 +643,9 @@ index 0000000..0b800e3
 +                            break
 +                        data += chunk
 +                    self.requests.append(data)
++                    # None never answers and holds the connection until close().
++                    if self.stopped.wait(self.delay if self.delay is not None else 3600):
++                        continue
 +                    connection.sendall(self.answer)
 +        except OSError:
 +            return
@@ -626,10 +670,16 @@ index 0000000..0b800e3
 +        self.bin = self.root / "bin"
 +        self.bin.mkdir()
 +        self.notes = self.root / "notifications"
++        # Never reach the real desktop: no session bus, and a notify-send that
++        # only records, refusing text that is not UTF-8 as the real one does.
 +        notify = self.bin / "notify-send"
-+        notify.write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$1" "$2" >>"{self.notes}"\n')
++        notify.write_text("#!/bin/sh\n"
++                          'printf "%s" "$2" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || exit 1\n'
++                          f'printf "%s|%s\\n" "$1" "$2" >>"{self.notes}"\n')
 +        notify.chmod(0o755)
-+        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
++        base = {key: value for key, value in os.environ.items()
++                if key not in ("DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "WAYLAND_DISPLAY")}
++        self.env = dict(base, PATH=f"{self.bin}:{os.environ['PATH']}",
 +                        TRY_OMARCHY_SHARE_ROOT=str(self.share),
 +                        TRY_OMARCHY_FILE_TYPES_STATE=str(self.state),
 +                        TRY_OMARCHY_AGENT_HOST="127.0.0.1",
@@ -641,8 +691,8 @@ index 0000000..0b800e3
 +            self.launcher.close()
 +        self.temp.cleanup()
 +
-+    def listen(self, answer: bytes) -> None:
-+        self.launcher = Launcher(answer)
++    def listen(self, answer: bytes, delay: float | None = 0) -> None:
++        self.launcher = Launcher(answer, delay)
 +        self.env["TRY_OMARCHY_AGENT_PORT"] = str(self.launcher.port)
 +
 +    def allow(self, *types: str) -> None:
@@ -699,11 +749,15 @@ index 0000000..0b800e3
 +        (self.share / "inside-link.pdf").symlink_to(self.share / "real.pdf")
 +        (self.share / "real.pdf").write_text("x")
 +        (self.share / "folder").mkdir()
++        (self.root / "outside-dir").mkdir()
++        (self.root / "outside-dir" / "b.pdf").write_text("x")
++        (self.share / "linked-dir").symlink_to(self.root / "outside-dir")
 +        sibling = self.root / "mnt-host-other"
 +        sibling.mkdir()
 +        (sibling / "a.pdf").write_text("x")
 +        for path in [outside, self.share / "link.pdf", self.share / "inside-link.pdf", self.share / "folder",
-+                     self.share / "missing.pdf", sibling / "a.pdf", self.share / ".." / "outside.pdf"]:
++                     self.share / "missing.pdf", sibling / "a.pdf", self.share / ".." / "outside.pdf",
++                     self.share / "linked-dir" / "b.pdf", self.home / "Work" / "linked-dir" / "b.pdf"]:
 +            result = self.run_command(str(path))
 +            self.assertEqual(result.returncode, 2, path)
 +        self.launcher.close()
@@ -718,6 +772,71 @@ index 0000000..0b800e3
 +        result = self.run_command(str(self.share / "a.pdf"))
 +        self.assertEqual(result.returncode, 1)
 +        self.assertIn("Start Omarchy from Windows", self.notifications()[0])
++
++    def test_a_slow_launcher_answer_still_counts(self) -> None:
++        # The launcher answers after Windows has started the app; a cold start
++        # can take longer than connecting may.
++        # The default wait, past the five seconds connecting may take.
++        (self.share / "a.pdf").write_text("x")
++        self.listen(b"ok\n", delay=5.5)
++        result = self.run_command(str(self.share / "a.pdf"))
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.notifications(), [])
++
++    def test_no_answer_in_time_is_not_reported_as_no_launcher(self) -> None:
++        (self.share / "a.pdf").write_text("x")
++        self.env["TRY_OMARCHY_ANSWER_SECONDS"] = "1"
++        self.listen(b"ok\n", delay=None)
++        started = time.monotonic()
++        result = self.run_command(str(self.share / "a.pdf"))
++        self.assertLess(time.monotonic() - started, 4)
++        self.assertEqual(result.returncode, 1)
++        self.assertEqual(self.notifications(), ["Try Omarchy|Windows did not answer in time. a.pdf may still open there."])
++
++    def test_only_unavailable_says_where_to_allow_the_type(self) -> None:
++        (self.share / "notes.txt").write_text("x")
++        for answer in [b"", b"\n", b"error\n", b"unavailable-ish\n", b"x" * 80]:
++            self.listen(answer)
++            result = self.run_command(str(self.share / "notes.txt"))
++            self.launcher.close()
++            self.assertEqual(result.returncode, 1, answer)
++            self.assertEqual(self.notifications()[-1],
++                             "Try Omarchy|Windows could not open notes.txt. Try again in a moment.", answer)
++        self.assertFalse(any("Allow the type" in note for note in self.notifications()))
++
++    def test_a_name_that_is_not_utf8_is_refused_with_a_readable_message(self) -> None:
++        name = b"bad\xff name.pdf"
++        (self.share / os.fsdecode(name)).write_text("x")
++        self.listen(b"ok\n")
++        result = subprocess.run([os.fsencode(COMMAND), os.fsencode(self.share) + b"/" + name], env=self.env,
++                                capture_output=True, timeout=20)
++        self.launcher.close()
++        self.assertEqual(result.returncode, 2)
++        self.assertEqual(self.launcher.requests, [])
++        self.assertEqual(self.notifications(), [
++            "Try Omarchy|Windows can't open bad\\xff name.pdf: its name or folder path is not supported."])
++
++    def test_a_path_longer_than_the_launcher_takes_is_never_sent(self) -> None:
++        self.listen(b"ok\n")
++        parts = [f"{i:02d}" + "d" * 240 for i in range(18)]
++        fd = os.open(self.share, os.O_RDONLY | os.O_DIRECTORY)
++        try:
++            for part in parts:
++                os.mkdir(part, dir_fd=fd)
++                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
++                os.close(fd)
++                fd = child
++            os.close(os.open("long.pdf", os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd))
++        finally:
++            os.close(fd)
++        relative = "/".join(parts) + "/long.pdf"
++        self.assertGreater(len(relative.encode()), 4096)
++        result = self.run_command(str(self.share / relative))
++        self.launcher.close()
++        self.assertEqual(result.returncode, 2, result.stderr)
++        self.assertEqual(self.launcher.requests, [])
++        self.assertEqual(len(self.notifications()), 1)
++        self.assertIn("long.pdf", self.notifications()[0])
 +
 +    def test_file_types_snapshot_is_validated_and_revoked(self) -> None:
 +        self.allow(*[f".t{i}" for i in range(64)])
@@ -753,8 +872,36 @@ index 0000000..0b800e3
 +        self.assertFalse(self.state.exists())
 +
 +    def test_agent_drops_the_snapshot_with_each_connection(self) -> None:
-+        text = AGENT.read_text()
-+        self.assertIn('rm -f -- "$url_state" "$file_types_state"\n  exec 3<>', text)
++        probe = self.bin / "probe"
++        probe.write_text("#!/bin/sh\nexit 0\n")
++        probe.chmod(0o755)
++        self.allow(".pdf")
++        with socket.socket() as server:
++            server.bind(("127.0.0.1", 0))
++            server.listen(1)
++            server.settimeout(15)
++            env = dict(self.env, TRY_OMARCHY_AGENT_PORT=str(server.getsockname()[1]),
++                       TRY_OMARCHY_OPEN_IN_WINDOWS=str(COMMAND),
++                       TRY_OMARCHY_HEALTH_PROBE=str(probe), TRY_OMARCHY_DESKTOP_PROBE=str(probe),
++                       TRY_OMARCHY_URL_STATE=str(self.root / "run/url-state"),
++                       TRY_OMARCHY_AGENT_WRITE_LOCK=str(self.root / "run/agent-write.lock"))
++            agent = subprocess.Popen([str(AGENT)], env=env, stdin=subprocess.DEVNULL,
++                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
++            try:
++                for _ in range(2):
++                    connection, _ = server.accept()
++                    with connection:
++                        # A list left from an earlier launcher is gone before it says hello.
++                        self.assertEqual(connection.makefile("rb").readline(), b"hello 7\n")
++                        self.assertFalse(self.state.exists())
++                        connection.sendall(f"file-types {b64(json.dumps(['.pdf']))}\n".encode())
++                        deadline = time.monotonic() + 10
++                        while not self.state.exists() and time.monotonic() < deadline:
++                            time.sleep(0.05)
++                        self.assertEqual(json.loads(self.state.read_text()), [".pdf"])
++            finally:
++                os.killpg(agent.pid, 9)
++                agent.wait(timeout=5)
 +
 +
 +class FakeMenuItem:
