@@ -84,7 +84,6 @@
   no longer read or sent to Omarchy (#435).
 - Restoring a snapshot from the unclean-shutdown question now succeeds instead
   of failing while the launcher holds the VM log file open (#435).
-- An Omarchy left running without its launcher is now detected on the next
   start, and Try Omarchy asks to shut it down before touching its files (#435).
 - A full Windows drive pauses Omarchy and offers Retry (and Resume Omarchy in
   the tray) instead of passing write errors into Linux (#435).
