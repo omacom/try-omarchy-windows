@@ -136,7 +136,7 @@
       },
       {
         "file": "patches/qemu/0032-power-down-guest-when-launcher-exits.patch",
-        "sha256": "53f955ca56d421e03a4454c6c3d624a2e8cedbe3bd6c622f331f89ae65c6adea"
+        "sha256": "ac11a3a3d4d16f3b4fd8a34e2f512b62caa753c61e4fe38e55a8e9911afbd5e4"
       },
       {
         "file": "patches/qemu/0033-hold-the-guest-picture-through-full-screen-switches.patch",

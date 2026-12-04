@@ -25,7 +25,10 @@ harness = r'''
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#ifndef _WIN32
 #define _WIN32
+#endif
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
 typedef void *HANDLE;
 typedef unsigned long DWORD;
 typedef struct {
@@ -109,23 +112,32 @@ int main(void)
     wait_result = WAIT_OBJECT_0;
     advance_to(250);
     assert(closed == 1 && requests == 1 && !acpi_regs.pm1.evt.sts);
-    advance_to(30000);
+    advance_to(10250);
+    assert(requests == 2 && !acpi_regs.pm1.evt.sts);
     acpi_pm1_evt_write_en(&acpi_regs, ACPI_BITMASK_POWER_BUTTON_ENABLE);
     assert(acpi_regs.pm1.evt.sts & ACPI_BITMASK_POWER_BUTTON_STATUS);
     acpi_regs.pm1.evt.sts = 0;  /* Guest consumed the press. */
     acpi_pm1_evt_write_en(&acpi_regs, ACPI_BITMASK_POWER_BUTTON_ENABLE);
-    assert(!acpi_regs.pm1.evt.sts && requests == 1);
+    assert(!acpi_regs.pm1.evt.sts && requests == 2);
+
+    /* Once the userspace handler is listening, a fresh request reaches it. */
+    advance_to(20249);
+    assert(requests == 2);
+    advance_to(20250);
+    assert(requests == 3 && interrupts == 1);
+    assert(acpi_regs.pm1.evt.sts & ACPI_BITMASK_POWER_BUTTON_STATUS);
+    acpi_regs.pm1.evt.sts = 0;
 
     /* If the guest never powers off, use ordinary QEMU cleanup at 90 s. */
     advance_to(90249);
-    assert(!quits);
+    assert(!quits && requests == 4 && interrupts == 2);
     advance_to(90250);
     assert(quits == 1 && watch->deadline == -1);
 
     /* A launcher exit after userspace gets the same single press immediately. */
     launcher_exit_watch();
     advance_to(90250);
-    assert(closed == 2 && requests == 2 && interrupts == 1);
+    assert(closed == 2 && requests == 5 && interrupts == 3);
     assert(acpi_regs.pm1.evt.sts & ACPI_BITMASK_POWER_BUTTON_STATUS);
     acpi_regs.pm1.evt.sts = 0;
     acpi_pm1_evt_write_en(&acpi_regs, ACPI_BITMASK_POWER_BUTTON_ENABLE);
@@ -140,4 +152,4 @@ with tempfile.TemporaryDirectory(prefix='tryomarchy-launcher-powerdown-') as tem
     subprocess.run(['gcc', '-std=gnu11', '-O2', str(root / 'test.c'),
                     '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
-print('ok - launcher exit survives masked ACPI, delivers once and has a 90 s quit fallback')
+print('ok - launcher exit survives masked ACPI, reaches late userspace and has a 90 s quit fallback')

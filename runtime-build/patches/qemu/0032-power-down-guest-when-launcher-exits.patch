@@ -34,7 +34,7 @@ index 929379a..0c6c753 100644
  void qemu_register_shutdown_notifier(Notifier *notifier);
  void qemu_system_debug_request(void);
 diff --git a/system/runstate.c b/system/runstate.c
-index 2d4e95a..cd9d178 100644
+index 2d4e95a..fb55767 100644
 --- a/system/runstate.c
 +++ b/system/runstate.c
 @@ -39,6 +39,7 @@
@@ -53,7 +53,7 @@ index 2d4e95a..cd9d178 100644
  #include "qemu/thread.h"
  #include "qom/object.h"
  #include "qom/object_interfaces.h"
-@@ -937,10 +939,85 @@ static bool main_loop_should_exit(int *status)
+@@ -937,10 +939,93 @@ static bool main_loop_should_exit(int *status)
      return false;
  }
  
@@ -69,12 +69,25 @@ index 2d4e95a..cd9d178 100644
 +
 +#ifdef _WIN32
 +static QEMUTimer launcher_exit_timer;
++static int64_t launcher_shutdown_deadline;
 +
-+static void launcher_shutdown_timeout(void *opaque)
++static void launcher_shutdown_step(void *opaque)
 +{
-+    error_report("guest did not shut down within 90 seconds of launcher exit");
-+    /* Take the usual QEMU quit path, including draining and flushing I/O. */
-+    qmp_quit(NULL);
++    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++
++    if (now >= launcher_shutdown_deadline) {
++        error_report("guest did not shut down within 90 seconds of launcher exit");
++        /* Take the usual QEMU quit path, including draining and flushing I/O. */
++        qmp_quit(NULL);
++        return;
++    }
++
++    /* Keep the press pending while ACPI masks it. If the kernel has already
++     * enabled ACPI, its userspace power-button handler may still be starting.
++     * Send a fresh press every ten seconds until the guest exits. */
++    launcher_power_button_pending = true;
++    qemu_system_powerdown();
++    timer_mod(&launcher_exit_timer, MIN(now + 10000, launcher_shutdown_deadline));
 +}
 +
 +static void launcher_exit_check(void *opaque)
@@ -100,15 +113,10 @@ index 2d4e95a..cd9d178 100644
 +    } else if (runstate_check(RUN_STATE_SUSPENDED)) {
 +        qemu_system_wakeup_request(QEMU_WAKEUP_REASON_OTHER, NULL);
 +    }
++    launcher_shutdown_deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 90000;
 +    timer_init_ms(&launcher_exit_timer, QEMU_CLOCK_REALTIME,
-+                  launcher_shutdown_timeout, NULL);
-+    timer_mod(&launcher_exit_timer,
-+              qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 90000);
-+
-+    /* ACPI may still be waiting for the guest to enable its power button.
-+     * Deliver this press once, as soon as the guest can see it. */
-+    launcher_power_button_pending = true;
-+    qemu_system_powerdown();
++                  launcher_shutdown_step, NULL);
++    launcher_shutdown_step(NULL);
 +}
 +
 +static void launcher_exit_watch(void)
