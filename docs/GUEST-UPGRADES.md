@@ -203,8 +203,8 @@ Omarchy**, the Files migration stages Folio before removing Nautilus and
 `nautilus-python`. A download failure leaves the old file manager and action
 available for retry. If an extra installed package depends on Nautilus, the
 migration reports the dependency and stays pending. It preserves that package
-and Nautilus. After the switch, it removes only the unchanged, unowned Try
-Omarchy extension. Open a file from the pinned Windows share in Folio to use
+and Nautilus. After the switch, it updates the system file associations and
+removes only the unchanged, unowned Try Omarchy extension. Open a file from the pinned Windows share in Folio to use
 **Open in Windows**. Windows still checks the file type in Settings.
 
 Fresh users get Google Chrome with native Wayland IME support. Existing users

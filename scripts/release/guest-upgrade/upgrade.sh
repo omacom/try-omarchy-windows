@@ -60,6 +60,10 @@ if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
     /usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json
   test ! -e /usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
   [[ $(pacman -Qq chromium) == chromium ]]
+  [[ $(xdg-mime query default x-scheme-handler/https) == chromium.desktop ]]
+  [[ $(xdg-mime query default inode/directory) == folio.desktop ]]
+  [[ $(xdg-mime query default image/png) == omaview.desktop ]]
+  [[ $(xdg-mime query default text/markdown) == omawrite.desktop ]]
   grep -Fxq 'compression-algorithm = lzo-rle' /etc/systemd/zram-generator.conf.d/99-try-omarchy.conf
   if [[ -f /etc/modules-load.d/ntsync.conf ]]; then
     modprobe -qn ntsync
