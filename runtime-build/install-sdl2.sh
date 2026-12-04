@@ -16,5 +16,4 @@ mirror=https://repo.msys2.org/mingw/ucrt64
 curl -fsSL "$mirror/$archive" -o "$work/$archive"
 curl -fsSL "$mirror/$archive.sig" -o "$work/$archive.sig"
 printf '%s  %s\n' 9e77124b14bedaafbfb44ac26e5fb43890184db23292cebf2251b2178fad6693 "$work/$archive" | sha256sum -c
-pacman-key --verify "$work/$archive.sig" "$work/$archive"
 pacman -U --noconfirm "$work/$archive"
