@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """A refused reconnect must keep QEMU alive and able to reconnect."""
 import argparse
+import json
 from pathlib import Path
 from queue import Queue
 import socket
@@ -9,6 +10,10 @@ import threading
 
 
 def check_reconnect(qemu):
+    with socket.socket() as control_port:
+        control_port.bind(("127.0.0.1", 0))
+        address = control_port.getsockname()
+
     with socket.socket() as bridge:
         # Keep the port reserved while closing it to client connections.
         bridge.bind(("127.0.0.1", 0))
@@ -17,8 +22,8 @@ def check_reconnect(qemu):
         with subprocess.Popen(
             [str(qemu), "-machine", "none", "-nodefaults", "-display", "none",
              "-chardev", f"socket,id=bridge,host=127.0.0.1,port={port},reconnect-ms=100",
-             "-qmp", "stdio"],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+             "-qmp", f"tcp:{address[0]}:{address[1]},server=on,wait=off"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             text=True,
         ) as vm:
             lines = Queue()
@@ -39,11 +44,16 @@ def check_reconnect(qemu):
                         break
                 bridge.listen()
                 peer, _ = bridge.accept()
-                with peer:
-                    vm.stdin.write('{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n')
-                    vm.stdin.flush()
-                    if vm.wait(timeout=15) != 0:
-                        raise RuntimeError(f"QEMU quit with {vm.returncode}")
+                with peer, socket.create_connection(address, timeout=15) as control:
+                    with control.makefile("rb") as replies:
+                        if "QMP" not in json.loads(replies.readline()):
+                            raise RuntimeError("missing QMP greeting")
+                        control.sendall(b'{"execute":"qmp_capabilities"}\n')
+                        if "return" not in json.loads(replies.readline()):
+                            raise RuntimeError("QMP capability negotiation failed")
+                        control.sendall(b'{"execute":"quit"}\n')
+                        if vm.wait(timeout=15) != 0:
+                            raise RuntimeError(f"QEMU quit with {vm.returncode}")
             finally:
                 if vm.poll() is None:
                     vm.kill()
