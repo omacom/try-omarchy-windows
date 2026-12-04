@@ -34,18 +34,19 @@ index 929379a..0c6c753 100644
  void qemu_register_shutdown_notifier(Notifier *notifier);
  void qemu_system_debug_request(void);
 diff --git a/system/runstate.c b/system/runstate.c
-index 2d4e95a..2804d09 100644
+index 2d4e95a..3c90d54 100644
 --- a/system/runstate.c
 +++ b/system/runstate.c
-@@ -39,6 +39,7 @@
+@@ -39,6 +39,8 @@
  #include "net/net.h"
  #include "net/vhost_net.h"
  #include "qapi/error.h"
 +#include "qapi/qapi-commands-control.h"
++#include "qapi/qapi-commands-misc.h"
  #include "qapi/qapi-commands-run-state.h"
  #include "qapi/qapi-events-run-state.h"
  #include "qemu/accel.h"
-@@ -49,6 +50,7 @@
+@@ -49,6 +51,7 @@
  #include "qemu/module.h"
  #include "qemu/sockets.h"
  #include "qemu/timer.h"
@@ -53,7 +54,7 @@ index 2d4e95a..2804d09 100644
  #include "qemu/thread.h"
  #include "qom/object.h"
  #include "qom/object_interfaces.h"
-@@ -937,10 +939,93 @@ static bool main_loop_should_exit(int *status)
+@@ -937,10 +940,93 @@ static bool main_loop_should_exit(int *status)
      return false;
  }
  
