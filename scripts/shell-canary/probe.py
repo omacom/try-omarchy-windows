@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 
@@ -19,7 +20,16 @@ def main():
                SWAYSOCK=os.environ['XDG_RUNTIME_DIR'] + '/sway.sock')
     config = Path('/tmp/canary-sway.conf')
     config.write_text('output HEADLESS-1 mode 1920x1080\nseat seat0 fallback true\n')
-    with (RESULTS / 'compositor.log').open('w') as compositor_log, (RESULTS / 'shell.log').open('w') as shell_log:
+    cover_path = Path(env['XDG_RUNTIME_DIR']) / 'hypr/startup-cover.sock'
+    cover_path.parent.mkdir()
+    with (socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cover,
+          (RESULTS / 'compositor.log').open('w') as compositor_log,
+          (RESULTS / 'shell.log').open('w') as shell_log):
+        # Sway has no Omarchy startup cover. Use its real reveal protocol so
+        # Quickshell exercises the connection and can finish startup normally.
+        cover.bind(str(cover_path))
+        cover.listen()
+        cover.settimeout(5)
         try:
             compositor = subprocess.Popen(['sway', '--unsupported-gpu', '-c', str(config)],
                                           env=env, stdout=compositor_log, stderr=subprocess.STDOUT)
@@ -60,7 +70,13 @@ def main():
                 time.sleep(.2)
             else:
                 raise RuntimeError('Shell IPC did not become ready within 20 seconds')
-            time.sleep(5)
+            connection, _ = cover.accept()
+            with connection:
+                connection.settimeout(5)
+                with connection.makefile('rb') as cover_messages:
+                    if cover_messages.readline(64) != b'reveal\n':
+                        raise RuntimeError('Shell sent an unexpected startup-cover message')
+            evidence['stages'].append('Startup cover handoff')
             geometry = json.loads(ipc('shell', 'debugBarGeometry'))
             evidence['bar'] = geometry
             if not any(item['visible'] and item['itemVisible'] for item in geometry):
