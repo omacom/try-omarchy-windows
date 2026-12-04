@@ -25,7 +25,7 @@ def check_reconnect(qemu):
         if os.name == "nt":
             # Match the installed runtime with no MSYS2 DLLs on PATH, while
             # still initializing SDL without opening a window on the runner.
-            environment["PATH"] = str(Path(environment["SystemRoot"]) / "System32")
+            environment["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
             environment["SDL_VIDEODRIVER"] = "dummy"
             display = "sdl,gl=off"
         with subprocess.Popen(
