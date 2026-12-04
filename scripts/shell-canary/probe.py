@@ -17,11 +17,13 @@ def main():
     evidence = {'stages': [], 'success': False}
     env = dict(os.environ, WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS='1',
                WLR_LIBINPUT_NO_DEVICES='1', WLR_RENDERER='pixman',
+               OMARCHY_SESSION_ID='shell-canary',
                SWAYSOCK=os.environ['XDG_RUNTIME_DIR'] + '/sway.sock')
     config = Path('/tmp/canary-sway.conf')
     config.write_text('output HEADLESS-1 mode 1920x1080\nseat seat0 fallback true\n')
-    cover_path = Path(env['XDG_RUNTIME_DIR']) / 'hypr/startup-cover.sock'
-    cover_path.parent.mkdir()
+    # Quickshell.env returns JS null for the unset Hyprland signature on Sway.
+    cover_path = Path(env['XDG_RUNTIME_DIR']) / 'hypr/null/startup-cover.sock'
+    cover_path.parent.mkdir(parents=True)
     with (socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cover,
           (RESULTS / 'compositor.log').open('w') as compositor_log,
           (RESULTS / 'shell.log').open('w') as shell_log):
