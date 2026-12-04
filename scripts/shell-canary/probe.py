@@ -14,6 +14,7 @@ SHELL = Path(os.environ['OMARCHY_PATH']) / 'shell'
 def main():
     started = time.monotonic()
     processes = []
+    cover_connection = None
     evidence = {'stages': [], 'success': False}
     env = dict(os.environ, WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS='1',
                WLR_LIBINPUT_NO_DEVICES='1', WLR_RENDERER='pixman',
@@ -72,13 +73,15 @@ def main():
                 time.sleep(.2)
             else:
                 raise RuntimeError('Shell IPC did not become ready within 20 seconds')
-            connection, _ = cover.accept()
-            with connection:
-                connection.settimeout(5)
-                with connection.makefile('rb') as cover_messages:
-                    if cover_messages.readline(64) != b'reveal\n':
-                        raise RuntimeError('Shell sent an unexpected startup-cover message')
+            cover_connection, _ = cover.accept()
+            cover_connection.settimeout(5)
+            with cover_connection.makefile('rb') as cover_messages:
+                if cover_messages.readline(64) != b'reveal\n':
+                    raise RuntimeError('Shell sent an unexpected startup-cover message')
             evidence['stages'].append('Startup cover handoff')
+            # The fixture has no layer to fade. Keep its connection open
+            # until shutdown and let the desktop settle as the probe did before.
+            time.sleep(5)
             geometry = json.loads(ipc('shell', 'debugBarGeometry'))
             evidence['bar'] = geometry
             if not any(item['visible'] and item['itemVisible'] for item in geometry):
@@ -124,6 +127,8 @@ def main():
                 if code != 0 and not (running and code == -15):
                     evidence['success'] = False
                     evidence['error'] = f'Process {process.args[0]} exited: {code}'
+            if cover_connection is not None:
+                cover_connection.close()
             evidence['seconds'] = round(time.monotonic() - started, 2)
             (RESULTS / 'probe.json').write_text(json.dumps(evidence, indent=2) + '\n')
     return 0 if evidence['success'] else 1
