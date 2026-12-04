@@ -10,7 +10,7 @@ scripts/release/build-guest.sh --contract-only
 scripts/release/build-guest.sh --output /path/to/artifacts
 ```
 
-Patches 0193 to 0196 move the guest to Omarchy 4.6.0 (upstream
+Patches 0193 to 0197 move the guest to Omarchy 4.6.0 (upstream
 `v4.6.0`, `1b37ae97`), compatibility revision 78 and runtime `4.6.0-1`.
 The image ships Folio, Omaview, Plain, Omawrite, the native screensaver,
 qtengine, icon sets, Pi and the signed still backgrounds. The Folio action
@@ -19,7 +19,8 @@ opens a single file from the pinned Windows share through the existing
 to remove Nautilus before installing Folio. The image keeps Chromium and its
 Wayland IME and browser policies, and **Update > Omarchy** keeps an existing
 editor and browser. SDDM stays in charge of login, with the same direct boot
-from the Windows launcher. Local models, Fantasi, Flowtunes and theme videos
+from the Windows launcher. The upgrade bypasses bare-metal settings migrations
+that would wait indefinitely for the native settings package. Local models, Fantasi, Flowtunes and theme videos
 are optional for this VM.
 
 The guest keeps the private notification gate, now tracking the native

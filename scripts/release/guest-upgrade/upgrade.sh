@@ -55,6 +55,7 @@ retired_packages=(-e tensaku -e dua-cli)
 if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
   retired_packages+=(-e imv -e mpv-mpris -e nautilus -e nautilus-python)
   pacman -Q folio
+  if pending=$(omarchy-migrate --pending); then printf "%s\n" "$pending"; exit 1; fi
 fi
 comm -23 <(sort "$HOME/upgrade-packages-before.txt") /tmp/packages-after |
   { grep -vxF "${retired_packages[@]}" || true; } > /tmp/packages-missing
