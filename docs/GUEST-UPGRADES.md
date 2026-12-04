@@ -199,13 +199,29 @@ carries the revision. The Files entry needs `nautilus-python`, which runtime
 `4.5.0-17` installs with the next **Update > Omarchy**.
 
 Compatibility revision 78 publishes runtime `4.6.0-1`. After **Update >
-Omarchy**, existing installs run Omarchy's Folio migration, which replaces
-Nautilus when no other installed package needs it. Open a file from the pinned
-Windows share in Folio to use **Open in Windows**. The launcher checks the
-file type in Windows Settings. Existing disks keep their editor and browser
-choices. The VM keeps SDDM and the external kernel and initramfs. Local model
-packages and theme videos remain optional, while the signed still-background
-package supplies the wallpapers.
+Omarchy**, the Files migration stages Folio before removing Nautilus and
+`nautilus-python`. A download failure leaves the old file manager and action
+available for retry. If an extra installed package depends on Nautilus, the
+migration reports the dependency and stays pending. It preserves that package
+and Nautilus. After the switch, it removes only the unchanged, unowned Try
+Omarchy extension. Open a file from the pinned Windows share in Folio to use
+**Open in Windows**. Windows still checks the file type in Settings.
+
+Fresh users get Google Chrome with native Wayland IME support. Existing users
+keep their current browser and editor. Both profiles use the signed theme
+backgrounds and live loops.
+
+### Omarchy 4.6 differences in a Windows-hosted VM
+
+- Theme intro videos are optional. Shipping them alongside Chrome and the live loops exceeded GitHub’s 2 GiB release-asset limit.
+- Local model servers, Fantasi and Flowtunes are left out because the guest exposes a VirtIO GPU rather than supported model hardware. The local-model command explains the limitation and agents can still use remote endpoints.
+- The guest keeps its ext4 disk, SDDM login and launcher-supplied kernel and initramfs. The encrypted installer, live ISO, UEFI Secure Boot, snapshot boot, greetd transition, and bare-metal splash and shutdown services depend on a different boot and disk layout.
+- Windows manages the physical CPU, GPU, battery control, firmware, lid, suspend, Wi-Fi, and PCI devices. Hardware migrations and the native low-memory and reclaim switches are excluded. The guest keeps its own zram and QEMU device policies.
+- RealtimeKit is excluded pending audio acceptance with the Windows HDA bridge. The guest keeps its existing PipeWire scheduling and transport quantum.
+- CUPS socket migration is skipped because the factory has no CUPS service configured. Papers and Ghostscript are installed for document viewing and rendering.
+- Windows and the launcher handle host touchpad gestures. Omarchy's defaults and the guest's two-finger pinch integration remain available to events forwarded to the VM.
+- The installation edition and China ISO presets belong to the bare-metal installer. Region, language, timezone, and formats remain available in the guest.
+- Fortnite's Secure Boot and IOMMU requirements and vendor-specific graphics modules are outside the virtual hardware. The guest retains Omarchy's software gaming defaults and loads `ntsync` only with a kernel that provides it.
 
 If repository publication fails, inspect:
 

@@ -10,18 +10,22 @@ scripts/release/build-guest.sh --contract-only
 scripts/release/build-guest.sh --output /path/to/artifacts
 ```
 
-Patches 0193 to 0197 move the guest to Omarchy 4.6.0 (upstream
+Patches 0193 to 0199 move the guest to Omarchy 4.6.0 (upstream
 `v4.6.0`, `1b37ae97`), compatibility revision 78 and runtime `4.6.0-1`.
-The image ships Folio, Omaview, Plain, Omawrite, the native screensaver,
-qtengine, icon sets, Pi and the signed still backgrounds. The Folio action
-opens a single file from the pinned Windows share through the existing
-`open-in-windows` command. Existing installs run the upstream Folio migration
-to remove Nautilus before installing Folio. The image keeps Chromium and its
-Wayland IME and browser policies, and **Update > Omarchy** keeps an existing
-editor and browser. SDDM stays in charge of login, with the same direct boot
-from the Windows launcher. The upgrade bypasses bare-metal settings migrations
-that would wait indefinitely for the native settings package. Local models, Fantasi, Flowtunes and theme videos
-are optional for this VM.
+Fresh users get Chrome with Wayland IME and machine browser policies. Existing
+users keep their browser and editor choices. The image ships Folio, Omaview,
+Plain, Omawrite, Papers, Game Vibes, the native screensaver, icon sets and
+packaged Pi. Folio's **Open in Windows** action reuses `open-in-windows`.
+The existing-disk migration caches Folio before removing Nautilus, preserves
+packages that depend on Nautilus, and removes the original Try Omarchy extension
+only after a successful switch. The guest uses SDDM and direct kernel boot.
+
+`guest/migrations.review` records the decisions and digests for the pinned
+migration inventory. The build stops if an upstream migration has no matching
+review. The review distinguishes physical hardware and firmware, persistent
+guest configuration, and software migrations. This matters with `-cpu host`
+and the Windows battery mirror because host CPU or battery detection alone
+does not establish that the real hardware is present inside the VM.
 
 The guest keeps the private notification gate, now tracking the native
 screensaver's Wayland layer. The obsolete terminal screensaver and first-run

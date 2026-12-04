@@ -137,7 +137,7 @@ jobs:
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends qemu-system-x86 lua5.4
+          sudo apt-get install --yes --no-install-recommends qemu-system-x86 lua5.4 zstd
 
       - name: Build locked guest image
         run: scripts/release/build-guest.sh --output "$ARTIFACT_DIR"
@@ -147,6 +147,33 @@ jobs:
 
       - name: Remove unpacked test input
         run: rm -- "$ARTIFACT_DIR/rootfs.ext4"
+
+      - name: Upgrade the published 4.5 guest
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/omarchy-4.5-baseline"
+          mkdir "$baseline"
+          pushd "$baseline"
+          base=https://github.com/omacom/try-omarchy-windows/releases/download/v0.16.0
+          for file in SHA256SUMS build-spec.json vmlinuz-linux initramfs-linux.img rootfs.ext4.zst; do
+            curl --fail --silent --show-error --location "$base/$file" --output "$file"
+          done
+          for file in build-spec.json vmlinuz-linux initramfs-linux.img rootfs.ext4.zst; do
+            awk -v file="$file" '$2 == file {print; n++} END {exit n != 1}' SHA256SUMS |
+              sha256sum --check
+          done
+          zstd -d --long=28 --sparse --rm rootfs.ext4.zst -o rootfs.ext4
+          popd
+          scripts/release/smoke-guest-upgrade.py "$baseline" "$ARTIFACT_DIR" "$RUNNER_TEMP/guest-upgrade"
+
+      - name: Retain upgrade serial logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: guest-upgrade-logs
+          path: ${{ runner.temp }}/guest-upgrade/*.log
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Retain guest candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

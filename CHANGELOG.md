@@ -3,7 +3,8 @@
 ## Unreleased
 
 - The guest now ships Omarchy 4.6.0, including Folio Files, Omaview and
-  the native screensaver. Existing installs get it through **Update > Omarchy**
+  the native screensaver. New guests use Chrome, and both new and upgraded
+  guests get live theme backgrounds. Existing installs get 4.6 through **Update > Omarchy**
   after starting with the new launcher.
 - Files in the shared folder can open in their Windows app. In Folio, open
   the pinned Windows share and right-click a file to choose **Open in Windows**.

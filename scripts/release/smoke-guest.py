@@ -188,6 +188,16 @@ def main() -> None:
             "/usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json >/dev/null && echo yes || echo no"
         )
         EXPECTED_FACTS["folio-action"] = "yes"
+        FACT_CHECKS["chrome-default"] = (
+            "test \"$(xdg-mime query default x-scheme-handler/https)\" = google-chrome.desktop "
+            "&& grep -Fqx -- --enable-wayland-ime ~/.config/chrome-flags.conf "
+            "&& test -d /etc/opt/chrome/policies/managed && echo yes || echo no"
+        )
+        EXPECTED_FACTS["chrome-default"] = "yes"
+        FACT_CHECKS["ntsync"] = (
+            "test -c /dev/ntsync && modprobe -qn ntsync && echo yes || echo no"
+        )
+        EXPECTED_FACTS["ntsync"] = "yes"
 
     login_delay = args.login_delay if args.login_delay is not None else (60 if args.accel == "tcg" else 0)
     if login_delay < 0:

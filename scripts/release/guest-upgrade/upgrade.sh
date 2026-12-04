@@ -55,6 +55,15 @@ retired_packages=(-e tensaku -e dua-cli)
 if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
   retired_packages+=(-e imv -e mpv-mpris -e nautilus -e nautilus-python)
   pacman -Q folio
+  test -x /usr/local/bin/open-in-windows
+  jq -e '.actions[0].command == ["open-in-windows"]' \
+    /usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json
+  test ! -e /usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+  [[ $(pacman -Qq chromium) == chromium ]]
+  grep -Fxq 'compression-algorithm = lzo-rle' /etc/systemd/zram-generator.conf.d/99-try-omarchy.conf
+  if [[ -f /etc/modules-load.d/ntsync.conf ]]; then
+    modprobe -qn ntsync
+  fi
   if pending=$(omarchy-migrate --pending); then printf "%s\n" "$pending"; exit 1; fi
 fi
 comm -23 <(sort "$HOME/upgrade-packages-before.txt") /tmp/packages-after |
