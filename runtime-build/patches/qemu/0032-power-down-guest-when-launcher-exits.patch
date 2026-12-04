@@ -1,5 +1,40 @@
+diff --git a/hw/acpi/core.c b/hw/acpi/core.c
+index a6a62a7..97f65c4 100644
+--- a/hw/acpi/core.c
++++ b/hw/acpi/core.c
+@@ -413,6 +413,10 @@ static void acpi_pm1_evt_write_sts(ACPIREGS *ar, uint16_t val)
+ static void acpi_pm1_evt_write_en(ACPIREGS *ar, uint16_t val)
+ {
+     ar->pm1.evt.en = val;
++    if ((val & ACPI_BITMASK_POWER_BUTTON_ENABLE) &&
++        qemu_consume_launcher_power_button()) {
++        ar->pm1.evt.sts |= ACPI_BITMASK_POWER_BUTTON_STATUS;
++    }
+     qemu_system_wakeup_enable(QEMU_WAKEUP_REASON_RTC,
+                               val & ACPI_BITMASK_RT_CLOCK_ENABLE);
+     qemu_system_wakeup_enable(QEMU_WAKEUP_REASON_PMTIMER,
+@@ -422,6 +426,7 @@ static void acpi_pm1_evt_write_en(ACPIREGS *ar, uint16_t val)
+ void acpi_pm1_evt_power_down(ACPIREGS *ar)
+ {
+     if (ar->pm1.evt.en & ACPI_BITMASK_POWER_BUTTON_ENABLE) {
++        qemu_consume_launcher_power_button();
+         ar->pm1.evt.sts |= ACPI_BITMASK_POWER_BUTTON_STATUS;
+         ar->tmr.update_sci(ar);
+     }
+diff --git a/include/system/runstate.h b/include/system/runstate.h
+index 929379a..0c6c753 100644
+--- a/include/system/runstate.h
++++ b/include/system/runstate.h
+@@ -140,6 +140,7 @@ void qemu_system_shutdown_request_with_code(ShutdownCause reason,
+                                             int exit_code);
+ void qemu_system_shutdown_request(ShutdownCause reason);
+ void qemu_system_powerdown_request(void);
++bool qemu_consume_launcher_power_button(void);
+ void qemu_register_powerdown_notifier(Notifier *notifier);
+ void qemu_register_shutdown_notifier(Notifier *notifier);
+ void qemu_system_debug_request(void);
 diff --git a/system/runstate.c b/system/runstate.c
-index 2d4e95a..69e487d 100644
+index 2d4e95a..cd9d178 100644
 --- a/system/runstate.c
 +++ b/system/runstate.c
 @@ -39,6 +39,7 @@
@@ -18,12 +53,29 @@ index 2d4e95a..69e487d 100644
  #include "qemu/thread.h"
  #include "qom/object.h"
  #include "qom/object_interfaces.h"
-@@ -937,10 +939,63 @@ static bool main_loop_should_exit(int *status)
+@@ -937,10 +939,85 @@ static bool main_loop_should_exit(int *status)
      return false;
  }
  
++static bool launcher_power_button_pending;
++
++bool qemu_consume_launcher_power_button(void)
++{
++    bool pending = launcher_power_button_pending;
++
++    launcher_power_button_pending = false;
++    return pending;
++}
++
 +#ifdef _WIN32
 +static QEMUTimer launcher_exit_timer;
++
++static void launcher_shutdown_timeout(void *opaque)
++{
++    error_report("guest did not shut down within 90 seconds of launcher exit");
++    /* Take the usual QEMU quit path, including draining and flushing I/O. */
++    qmp_quit(NULL);
++}
 +
 +static void launcher_exit_check(void *opaque)
 +{
@@ -48,10 +100,15 @@ index 2d4e95a..69e487d 100644
 +    } else if (runstate_check(RUN_STATE_SUSPENDED)) {
 +        qemu_system_wakeup_request(QEMU_WAKEUP_REASON_OTHER, NULL);
 +    }
-+    /* Ask the guest to sync and unmount its filesystems normally.
-+     * If it cannot shut down, leave the VM available for recovery.
-+     */
-+    qemu_system_powerdown_request();
++    timer_init_ms(&launcher_exit_timer, QEMU_CLOCK_REALTIME,
++                  launcher_shutdown_timeout, NULL);
++    timer_mod(&launcher_exit_timer,
++              qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 90000);
++
++    /* ACPI may still be waiting for the guest to enable its power button.
++     * Deliver this press once, as soon as the guest can see it. */
++    launcher_power_button_pending = true;
++    qemu_system_powerdown();
 +}
 +
 +static void launcher_exit_watch(void)

@@ -36,7 +36,7 @@ index 5125642..29d3efb 100644
      }
  
 diff --git a/ui/sdl2-gl.c b/ui/sdl2-gl.c
-index 669ac81..ee5d837 100644
+index 669ac81..88e6ed6 100644
 --- a/ui/sdl2-gl.c
 +++ b/ui/sdl2-gl.c
 @@ -27,6 +27,7 @@
@@ -104,7 +104,7 @@ index 669ac81..ee5d837 100644
          /* A disabled secondary output can receive scanout_disable after this
           * switch. Tear down its framebuffer while this context still exists,
           * and leave scanout mode before destroying the shader and window.
-@@ -123,7 +165,18 @@ void sdl2_gl_refresh(DisplayChangeListener *dcl)
+@@ -123,9 +165,22 @@ void sdl2_gl_refresh(DisplayChangeListener *dcl)
      assert(scon->opengl);
  
      graphic_hw_update(dcl->con);
@@ -122,9 +122,14 @@ index 669ac81..ee5d837 100644
 +    }
 +    if (scon->updates && scon->real_window && !scon->held_frame.framebuffer) {
          scon->updates = 0;
-         sdl2_gl_render_surface(scon);
+-        sdl2_gl_render_surface(scon);
++        if (!scon->scanout_mode) {
++            sdl2_gl_render_surface(scon);
++        }
      }
-@@ -134,10 +187,15 @@ void sdl2_gl_redraw(struct sdl2_console *scon)
+     sdl2_poll_events(scon);
+ }
+@@ -134,10 +189,15 @@ void sdl2_gl_redraw(struct sdl2_console *scon)
  {
      assert(scon->opengl);
  
@@ -143,7 +148,7 @@ index 669ac81..ee5d837 100644
      }
      if (scon->surface) {
          sdl2_gl_render_surface(scon);
-@@ -241,25 +299,22 @@ void sdl2_gl_scanout_flush(DisplayChangeListener *dcl,
+@@ -241,25 +301,22 @@ void sdl2_gl_scanout_flush(DisplayChangeListener *dcl,
                             uint32_t x, uint32_t y, uint32_t w, uint32_t h)
  {
      struct sdl2_console *scon = container_of(dcl, struct sdl2_console, dcl);

@@ -1,33 +1,42 @@
-From 21dff7435e8e6a024590f2ed1ab29e472bc437c0 Mon Sep 17 00:00:00 2001
+From 4076f15e25908b0ede704c19dedbd33e24898a5f Mon Sep 17 00:00:00 2001
 From: Tyler South <tsouth2@gmail.com>
 Date: Fri, 4 Dec 2026 16:48:53 -0500
 Subject: [PATCH] Keep the wallpaper visible while resizing
 
 ---
- .../omarchy/retain-wallpaper-on-resize.patch     |  7 +++++++
- guest/spec.json                                  | 16 +++++++++++++++-
- guest/tests/test_notification_privacy.py         |  2 +-
- guest/tests/test_qt612_palette.py                |  2 +-
- guest/tests/test_snapper_guest.py                |  2 +-
- guest/tests/verify.py                            |  7 +++++--
- 6 files changed, 30 insertions(+), 6 deletions(-)
+ .../omarchy/retain-wallpaper-on-resize.patch  | 16 ++++++++++++++
+ guest/spec.json                               | 21 ++++++++++++++++++-
+ guest/tests/test_notification_privacy.py      |  2 +-
+ guest/tests/test_qt612_palette.py             |  2 +-
+ guest/tests/test_snapper_guest.py             |  2 +-
+ guest/tests/verify.py                         | 16 ++++++++++++--
+ 6 files changed, 53 insertions(+), 6 deletions(-)
  create mode 100644 guest/patches/omarchy/retain-wallpaper-on-resize.patch
 
 diff --git a/guest/patches/omarchy/retain-wallpaper-on-resize.patch b/guest/patches/omarchy/retain-wallpaper-on-resize.patch
 new file mode 100644
-index 0000000..2ff6cc5
+index 0000000..8d26cab
 --- /dev/null
 +++ b/guest/patches/omarchy/retain-wallpaper-on-resize.patch
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,16 @@
 +--- a/shell/Ui/BackgroundMedia.qml
 ++++ b/shell/Ui/BackgroundMedia.qml
-+@@ -43,2 +43,4 @@
++@@ -17,2 +17,3 @@
++   property bool constrainDecode: false
+++  property bool retainPrevious: false
++   property size decodeSize: Qt.size(0, 0)
++@@ -43,2 +44,3 @@
 +       asynchronous: true
-++      // Keep the old desktop wallpaper while a resized decode is in flight.
-++      retainWhileLoading: root.constrainDecode
+++      retainWhileLoading: root.retainPrevious
 +       cache: root.cached
++--- a/shell/plugins/background/Background.qml
+++++ b/shell/plugins/background/Background.qml
++@@ -422,2 +422,3 @@
++         constrainDecode: true
+++        retainPrevious: true
++         decodeSize: panel.decodeSize(root.displayedBackground)
 diff --git a/guest/spec.json b/guest/spec.json
-index 3a18000..0c225cd 100644
+index 3a18000..a3dc69a 100644
 --- a/guest/spec.json
 +++ b/guest/spec.json
 @@ -30,7 +30,7 @@
@@ -39,7 +48,7 @@ index 3a18000..0c225cd 100644
      "integrationDepends": [
        "disktree-bin",
        "fcitx5",
-@@ -335,6 +335,20 @@
+@@ -335,6 +335,25 @@
              "afterSha256": "353f12a240e7747e3b9425bfbe7382de31362a85c6e734fbd77b305f87a6625b"
            }
          ]
@@ -49,12 +58,17 @@ index 3a18000..0c225cd 100644
 +        "description": "Keep the desktop wallpaper visible while the shell decodes it at the new output size.",
 +        "reference": "https://doc.qt.io/qt-6/qml-qtquick-image.html#retainWhileLoading-prop",
 +        "patch": "patches/omarchy/retain-wallpaper-on-resize.patch",
-+        "patchSha256": "e1c417d90b2f7a96cb38a9ca398d4c13129e2400461c106f94904ce0176421d9",
++        "patchSha256": "1f4b792ca3b34921abd04747f7b0db380c6230fae0f6c2413c4762527415c668",
 +        "targets": [
 +          {
 +            "path": "shell/Ui/BackgroundMedia.qml",
 +            "beforeSha256": "42f7fa8d57e67a8c435c5c6a10fd873440a6fa583495f2d4a851f73b9ed523f3",
-+            "afterSha256": "2f989c5d273feb15421ea9851b9cd0cf751590a54f0fbd76e10c0ff4e5579b03"
++            "afterSha256": "bbd509f2067497d482acf7d98a3ffc380d6dd30edbd0a4659ebfde24c8f851a6"
++          },
++          {
++            "path": "shell/plugins/background/Background.qml",
++            "beforeSha256": "454f426c0312ba19dfbcdfaed9a8fcb26a34c7517a87cf403ae4b9c3455682bc",
++            "afterSha256": "e17da9f85462598e2d12c35b17a2a1988000bd7d0d8a281beb13f218a82805fe"
 +          }
 +        ]
        }
@@ -94,7 +108,7 @@ index 1747aff..1c213ec 100644
 -        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 17)
 +        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 18)
 diff --git a/guest/tests/verify.py b/guest/tests/verify.py
-index 7a03407..47fb6d6 100755
+index 7a03407..be61be0 100755
 --- a/guest/tests/verify.py
 +++ b/guest/tests/verify.py
 @@ -72,7 +72,7 @@ def main() -> None:
@@ -118,3 +132,19 @@ index 7a03407..47fb6d6 100755
              ),
              f"backport has a review reference: {backport['id']}",
          )
+@@ -100,6 +103,15 @@ def main() -> None:
+                 f"backport target digests are pinned: {backport['id']} {target['path']}",
+             )
+ 
++    wallpaper_patch = read(GUEST / "patches/omarchy/retain-wallpaper-on-resize.patch")
++    shared, desktop = wallpaper_patch.split("--- a/shell/plugins/background/Background.qml", 1)
++    check(
++        "+  property bool retainPrevious: false" in shared
++        and "+      retainWhileLoading: root.retainPrevious" in shared
++        and "+        retainPrevious: true" in desktop,
++        "wallpaper retention is enabled only by the desktop background, leaving lock privacy unchanged",
++    )
++
+     configure = read(GUEST / "scripts/configure-rootfs.sh")
+     check(
+         'cat "$guest_dir/fragments/chromium-flags-wayland-ime.append.conf" >>"$chromium_flags"' in configure

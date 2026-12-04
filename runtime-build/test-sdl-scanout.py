@@ -134,6 +134,9 @@ int main(void) {
     assert(presents == 3 && frame_drawn == 42);
     sdl2_gl_scanout_flush(&s.dcl, 0, 0, 1920, 1080);
     assert(presents == 4 && frame_drawn == 99 && !s.held_frame.framebuffer);
+    sdl2_gl_refresh(&s.dcl);
+    assert(presents == 4 && frame_drawn == 99 &&
+           "a software refresh must not cover the new GL scanout");
 
     /* A genuinely unplugged secondary still closes at the deadline. */
     sdl2_gl_hold_frame(&s);
