@@ -10,6 +10,28 @@ scripts/release/build-guest.sh --contract-only
 scripts/release/build-guest.sh --output /path/to/artifacts
 ```
 
+Patches 0193 to 0195 move the guest to Omarchy 4.6.0 (upstream
+`v4.6.0`, `1b37ae97`), compatibility revision 78 and runtime `4.6.0-1`.
+The image ships Folio, Omaview, Plain, Omawrite, the native screensaver,
+qtengine, icon sets, Pi and the signed still backgrounds. The Folio action
+opens a single file from the pinned Windows share through the existing
+`open-in-windows` command. Existing installs run the upstream Folio migration
+to remove Nautilus before installing Folio. The image keeps Chromium and its
+Wayland IME and browser policies, and **Update > Omarchy** keeps an existing
+editor and browser. SDDM stays in charge of login, with the same direct boot
+from the Windows launcher. Local models, Fantasi, Flowtunes and theme videos
+are optional for this VM.
+
+The guest keeps the private notification gate, now tracking the native
+screensaver's Wayland layer. The obsolete terminal screensaver and first-run
+update notification backports are retired. Upstream now mutes the Hyprland
+terminal bell. The remaining backports keep the host time zone, Windows
+power handling, VM night light, disk-space help, the Wayland clock refresh,
+CPU animation controls and the guest pacman layer. Compatibility catch-up
+still carries the reviewed 4.5.0 package-refresh payload. The package refresh
+rebuilds Aquamarine `0.16.0-1.3.1` with the Windows cursor fix and the six
+patches from Omarchy's signed `0.16.0-1.3` package.
+
 Patches 0160 to 0167 move the guest to Omarchy 4.5.0 (omacom/omarchy
 `v4.5.0`, ac2690cd). It is not a descendant of the 4.0.4 quattro commit, so
 every backport was checked against it again. Hover-close and the Qt 6.12

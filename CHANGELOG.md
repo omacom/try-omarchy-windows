@@ -2,14 +2,13 @@
 
 ## Unreleased
 
-- Files in the shared folder can open in their Windows app. In Files,
-  right-click a file in the shared folder and choose **Open in Windows**, or
-  run `open-in-windows FILE` in a terminal. The entry shows for the file types
-  you allowed in Windows **Try Omarchy Settings > Apps**; any other type is
-  refused with a message saying where to allow it. Existing installs get the
-  command on their next start and the Files entry after **Update > Omarchy**
-  (#375). Files now also shows Omarchy's own Transcode entry for images and
-  videos, as on a normal Omarchy install.
+- The guest now ships Omarchy 4.6.0, including Folio Files, Omaview and
+  the native screensaver. Existing installs get it through **Update > Omarchy**
+  after starting with the new launcher.
+- Files in the shared folder can open in their Windows app. In Folio, open
+  the pinned Windows share and right-click a file to choose **Open in Windows**.
+  You can also run `open-in-windows FILE` in a terminal. Windows checks the file
+  type against **Try Omarchy Settings > Apps** (#375).
 
 ## v0.16.0 - 2026-11-28
 

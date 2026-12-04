@@ -198,6 +198,15 @@ command works on existing disks from their first start with a launcher that
 carries the revision. The Files entry needs `nautilus-python`, which runtime
 `4.5.0-17` installs with the next **Update > Omarchy**.
 
+Compatibility revision 78 publishes runtime `4.6.0-1`. After **Update >
+Omarchy**, existing installs run Omarchy's Folio migration, which replaces
+Nautilus when no other installed package needs it. Open a file from the pinned
+Windows share in Folio to use **Open in Windows**. The launcher checks the
+file type in Windows Settings. Existing disks keep their editor and browser
+choices. The VM keeps SDDM and the external kernel and initramfs. Local model
+packages and theme videos remain optional, while the signed still-background
+package supplies the wallpapers.
+
 If repository publication fails, inspect:
 
 ```sh

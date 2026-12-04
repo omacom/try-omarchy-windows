@@ -13,6 +13,7 @@ QUERIES = {
     ('-j', 'devices'): {'keyboards': []},
     ('devices', '-j'): {'keyboards': []},
     ('-j', 'monitors'): [],
+    ('-j', 'layers'): {},
     ('monitors', '-j'): [],
     ('monitors', 'all', '-j'): [],
     ('hyprsunset', 'temperature'): 6500,

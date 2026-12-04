@@ -51,8 +51,13 @@ done
 pacman -Qq | sort > /tmp/packages-after
 # Every package survives except the ones Omarchy's own migrations retire:
 # Omarchy 4.5 replaces Tensaku with Omasnap and dua-cli with Disktree.
+retired_packages=(-e tensaku -e dua-cli)
+if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
+  retired_packages+=(-e imv -e mpv-mpris -e nautilus -e nautilus-python)
+  pacman -Q folio
+fi
 comm -23 <(sort "$HOME/upgrade-packages-before.txt") /tmp/packages-after |
-  { grep -vxF -e tensaku -e dua-cli || true; } > /tmp/packages-missing
+  { grep -vxF "${retired_packages[@]}" || true; } > /tmp/packages-missing
 [[ ! -s /tmp/packages-missing ]] || { cat /tmp/packages-missing; exit 1; }
 for package in ${CANDIDATE_ADDED_PACKAGES:-}; do
   pacman -Q "$package"

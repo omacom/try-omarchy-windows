@@ -179,6 +179,15 @@ def main() -> None:
         )
         EXPECTED_FACTS["vm-appearance-flags"] = "0"
 
+    if args.compat_revision >= 78:
+        FACT_CHECKS["folio-action"] = (
+            "pacman -Q folio >/dev/null && ! pacman -Q nautilus nautilus-python >/dev/null 2>&1 "
+            "&& test -x /usr/local/bin/open-in-windows "
+            "&& jq -e '.actions[0].command == [\"open-in-windows\"]' "
+            "/usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json >/dev/null && echo yes || echo no"
+        )
+        EXPECTED_FACTS["folio-action"] = "yes"
+
     login_delay = args.login_delay if args.login_delay is not None else (60 if args.accel == "tcg" else 0)
     if login_delay < 0:
         parser.error("login delay must not be negative")
