@@ -18,6 +18,10 @@ work=$(mktemp -d "$temp_root/try-omarchy-runtime.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf -- "$work"' EXIT
 
 python "$recipe/validate-lock.py" "$lock"
+pacman -Q mingw-w64-ucrt-x86_64-SDL2 >/dev/null || {
+    echo "Install native SDL2 with runtime-build/install-sdl2.sh" >&2
+    exit 1
+}
 
 lock_value() {
     python - "$lock" "$1" "$2" <<'PY'

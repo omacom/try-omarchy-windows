@@ -18,6 +18,7 @@ replacements stay test artifacts until they pass physical Windows validation.
 To build in an MSYS2 UCRT64 shell with the packages in `packages.txt` installed:
 
 ```sh
+bash runtime-build/install-sdl2.sh
 runtime-build/build.sh runtime-output
 ```
 

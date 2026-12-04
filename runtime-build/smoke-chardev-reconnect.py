@@ -2,6 +2,7 @@
 """A refused reconnect must keep QEMU alive and able to reconnect."""
 import argparse
 import json
+import os
 from pathlib import Path
 from queue import Queue
 import socket
@@ -19,12 +20,20 @@ def check_reconnect(qemu):
         bridge.bind(("127.0.0.1", 0))
         bridge.settimeout(15)
         port = bridge.getsockname()[1]
+        environment = os.environ.copy()
+        display = "none"
+        if os.name == "nt":
+            # Match the installed runtime with no MSYS2 DLLs on PATH, while
+            # still initializing SDL without opening a window on the runner.
+            environment["PATH"] = str(Path(environment["SystemRoot"]) / "System32")
+            environment["SDL_VIDEODRIVER"] = "dummy"
+            display = "sdl,gl=off"
         with subprocess.Popen(
-            [str(qemu), "-machine", "none", "-nodefaults", "-display", "none",
+            [str(qemu), "-machine", "none", "-nodefaults", "-display", display,
              "-chardev", f"socket,id=bridge,host=127.0.0.1,port={port},reconnect-ms=100",
              "-qmp", f"tcp:{address[0]}:{address[1]},server=on,wait=off"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            text=True,
+            text=True, env=environment,
         ) as vm:
             lines = Queue()
 

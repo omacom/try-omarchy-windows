@@ -34,7 +34,6 @@ jobs:
             diffutils
             flex
             git
-            mingw-w64-ucrt-x86_64-SDL2
             mingw-w64-ucrt-x86_64-dtc
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-glib2
@@ -50,6 +49,11 @@ jobs:
             mingw-w64-ucrt-x86_64-vulkan-headers
             mingw-w64-ucrt-x86_64-vulkan-loader
             mingw-w64-ucrt-x86_64-zstd
+
+      - name: Install native SDL2
+        if: ${{ !inputs.renderer_only }}
+        shell: msys2 {0}
+        run: bash runtime-build/install-sdl2.sh
 
       - name: Build runtime and corresponding source
         if: ${{ !inputs.renderer_only }}
