@@ -371,7 +371,7 @@ func main() {
 		// This process now owns the installation. A QEMU left behind by a
 		// launcher that died still has the disk and runtime open, so settle
 		// it before anything below reads or changes them.
-		if !settleOrphanedRuntime() {
+		if !settleOrphanedRuntime(cfg.dir) {
 			return
 		}
 	}
@@ -698,6 +698,13 @@ func main() {
 	}
 	// Per-run stderr: the memory ladder sniffs this file, stale errors from a
 	// previous run must not be mistaken for this one's.
+	runtimeCleanExit := runtimeReportedCleanExit(cfg.vmDir)
+	if runtimeCleanExit {
+		// Preserve the runtime's report if this launcher closes before boot.
+		if err := recordGuestExit(cfg.dir, true, "runtime-guest-shutdown"); err != nil {
+			logf("could not record the runtime's clean guest exit: %v", err)
+		}
+	}
 	os.Remove(filepath.Join(cfg.vmDir, "qemu-stderr.log"))
 
 	updatesEnabled := !snapshotRecovery && !cfg.desktop.AutomaticUpdatesDisabled && automaticUpdatesEnabled(cfg, *noUpdate, *release, *sumsSHA256)
@@ -954,11 +961,10 @@ func main() {
 		}
 		fatal(uiTextWith("fatal.disk", map[string]string{"error": err.Error()}))
 	}
-	// An orphaned Omarchy this launch shut down cleanly did not lose anything,
-	// whatever its dead launcher last recorded.
+	// QEMU can confirm a clean exit even if its launcher died first.
 	if offer, err := offerSnapshotRecovery(cfg.dir); err != nil {
 		logf("could not read previous guest exit: %v", err)
-	} else if offer && !orphanShutDownCleanly && msgBox(uiText("shutdown.unclean_recovery"), mbYesNo|mbIconQuestion|mbDefbutton2) == idYes {
+	} else if offer && !runtimeCleanExit && msgBox(uiText("shutdown.unclean_recovery"), mbYesNo|mbIconQuestion|mbDefbutton2) == idYes {
 		// A restore moves the vm folder aside, which Windows refuses while
 		// this process holds shell.log open inside it.
 		resumeLog := suspendLogFile(&logFile, &os.Stderr, consoleStderr)

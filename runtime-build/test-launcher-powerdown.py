@@ -25,6 +25,7 @@ harness = r'''
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdio.h>
 #ifndef _WIN32
 #define _WIN32
 #endif
@@ -79,6 +80,9 @@ static int qemu_strtou64(const char *text, const char **end, int base, uint64_t 
     return 0;
 }
 static void error_report(const char *reason) {}
+static bool shutdown_pending, reset_pending;
+static bool qemu_shutdown_requested_get(void) { return shutdown_pending; }
+static bool qemu_reset_requested_get(void) { return reset_pending; }
 static bool runstate_check(int state) { return false; }
 static void qmp_cont(void *unused) {}
 static void qmp_quit(void *unused) { quits++; }
@@ -131,17 +135,26 @@ int main(void)
     /* If the guest never powers off, use ordinary QEMU cleanup at 90 s. */
     advance_to(90249);
     assert(!quits && requests == 4 && interrupts == 2);
+    shutdown_pending = true;
     advance_to(90250);
+    assert(!quits && "do not replace a queued guest shutdown");
+    shutdown_pending = false;
+    reset_pending = true;
+    advance_to(90251);
+    assert(!quits && "do not replace a queued reset");
+    reset_pending = false;
+    advance_to(90252);
     assert(quits == 1 && watch->deadline == -1);
 
     /* A launcher exit after userspace gets the same single press immediately. */
     launcher_exit_watch();
-    advance_to(90250);
+    advance_to(90252);
     assert(closed == 2 && requests == 5 && interrupts == 3);
     assert(acpi_regs.pm1.evt.sts & ACPI_BITMASK_POWER_BUTTON_STATUS);
     acpi_regs.pm1.evt.sts = 0;
     acpi_pm1_evt_write_en(&acpi_regs, ACPI_BITMASK_POWER_BUTTON_ENABLE);
     assert(!acpi_regs.pm1.evt.sts);
+    puts("launcher powerdown assertions completed");
     return 0;
 }
 '''
@@ -151,5 +164,7 @@ with tempfile.TemporaryDirectory(prefix='tryomarchy-launcher-powerdown-') as tem
     binary = root / 'test.exe'
     subprocess.run(['gcc', '-std=gnu11', '-O2', str(root / 'test.c'),
                     '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    completion = subprocess.check_output([str(binary)], text=True)
+    if completion.strip() != "launcher powerdown assertions completed":
+        raise SystemExit("launcher powerdown harness did not finish its assertions")
 print('ok - launcher exit survives masked ACPI, reaches late userspace and has a 90 s quit fallback')

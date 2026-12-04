@@ -34,7 +34,7 @@ index 929379a..0c6c753 100644
  void qemu_register_shutdown_notifier(Notifier *notifier);
  void qemu_system_debug_request(void);
 diff --git a/system/runstate.c b/system/runstate.c
-index 2d4e95a..3c90d54 100644
+index 2d4e95a..1bfac1a 100644
 --- a/system/runstate.c
 +++ b/system/runstate.c
 @@ -39,6 +39,8 @@
@@ -54,7 +54,29 @@ index 2d4e95a..3c90d54 100644
  #include "qemu/thread.h"
  #include "qom/object.h"
  #include "qom/object_interfaces.h"
-@@ -937,10 +940,93 @@ static bool main_loop_should_exit(int *status)
+@@ -878,6 +881,10 @@ void qemu_system_debug_request(void)
+     qemu_notify_event();
+ }
+ 
++#ifdef _WIN32
++static bool launcher_clean_guest_exit;
++#endif
++
+ static bool main_loop_should_exit(int *status)
+ {
+     RunState r;
+@@ -902,6 +909,10 @@ static bool main_loop_should_exit(int *status)
+                 panic_action == PANIC_ACTION_EXIT_FAILURE) {
+                 *status = EXIT_FAILURE;
+             }
++#ifdef _WIN32
++            launcher_clean_guest_exit = request == SHUTDOWN_CAUSE_GUEST_SHUTDOWN ||
++                                        request == SHUTDOWN_CAUSE_GUEST_RESET;
++#endif
+             return true;
+         }
+     }
+@@ -937,10 +948,98 @@ static bool main_loop_should_exit(int *status)
      return false;
  }
  
@@ -77,6 +99,11 @@ index 2d4e95a..3c90d54 100644
 +    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
 +
 +    if (now >= launcher_shutdown_deadline) {
++        /* Let the next main-loop iteration consume a pending guest request. */
++        if (qemu_shutdown_requested_get() || qemu_reset_requested_get()) {
++            timer_mod(&launcher_exit_timer, now + 1);
++            return;
++        }
 +        error_report("guest did not shut down within 90 seconds of launcher exit");
 +        /* Take the usual QEMU quit path, including draining and flushing I/O. */
 +        qmp_quit(NULL);
@@ -148,3 +175,18 @@ index 2d4e95a..3c90d54 100644
      while (!main_loop_should_exit(&status)) {
          main_loop_wait(false);
      }
+@@ -1034,6 +1133,14 @@ void qemu_cleanup(int status)
+     job_cancel_sync_all();
+     bdrv_close_all();
+ 
++#ifdef _WIN32
++    if (launcher_clean_guest_exit && status == EXIT_SUCCESS) {
++        /* Keep the outcome available even if neither launcher saw the event. */
++        fprintf(stderr, "Try Omarchy: guest shutdown completed\n");
++        fflush(stderr);
++    }
++#endif
++
+     /* vhost-user must be cleaned up before chardevs.  */
+     tpm_cleanup();
+     net_cleanup();

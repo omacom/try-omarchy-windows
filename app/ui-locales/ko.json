@@ -713,6 +713,8 @@
   "tray.power.paused": "VM이 재개되었는지 Omarchy에서 확인하지 못했습니다. 아직 일시 중지 상태일 수 있습니다. 트레이 메뉴에서 Omarchy 재개를 선택해 다시 시도하세요. 진단 정보 스냅샷을 저장하는 중입니다.",
   "tray.power.snapshot": "트레이 메뉴에서 Omarchy 재개를 선택해 다시 시도하세요. 진단 정보를 저장한 위치:\n{path}",
   "tray.power.snapshot_failed": "트레이 메뉴에서 Omarchy 재개를 선택해 다시 시도하세요. 자동 진단 정보를 저장하지 못했습니다: {error}",
+  "startup.orphan.confirm": "이전 세션의 Omarchy가 아직 실행 중이지만, 이 세션을 시작한 Try Omarchy 런처는 종료되었습니다.\n\nTry Omarchy를 다시 시작할 수 있도록 지금 Omarchy를 종료할까요? 먼저 Omarchy 창에서 작업을 저장하세요. 1~2분 정도 걸릴 수 있습니다.\n\n이 요청을 건너뛰려면 아니요를 선택하세요. Omarchy가 자동으로 종료될 수 있습니다.",
+  "startup.orphan.force": "Omarchy가 아직 종료되지 않았습니다.\n\n지금 강제로 종료할까요? Omarchy에서 저장하지 않은 작업은 사라집니다.\n\nTry Omarchy를 닫으려면 아니요를 선택하세요. Omarchy가 자동으로 종료될 수 있습니다.",
   "shutdown.windows_reason": "Omarchy를 안전하게 종료하는 중",
   "shutdown.unclean_recovery": "지난번에 Omarchy가 정상 종료되지 않았습니다. 예를 들어 종료가 끝나기 전에 Windows가 다시 시작된 경우입니다. Omarchy를 시작하기 전에 스냅샷 복구 도구를 열까요? 평소대로 시작하려면 아니요를 선택하세요.",
   "tray.menu.install_update": "다운로드한 파일로 업데이트 설치...",

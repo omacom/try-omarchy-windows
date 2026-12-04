@@ -699,6 +699,8 @@
   "tray.power.paused": "Omarchy 无法确认虚拟机已恢复，可能仍处于暂停状态。请从托盘菜单选择“恢复 Omarchy”重试。正在保存诊断快照。",
   "tray.power.snapshot": "请从托盘菜单选择“恢复 Omarchy”重试。诊断已保存到：\n{path}",
   "tray.power.snapshot_failed": "请从托盘菜单选择“恢复 Omarchy”重试。无法保存自动诊断：{error}",
+  "startup.orphan.confirm": "上一次会话的 Omarchy 仍在运行，但启动它的 Try Omarchy 启动器已退出。\n\n现在关闭 Omarchy，以便重新启动 Try Omarchy 吗？请先在 Omarchy 窗口中保存工作。这可能需要一两分钟。\n\n选择“否”可跳过此请求。Omarchy 仍可能自行关闭。",
+  "startup.orphan.force": "Omarchy 尚未关闭。\n\n现在强制关闭吗？Omarchy 中未保存的工作将会丢失。\n\n选择“否”可关闭 Try Omarchy。Omarchy 仍可能自行关闭。",
   "shutdown.windows_reason": "正在安全关闭 Omarchy",
   "shutdown.unclean_recovery": "上次 Omarchy 未能正常关机，例如 Windows 在其结束前重启了。是否在启动 Omarchy 前打开快照恢复工具？选择“否”将正常启动。",
   "tray.menu.install_update": "从已下载的文件安装更新...",
