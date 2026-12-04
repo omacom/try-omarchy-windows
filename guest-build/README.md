@@ -10,7 +10,7 @@ scripts/release/build-guest.sh --contract-only
 scripts/release/build-guest.sh --output /path/to/artifacts
 ```
 
-Patches 0193 to 0195 move the guest to Omarchy 4.6.0 (upstream
+Patches 0193 to 0196 move the guest to Omarchy 4.6.0 (upstream
 `v4.6.0`, `1b37ae97`), compatibility revision 78 and runtime `4.6.0-1`.
 The image ships Folio, Omaview, Plain, Omawrite, the native screensaver,
 qtengine, icon sets, Pi and the signed still backgrounds. The Folio action

@@ -181,7 +181,8 @@ def main() -> None:
 
     if args.compat_revision >= 78:
         FACT_CHECKS["folio-action"] = (
-            "pacman -Q folio >/dev/null && ! pacman -Q nautilus nautilus-python >/dev/null 2>&1 "
+            "pacman -Q folio >/dev/null && ! pacman -Q nautilus >/dev/null 2>&1 "
+            "&& ! pacman -Q nautilus-python >/dev/null 2>&1 "
             "&& test -x /usr/local/bin/open-in-windows "
             "&& jq -e '.actions[0].command == [\"open-in-windows\"]' "
             "/usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json >/dev/null && echo yes || echo no"
