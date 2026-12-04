@@ -103,16 +103,13 @@ runtime `4.0.4-10` and its minimum `aquamarine>=0.15.1-1.1` dependency; no packa
 transaction runs during boot publication.
 
 The managed rebuild keeps Arch's package name, dependencies and SONAME provide.
-The local repository is after Arch. An unchanged Arch `0.15.1-1` keeps the
-installed patched `0.15.1-1.1`. A newer Arch release or version replaces it in
-the ordinary update transaction, including a new SONAME required by Hyprland.
-No version hold or custom provider blocks the upgrade. Omarchy's
-downgrade-capable refresh is the one exception: `omarchy refresh pacman` and
-`omarchy-reinstall-pkgs` ignore aquamarine while Arch offers the same version
-or an older one, so `-uu` keeps the rebuild. A newer Arch release still
-replaces it there too. Until we re-pin the new
-source, the cursor can return to being drawn within desktop frames. The host
-cursor presentation fix is separate from this guest groundwork.
+The local repository is after the signed repositories. On Omarchy 4.6,
+**Update > Omarchy**, `omarchy refresh pacman`, and `omarchy-reinstall-pkgs`
+keep the installed Try Omarchy rebuild when the signed repositories offer a
+different package revision of the same Aquamarine source. A newer source
+version can replace it together with a matching Hyprland. The cursor can
+return to being drawn within desktop frames until the rebuild is re-pinned for
+that source. The host cursor presentation fix is separate.
 
 To re-pin, refresh the guest transaction lock, review the hotspot patch on the
 new upstream source, and update `supplyChain.aquamarine` source, patch and
@@ -192,24 +189,33 @@ all of them taking the last display's mode. An output the user configured in
 Hyprland's config or in the display panel is left alone. One display is
 unchanged.
 
-Compatibility revision 77 adds `open-in-windows` and the **Open in Windows**
-entry in Files for shared files whose type is allowed in Windows Settings. The
-command works on existing disks from their first start with a launcher that
-carries the revision. The Files entry needs `nautilus-python`, which runtime
-`4.5.0-17` installs with the next **Update > Omarchy**.
+Compatibility revision 77 adds `open-in-windows` for shared files whose type
+is allowed in Windows Settings. The command works on existing disks from
+their first start with a launcher that carries the revision. The proposed
+`4.5.0-17` runtime and its Nautilus Files integration were never published.
 
-Compatibility revision 78 publishes runtime `4.6.0-1`. After **Update >
-Omarchy**, the Files migration stages Folio before removing Nautilus and
-`nautilus-python`. A download failure leaves the old file manager and action
-available for retry. If an extra installed package depends on Nautilus, the
-migration reports the dependency and stays pending. It preserves that package
-and Nautilus. After the switch, it updates the system file associations and
-removes only the unchanged, unowned Try Omarchy extension. Open a file from the pinned Windows share in Folio to use
-**Open in Windows**. Windows still checks the file type in Settings.
+Compatibility revisions 78 and 79 ship runtime `4.6.0-1`. After **Update >
+Omarchy**, the Files migration downloads Folio before removing Nautilus and
+`nautilus-python`. A download failure leaves the old file manager and any
+existing action available for retry. When another package needs Nautilus,
+the migration leaves Nautilus and its dependent packages installed, enables
+the Nautilus **Open in Windows** action, and continues the update. Other disks
+switch to Folio and remove only the unchanged, unowned Try Omarchy Nautilus
+extension. Both file managers use the file types allowed in Windows Settings.
 
-Fresh users get Google Chrome with native Wayland IME support. Existing users
-keep their current browser and editor. Both profiles use the signed theme
-backgrounds and live loops.
+New users get Chrome. Existing users keep their current browser and editor.
+Chrome and Chromium both get native Wayland IME flags through **Install >
+Browser**, and the update adds the flag to existing profiles.
+
+The display panel saves its scale and refresh choices per display. Each SDL
+window supplies the active pixel dimensions on resize. Display sync uses the
+nearest valid scale for those dimensions when Hyprland cannot use the exact
+saved scale. The panel's position and rotation still apply.
+
+Fresh and upgraded disks use Omarchy's signed theme backgrounds and live
+loops. Both paths install the UWSM environment that puts the agent account
+dispatchers on the session PATH. Zram uses half of guest RAM up to 8192 MiB,
+with the guest's `lzo-rle` compression and reclaim settings.
 
 ### Omarchy 4.6 differences in a Windows-hosted VM
 
@@ -217,7 +223,7 @@ backgrounds and live loops.
 - Local model servers, Fantasi and Flowtunes are left out because the guest exposes a VirtIO GPU rather than supported model hardware. The local-model command explains the limitation and agents can still use remote endpoints.
 - The guest keeps its ext4 disk, SDDM login and launcher-supplied kernel and initramfs. The encrypted installer, live ISO, UEFI Secure Boot, snapshot boot, greetd transition, and bare-metal splash and shutdown services depend on a different boot and disk layout.
 - UPower reports the mirrored battery to the power panel. Windows still handles critical battery actions.
-- Windows manages the physical CPU, GPU, battery control, firmware, lid, suspend, Wi-Fi, and PCI devices. Hardware migrations and the native low-memory and reclaim switches are excluded. The guest keeps its own zram and QEMU device policies.
+- Windows manages the physical CPU, GPU, battery control, firmware, lid, suspend, Wi-Fi, and PCI devices. Hardware migrations and the native low-memory and reclaim switches are excluded. The guest keeps its QEMU device policies.
 - RealtimeKit is excluded pending audio acceptance with the Windows HDA bridge. The guest keeps its existing PipeWire scheduling and transport quantum.
 - CUPS socket migration is skipped because the factory has no CUPS service configured. Papers and Ghostscript are installed for document viewing and rendering.
 - Windows and the launcher handle host touchpad gestures. Omarchy's defaults and the guest's two-finger pinch integration remain available to events forwarded to the VM.

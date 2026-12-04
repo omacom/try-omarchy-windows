@@ -53,20 +53,40 @@ pacman -Qq | sort > /tmp/packages-after
 # Omarchy 4.5 replaces Tensaku with Omasnap and dua-cli with Disktree.
 retired_packages=(-e tensaku -e dua-cli)
 if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
-  retired_packages+=(-e imv -e mpv-mpris -e nautilus -e nautilus-python)
-  pacman -Q folio
+  retired_packages+=(-e imv -e mpv-mpris)
   test -x /usr/local/bin/open-in-windows
-  jq -e '.actions[0].command == ["open-in-windows"]' \
-    /usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json
-  test ! -e /usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+  if [[ ${NAUTILUS_DEPENDENT:-0} == 1 ]]; then
+    pacman -Q nautilus nautilus-python try-omarchy-test-file-manager-consumer
+    if pacman -Qq folio; then exit 1; fi
+    cmp /usr/share/omarchy/install/try-omarchy-nautilus-open-in-windows.py \
+      /usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+    [[ $(xdg-mime query default inode/directory) == org.gnome.Nautilus.desktop ]]
+    command -v nautilus
+    # The Files shortcut invokes the selected file manager through UWSM.
+    bin=$(mktemp -d)
+    printf '#!/bin/bash\nprintf "%%s\\n" "$*"\n' > "$bin/uwsm-app"
+    chmod +x "$bin/uwsm-app"
+    [[ $(PATH="$bin:$PATH" omarchy-launch-files) == "-- nautilus" ]]
+    rm -r "$bin"
+  else
+    retired_packages+=(-e nautilus -e nautilus-python)
+    pacman -Q folio
+    jq -e '.actions[0].command == ["open-in-windows"]' \
+      /usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json
+    test ! -e /usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+    [[ $(xdg-mime query default inode/directory) == folio.desktop ]]
+  fi
   [[ $(pacman -Qq chromium) == chromium ]]
   [[ $(xdg-mime query default x-scheme-handler/https) == chromium.desktop ]]
-  [[ $(xdg-mime query default inode/directory) == folio.desktop ]]
+  grep -qxF -- '--enable-wayland-ime' "$HOME/.config/chromium-flags.conf"
   [[ $(xdg-mime query default image/png) == omaview.desktop ]]
   [[ $(xdg-mime query default text/markdown) == omawrite.desktop ]]
   grep -Fxq 'compression-algorithm = lzo-rle' /etc/systemd/zram-generator.conf.d/99-try-omarchy.conf
-  if [[ -f /etc/modules-load.d/ntsync.conf ]]; then
-    modprobe -qn ntsync
+  cmp /usr/share/omarchy/default/systemd/zram-generator.conf.d/90-omarchy.conf \
+    /usr/lib/systemd/zram-generator.conf.d/90-omarchy.conf
+  cmp /usr/share/omarchy/default/uwsm/env.d/10-omarchy /usr/share/uwsm/env.d/10-omarchy
+  if modprobe -qn ntsync; then
+    [[ -c /dev/ntsync ]]
   fi
   [[ $(busctl call org.freedesktop.UPower /org/freedesktop/UPower org.freedesktop.UPower GetCriticalAction) == 's "Ignore"' ]]
   if pending=$(omarchy-migrate --pending); then printf "%s\n" "$pending"; exit 1; fi

@@ -205,6 +205,19 @@ def main() -> None:
         )
         EXPECTED_FACTS["critical-power-policy"] = "yes"
 
+    if args.compat_revision >= 79:
+        FACT_CHECKS["runtime-system-defaults"] = (
+            "cmp /usr/share/omarchy/default/uwsm/env.d/10-omarchy /usr/share/uwsm/env.d/10-omarchy "
+            "&& cmp /usr/share/omarchy/default/systemd/zram-generator.conf.d/90-omarchy.conf "
+            "/usr/lib/systemd/zram-generator.conf.d/90-omarchy.conf "
+            "&& read -r zram_bytes < /sys/block/zram0/disksize "
+            "&& read -r _ memory_kib _ < /proc/meminfo "
+            "&& expected_mib=$((memory_kib / 2048)) "
+            "&& ((expected_mib = expected_mib < 8192 ? expected_mib : 8192)) "
+            "&& ((zram_bytes / 1048576 == expected_mib)) && echo yes || echo no"
+        )
+        EXPECTED_FACTS["runtime-system-defaults"] = "yes"
+
     login_delay = args.login_delay if args.login_delay is not None else (60 if args.accel == "tcg" else 0)
     if login_delay < 0:
         parser.error("login delay must not be negative")

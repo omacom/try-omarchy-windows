@@ -55,8 +55,10 @@ def boot(artifacts, disk, phase, log, environment, timeout):
                     output.write(data)
                     output.flush()
                     transcript.extend(data)
-                    # Instant provisioning sets this hostname after creating the account.
-                    pos = transcript.rfind(b'try-omarchy login:')
+                    # The serial getty can print the factory hostname before
+                    # instant provisioning renames it and creates the account.
+                    pos = max(transcript.rfind(prompt) for prompt in
+                              (b'try-omarchy login:', b'omarchy-factory login:'))
                     if not sent and pos > login:
                         process.stdin.write(b'omarchy\n')
                         process.stdin.flush()
@@ -106,6 +108,8 @@ def main():
     parser.add_argument('candidate', type=Path, help='newly built candidate artifacts')
     parser.add_argument('work', type=Path, help='new directory for the disposable disk and logs; must not exist')
     parser.add_argument('--timeout', type=int, default=1800, help='seconds per boot')
+    parser.add_argument('--nautilus-dependent', action='store_true',
+                        help='seed a package requiring Nautilus and exercise the file manager fallback')
     args = parser.parse_args()
     if not os.access('/dev/kvm', os.R_OK | os.W_OK):
         parser.error('accessible /dev/kvm is required')
@@ -135,6 +139,14 @@ def main():
                    'CANDIDATE_VERSION': specs[1]['upstream']['version'],
                    'CANDIDATE_ADDED_PACKAGES': ' '.join(added),
                    'CANDIDATE_OMITTED_PACKAGES': ' '.join(omitted)}
+    if args.nautilus_dependent:
+        if candidate_version < (4, 6, 0):
+            parser.error('--nautilus-dependent requires a 4.6 or newer candidate')
+        environment['NAUTILUS_DEPENDENT'] = '1'
+        environment['CANDIDATE_ADDED_PACKAGES'] = ' '.join(package for package in added if package != 'folio')
+        environment['CANDIDATE_OMITTED_PACKAGES'] = ' '.join(
+            package for package in omitted if package not in ('nautilus', 'nautilus-python')
+        )
     supply_chain = specs[1].get('supplyChain', {})
     if 'mise' in supply_chain:
         environment['CANDIDATE_MISE'] = supply_chain['mise']['version']

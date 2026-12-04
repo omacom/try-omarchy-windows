@@ -1,0 +1,1471 @@
+From e7396e57a0b663bfcbfd98a1f6a138d819bf27ee Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 18:47:32 -0500
+Subject: [PATCH] Keep display and desktop upgrades working on Omarchy 4.6
+
+---
+ guest/Containerfile                           |   2 +-
+ guest/build.sh                                |   4 +-
+ .../usr/local/lib/try-omarchy/catch-up        |   6 +
+ .../usr/local/lib/try-omarchy/pacman-layer    |  10 +-
+ guest/fragments/browser-ime-migration.sh      |   6 +
+ guest/fragments/folio-cleanup.append.sh       |  12 +-
+ guest/fragments/hold-aquamarine-update.sh     |   7 +
+ guest/fragments/monitor-panel-window-mode.lua |  20 ++
+ guest/fragments/nautilus-open-in-windows.py   |  56 ++++
+ .../usr/local/bin/omarchy-native-display-sync | 123 +++++---
+ guest/scripts/configure-rootfs.sh             |   4 -
+ guest/scripts/finalize-rootfs.sh              |   3 +-
+ guest/scripts/materialize-omarchy.sh          | 111 ++++---
+ guest/scripts/register-omarchy-runtime.sh     |   1 +
+ guest/scripts/sync-omarchy-system-files       |  44 ++-
+ guest/tests/test_aquamarine_contract.py       |   2 +-
+ guest/tests/test_battery_details.py           |   2 +-
+ guest/tests/test_clipboard_pull.py            |   2 +-
+ guest/tests/test_compositor_health.py         |   2 +-
+ guest/tests/test_desktop_drawn.py             |   2 +-
+ guest/tests/test_ghostty_gl.py                |   2 +-
+ guest/tests/test_guest_qol.py                 |   2 +-
+ guest/tests/test_kernel_headers_hold.py       |   2 +-
+ guest/tests/test_live_update.py               |   2 +-
+ guest/tests/test_native_nightlight.py         |   2 +-
+ guest/tests/test_notification_privacy.py      |   2 +-
+ guest/tests/test_omarchy_migrations.py        |  16 -
+ guest/tests/test_qt612_palette.py             |   2 +-
+ guest/tests/test_refresh_pacman.py            |   2 +-
+ guest/tests/test_runtime_package.py           |   3 +
+ guest/tests/test_snapper_guest.py             |   2 +-
+ guest/tests/test_url_schemes.py               |   2 +-
+ guest/tests/test_windows_volume_sync.py       |   2 +-
+ guest/tests/verify-materialized-upgrade.py    |  40 +++
+ guest/tests/verify-materialized.py            | 288 ++++++++++++++++++
+ guest/tests/verify.py                         |  70 +++--
+ 36 files changed, 687 insertions(+), 171 deletions(-)
+ create mode 100644 guest/fragments/browser-ime-migration.sh
+ create mode 100644 guest/fragments/hold-aquamarine-update.sh
+ create mode 100644 guest/fragments/monitor-panel-window-mode.lua
+ create mode 100644 guest/fragments/nautilus-open-in-windows.py
+ create mode 100644 guest/tests/verify-materialized-upgrade.py
+ create mode 100644 guest/tests/verify-materialized.py
+
+diff --git a/guest/Containerfile b/guest/Containerfile
+index 5b5e17f..30d34fc 100644
+--- a/guest/Containerfile
++++ b/guest/Containerfile
+@@ -15,7 +15,7 @@ RUN pacman-key --init && pacman-key --populate archlinux && \
+     pacman-key --lsign-key 40DFB630FF42BCFFB047046CF0134EE680CAC571 && \
+     rm /tmp/omarchy-pkgs.asc && \
+     pacman -Syu --noconfirm && \
+-    pacman -S --needed --noconfirm arch-install-scripts e2fsprogs gcc git python zstd && \
++    pacman -S --needed --noconfirm arch-install-scripts e2fsprogs gcc git jq lua python zstd && \
+     pacman -Scc --noconfirm
+ 
+ WORKDIR /workspace
+diff --git a/guest/build.sh b/guest/build.sh
+index 588d669..f3970d3 100755
+--- a/guest/build.sh
++++ b/guest/build.sh
+@@ -74,7 +74,7 @@ package_lock_file="$guest_dir/$package_lock_file"
+ [[ -f $packages_file ]] || fail "package list not found: $packages_file"
+ [[ -f $package_lock_file ]] || fail "package lock not found: $package_lock_file"
+ (( EUID == 0 )) || fail "run as root (pacstrap and arch-chroot require it)"
+-for command in pacstrap arch-chroot curl git gzip python3 mke2fs repo-add sha256sum zstd; do
++for command in pacstrap arch-chroot curl git gzip jq lua python3 mke2fs repo-add sha256sum zstd; do
+   command -v "$command" >/dev/null || fail "$command is required; use the supplied Arch builder container"
+ done
+ 
+@@ -235,6 +235,8 @@ while [[ $staged_parent != "$root" ]]; do
+ done
+ 
+ "$guest_dir/scripts/materialize-omarchy.sh" --root "$root" --source "$source_dir" --spec "$spec"
++python3 "$guest_dir/tests/verify-materialized.py" "$root" "$source_dir"
++python3 "$guest_dir/tests/verify-materialized-upgrade.py" "$root"
+ python3 "$guest_dir/scripts/apply-omarchy-backports.py" --root "$root" --spec "$spec"
+ # Parse changed QML after applying backports. A digest proves identity, not
+ # valid QML; zero-context patches previously put statements outside handlers.
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up b/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up
+index 76314a9..ac44486 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up
+@@ -64,6 +64,12 @@ if [[ -x $ghostty_gl ]]; then
+   "$ghostty_gl" link || true
+ fi
+ 
++# The launcher supplies the kernel. A disk can gain or lose this optional
++# module on a subsequent boot, independently of its runtime package version.
++if modprobe -qn ntsync 2>/dev/null; then
++  modprobe ntsync || echo "Could not load the optional ntsync module" >&2
++fi
++
+ [[ "$previous_revision" != "$revision" ]] || exit 0
+ mkdir -p "$state_dir"
+ 
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
+index d667242..1ee8bc0 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
+@@ -22,8 +22,9 @@
+ #            transaction allowed to downgrade must leave alone. The local
+ #            repository comes after Arch, so -uu would replace the patched
+ #            aquamarine with Arch's build of the same version, or an older one.
+-#            A newer Arch release is not listed: it replaces the rebuild, as in
+-#            an ordinary update, along with a Hyprland that needs it.
++#            Also keep the Aquamarine rebuild against a later pkgrel of the
++#            same source version. A newer source version can upgrade with
++#            Hyprland and the new ABI.
+ #   repair   Before login: a disk that a refused refresh left on Omarchy's
+ #            mirrors without [try-omarchy] gets the hold, [try-omarchy] and
+ #            the guest's Arch mirrorlist back. Its pacman.conf.bak is restored
+@@ -215,7 +216,10 @@ ignore() {
+       $1 == "Version" && repository != "try-omarchy" { print $3; exit }
+     ') || true
+     [[ -n $other ]] || continue
+-    (( $(vercmp "$other" "$version") > 0 )) || names+=("$name")
++    if [[ $name == aquamarine && ${other%-*} == "${version%-*}" ]] ||
++      (( $(vercmp "$other" "$version") <= 0 )); then
++      names+=("$name")
++    fi
+   done < <(tar -xzOf "$database" --wildcards '*/desc' 2>/dev/null | awk '
+     /^%NAME%$/ { getline name; next }
+     /^%VERSION%$/ { getline version; print name, version }
+diff --git a/guest/fragments/browser-ime-migration.sh b/guest/fragments/browser-ime-migration.sh
+new file mode 100644
+index 0000000..1c29638
+--- /dev/null
++++ b/guest/fragments/browser-ime-migration.sh
+@@ -0,0 +1,6 @@
++for browser in chromium chrome; do
++  flags="$HOME/.config/$browser-flags.conf"
++  if [[ -f $flags && ! -L $flags ]] && ! grep -qxF -- '--enable-wayland-ime' "$flags"; then
++    printf '\n--enable-wayland-ime\n' >>"$flags"
++  fi
++done
+diff --git a/guest/fragments/folio-cleanup.append.sh b/guest/fragments/folio-cleanup.append.sh
+index a338667..60e286c 100644
+--- a/guest/fragments/folio-cleanup.append.sh
++++ b/guest/fragments/folio-cleanup.append.sh
+@@ -1,8 +1,18 @@
++# The default migration keeps Nautilus when a dependent package needs it.
++# Install the legacy Windows action on that path, including disks that never
++# received the unpublished 4.5.0-17 package.
++extension=/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
++if [[ -n $needed_by ]]; then
++  if omarchy-pkg-add nautilus-python && [[ ! -e $extension && ! -L $extension ]]; then
++    sudo install -Dm644 "$OMARCHY_PATH/install/try-omarchy-nautilus-open-in-windows.py" "$extension"
++  fi
++  exit 0
++fi
++
+ # Publish the new system file associations only after Folio installed.
+ sudo /usr/lib/try-omarchy/sync-omarchy-system-files
+ 
+ # Remove only the old Try Omarchy extension, after Folio has replaced Nautilus.
+-extension=/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+ if ! pacman -Qq nautilus-python >/dev/null 2>&1 &&
+   [[ -f $extension && ! -L $extension ]] &&
+   ! pacman -Qo -- "$extension" >/dev/null 2>&1 &&
+diff --git a/guest/fragments/hold-aquamarine-update.sh b/guest/fragments/hold-aquamarine-update.sh
+new file mode 100644
+index 0000000..e7a0464
+--- /dev/null
++++ b/guest/fragments/hold-aquamarine-update.sh
+@@ -0,0 +1,7 @@
++
++omarchy-update-pacman -Sy
++guest_ignore=()
++rebuilds=$(/usr/local/lib/try-omarchy/pacman-layer ignore)
++if [[ -n $rebuilds ]]; then
++  guest_ignore=(--ignore "$rebuilds")
++fi
+diff --git a/guest/fragments/monitor-panel-window-mode.lua b/guest/fragments/monitor-panel-window-mode.lua
+new file mode 100644
+index 0000000..fab1d40
+--- /dev/null
++++ b/guest/fragments/monitor-panel-window-mode.lua
+@@ -0,0 +1,20 @@
++-- Read the last window size before Hyprland applies this panel's settings.
++-- A fresh panel choice or a different monitor invalidates the cached rule.
++local function window_mode(name, identity, saved)
++  if not name:match("^Virtual%-%d+$") or not identity then return end
++  local runtime = os.getenv("XDG_RUNTIME_DIR")
++  if not runtime then return end
++  local file = io.open(runtime .. "/try-omarchy/panel-window-modes", "r")
++  if not file then return end
++  for line in file:lines() do
++    local output, id, mode, scale, timing, effective = line:match(
++      "^([^\t]+)\t([^\t]+)\t([^\t]*)\t([^\t]*)\t([^\t]+)\t([^\t]+)$")
++    if output == name and id == identity and mode == (saved.mode or "")
++        and tonumber(scale) == saved.scale
++        and timing:match("^modeline [%d ]+ [+-]hsync [+-]vsync$") then
++      file:close()
++      return timing, tonumber(effective)
++    end
++  end
++  file:close()
++end
+diff --git a/guest/fragments/nautilus-open-in-windows.py b/guest/fragments/nautilus-open-in-windows.py
+new file mode 100644
+index 0000000..81d2383
+--- /dev/null
++++ b/guest/fragments/nautilus-open-in-windows.py
+@@ -0,0 +1,56 @@
++# "Open in Windows" in Files, for one file in the shared folder whose type is
++# allowed in Try Omarchy Settings > Apps on Windows. The command does the work
++# and says why when Windows does not open the file.
++import importlib.machinery
++import importlib.util
++import os
++
++from gi import require_version
++
++require_version("Nautilus", "4.1")
++
++from gi.repository import GObject, Gio, Nautilus  # noqa: E402
++
++COMMAND = os.environ.get("TRY_OMARCHY_OPEN_IN_WINDOWS", "/usr/local/bin/open-in-windows")
++
++
++def _load_command():
++    loader = importlib.machinery.SourceFileLoader("try_omarchy_open_in_windows", COMMAND)
++    spec = importlib.util.spec_from_loader(loader.name, loader)
++    module = importlib.util.module_from_spec(spec)
++    loader.exec_module(module)
++    return module
++
++
++class OpenInWindows(GObject.GObject, Nautilus.MenuProvider):
++    def __init__(self):
++        super().__init__()
++        try:
++            self._command = _load_command()
++        except Exception:
++            self._command = None
++
++    def _path(self, files):
++        if self._command is None or len(files) != 1:
++            return None
++        info = files[0]
++        if info.get_uri_scheme() != "file" or info.is_directory():
++            return None
++        location = info.get_location()
++        path = location.get_path() if location else None
++        if not path or self._command.shared_path(path) is None:
++            return None
++        if self._command.extension(os.path.basename(path)) not in self._command.allowed_types():
++            return None
++        return path
++
++    def _on_activate(self, _item, path):
++        Gio.Subprocess.new([COMMAND, path], Gio.SubprocessFlags.NONE)
++
++    def get_file_items(self, *args):
++        path = self._path(args[-1])
++        if path is None:
++            return []
++        item = Nautilus.MenuItem(name="TryOmarchy::OpenInWindows", label="Open in Windows")
++        item.connect("activate", self._on_activate, path)
++        return [item]
+diff --git a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
+index 2c00f1c..1475fea 100755
+--- a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
++++ b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
+@@ -8,6 +8,7 @@ drm_root=${OMARCHY_DISPLAY_SYNC_DRM_ROOT:-/sys/class/drm}
+ state_file=${OMARCHY_DISPLAY_SYNC_STATE:-${XDG_RUNTIME_DIR:-/run/user/$UID}/try-omarchy/display-mode}
+ own_rules_file=${state_file%/*}/own-output-rules
+ rules_cache_file=${state_file%/*}/config-rules
++panel_modes_file=${state_file%/*}/panel-window-modes
+ 
+ # Omarchy's monitors.lua keeps the user's catch-all scale in a Lua variable.
+ # A number there is explicit intent and outranks the scale guessed from the
+@@ -648,22 +649,29 @@ LUA
+ 
+ # Prints "output<TAB>fields<TAB>rule" for each output that should get a rule of
+ # its own, where fields are the synced ones the rule sets, and "output" alone
+-# for one display sync must leave alone,
+-# from the recorded rules and "output mode scale" triples. An output
+-# the user's config names, by connector or desc:, keeps its rule. One the
+-# display panel saved settings for gets the mode or the scale only when the
+-# panel did not choose it, merged into the panel's rule. Any other output gets
++# for a display sync must leave alone, from the recorded rules and
++# "output mode scale" triples. An output the user's config names, by connector or desc:, keeps its rule. One the
++# display panel saved settings for keeps its scale and refresh alongside the
++# SDL window dimensions. Any other output gets
+ # the catch-all's settings with its own mode and scale, since a new rule for
+ # one output starts from Hyprland's defaults, not from the catch-all.
+ plan_output_rules() {
+-  python3 - "$@" <<'PY'
++  OMARCHY_DISPLAY_OWN_RULES="$own_rules_file" OMARCHY_DISPLAY_PANEL_MODES="$panel_modes_file" python3 - "$@" <<'PY'
+ import json
+ import os
+ import pathlib
++import re
+ import subprocess
+ import sys
++import tempfile
+ 
+ recorded, *args = sys.argv[1:]
++own_rules_file = pathlib.Path(os.environ["OMARCHY_DISPLAY_OWN_RULES"])
++panel_modes_file = pathlib.Path(os.environ["OMARCHY_DISPLAY_PANEL_MODES"])
++try:
++    own_outputs = {line.split("\t")[0] for line in own_rules_file.read_text().splitlines()}
++except FileNotFoundError:
++    own_outputs = set()
+ outputs = [args[index : index + 3] for index in range(0, len(args), 3)]
+ 
+ named = set()
+@@ -740,14 +748,30 @@ if panel_on:
+             saved[columns[-1]] = {"mode": columns[0], "scale": columns[2]}
+ 
+ 
+-def number(text: str) -> bool:
+-    try:
+-        float(text)
+-    except ValueError:
+-        return False
+-    return True
++def panel_mode(mode: str, saved_mode: str) -> str:
++    # SDL owns the active dimensions. Keep the panel's refresh selection
++    # in those dimensions, within Hyprland's integer MHz modeline precision.
++    rate = re.fullmatch(r"[0-9]+x[0-9]+@([0-9]+(?:\.[0-9]+)?)", saved_mode)
++    parts = mode.split()
++    if rate is not None and 8 <= float(rate[1]) <= 1000:
++        parts[1] = str(max(1, round(float(rate[1]) * int(parts[5]) * int(parts[9]) / 1e6)))
++    return " ".join(parts)
+ 
+ 
++def panel_scale(mode: str, saved_scale: str, default: str) -> str:
++    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", saved_scale) is None or not 0.25 <= float(saved_scale) <= 8:
++        return default
++    parts = mode.split()
++    width, height = int(parts[2]), int(parts[6])
++    requested = round(float(saved_scale) * 120)
++    clean = min(
++        (value for value in range(30, 961) if width * 120 % value == height * 120 % value == 0),
++        key=lambda value: (abs(value - requested), -value),
++    )
++    return f"{clean / 120:.6f}".rstrip("0").rstrip(".")
++
++
++panel_modes = []
+ for output, mode, scale in outputs:
+     monitor = monitors.get(output)
+     if monitor is None:
+@@ -759,18 +783,18 @@ for output, mode, scale in outputs:
+     ):
+         print(output)
+         continue
+-    synced = {"mode": mode, "scale": scale}
+-    choice = saved.get(identity(output))
++    monitor_id = identity(output)
++    choice = saved.get(monitor_id)
++    if len(outputs) == 1 and choice is None and output not in own_outputs:
++        # The catch-all already covers an unnamed single display.
++        continue
+     if choice is not None:
+-        if choice["mode"]:
+-            del synced["mode"]
+-        if number(choice["scale"]):
+-            del synced["scale"]
+-        if not synced:
+-            print(output)
+-            continue
++        mode = panel_mode(mode, choice["mode"])
++        scale = panel_scale(mode, choice["scale"], scale)
++        panel_modes.append("\t".join((output, monitor_id, choice["mode"], choice["scale"], mode, scale)))
++    synced = {"mode": mode, "scale": scale}
+     entry = [f"{key} = {json.dumps(value)}" for key, value in synced.items()]
+-    if choice is None:
++    if choice is None and len(outputs) > 1:
+         # A catch-all mirror of this very output would mirror it onto itself.
+         entry += [
+             f"{key} = {literal}"
+@@ -778,6 +802,11 @@ for output, mode, scale in outputs:
+             if not (key == "mirror" and literal == json.dumps(output))
+         ]
+     print(f"{output}\t{','.join(synced)}\thl.monitor({{ output = {json.dumps(output)}, {', '.join(entry)} }})")
++
++panel_modes_file.parent.mkdir(parents=True, exist_ok=True)
++with tempfile.NamedTemporaryFile("w", dir=panel_modes_file.parent, delete=False) as stream:
++    stream.writelines(line + "\n" for line in panel_modes)
++os.replace(stream.name, panel_modes_file)
+ PY
+ }
+ 
+@@ -810,7 +839,6 @@ apply_preferred_modes() {
+   local mode
+   local applied
+   local output
+-  local owned
+   local plan
+   local preferred
+   local rule
+@@ -843,7 +871,7 @@ apply_preferred_modes() {
+     triples+=("$output" "$mode" "$scale")
+   done
+   shopt -u nullglob
+-  (( ${#outputs[@]} )) || { rm -f "$state_file"; return 0; }
++  (( ${#outputs[@]} )) || { rm -f "$state_file" "$panel_modes_file"; return 0; }
+ 
+   # Aquamarine 0.16 still does not refresh its mode cache when an existing DRM
+   # connector's EDID or physical size changes. A complete modeline bypasses
+@@ -851,6 +879,13 @@ apply_preferred_modes() {
+   # avoids using the stale fullscreen dimensions for Hyprland's auto scale,
+   # unless the user set a number, which comes first. Hyprland's Lua config
+   # parser requires eval instead of the legacy keyword command.
++  if [[ ${1:-} == cache-panel ]]; then
++    # The panel is still applying its choice. Update only the reload cache.
++    if rules=$(cached_config_rules); then
++      plan_output_rules "$rules" "${triples[@]}" >/dev/null
++    fi
++    return
++  fi
+   if (( ${#outputs[@]} == 1 )); then
+     # One display updates the mode and scale of Omarchy's catch-all rule; its
+     # placement, color, and other policy remain intact, while an explicit
+@@ -864,28 +899,11 @@ apply_preferred_modes() {
+     else
+       rm -f "$state_file"
+     fi
+-    if [[ -r $own_rules_file ]]; then
+-      while IFS=$'\t' read -r owned synced; do
+-        [[ $owned == "$output" ]] || continue
+-        # Only the fields display sync set there; the rest, such as a scale
+-        # chosen in the display panel, stays.
+-        rule="hl.monitor({ output = \"$output\""
+-        [[ ,$synced, == *,mode,* ]] && rule+=", mode = \"$mode\""
+-        [[ ,$synced, == *,scale,* ]] && rule+=", scale = \"$scale\""
+-        apply_rule "$output" "$rule })" || true
+-      done <"$own_rules_file"
+-    fi
+-    return 0
++  else
++    # Each QEMU window has its own backing size. The reload-time catch-all
++    # must not make both outputs adopt the last display's mode.
++    rm -f "$state_file"
+   fi
+-
+-  # With several displays each window has its own size, and the catch-all
+-  # would leave every output at the last display's mode. QEMU then recreates
+-  # the window of each output that changed, the launcher puts it back at its
+-  # own size, and the EDID change that follows starts the next round. So each
+-  # output gets a rule of its own, except one the user configured. Reloads
+-  # apply the recorded mode through the catch-all rule, so drop the record and
+-  # let reloads use Omarchy's own rule until the modes are applied again.
+-  rm -f "$state_file"
+   if ! rules=$(cached_config_rules); then
+     printf 'omarchy-native-display-sync: could not follow the Hyprland config; leaving the displays alone\n' >&2
+     return 0
+@@ -1053,6 +1071,21 @@ reload_on_display_change() {
+   fi
+ }
+ 
++if [[ ${1:-} == --panel-mode ]]; then
++  # The scale command asks for the full modeline after saving its choice:
++  # the short resolution string may not exist in Aquamarine's mode cache.
++  if [[ -r $panel_modes_file ]]; then
++    awk -F '\t' -v output="${2:-}" '$1 == output && $5 ~ /^modeline [0-9 ]+ [+-]hsync [+-]vsync$/ { print $5; exit }' \
++      "$panel_modes_file"
++  fi
++  exit 0
++fi
++
++if [[ ${1:-} == --cache-panel ]]; then
++  locked apply_preferred_modes cache-panel
++  exit 0
++fi
++
+ if [[ ${1:-} == --from-stdin ]]; then
+   reload_on_display_change
+   exit 0
+diff --git a/guest/scripts/configure-rootfs.sh b/guest/scripts/configure-rootfs.sh
+index 7fcab0c..fd65a28 100755
+--- a/guest/scripts/configure-rootfs.sh
++++ b/guest/scripts/configure-rootfs.sh
+@@ -83,10 +83,6 @@ for browser in chromium chrome; do
+   [[ -f $flags ]] || fail "Browser flags missing: $flags"
+   cat "$guest_dir/fragments/chromium-flags-wayland-ime.append.conf" >>"$flags"
+ done
+-if find "$root/usr/lib/modules" -name 'ntsync.ko*' -print -quit | grep -q .; then
+-  mkdir -p "$root/etc/modules-load.d"
+-  printf 'ntsync\n' >"$root/etc/modules-load.d/ntsync.conf"
+-fi
+ install -Dm644 "$guest_dir/fragments/fcitx5-profile.ini" "$root/etc/skel/.config/fcitx5/profile"
+ 
+ hostname=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["guest"]["hostname"])' "$spec")
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index 35c7170..b9fc029 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -299,7 +299,8 @@ tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
+ # a second display window keeps its size instead of taking the first one's.
+ # Revision 77 adds open-in-windows and the "Open in Windows" entry in Files,
+ # and has the agent keep the file types allowed in Settings for them.
+-compat_revision=78
++# Revision 79 keeps panel display preferences on resize and loads ntsync at boot.
++compat_revision=79
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ 
+ # Fail the build if DKMS or networking modules were not packaged for this kernel.
+diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
+index 457bb28..6995c3c 100755
+--- a/guest/scripts/materialize-omarchy.sh
++++ b/guest/scripts/materialize-omarchy.sh
+@@ -129,6 +129,18 @@ for tree in config default install migrations shell applications icons; do
+   copy_tree "$source_dir/$tree" "$omarchy_root/$tree"
+ done
+ 
++# The display panel applies connector rules after monitors.lua. Replay the
++# cached SDL modeline there too, so reloads do not briefly revert the output.
++monitor_settings="$omarchy_root/default/hypr/monitor-settings.lua"
++[[ $(grep -c '^local function rule(name, saved)$' "$monitor_settings") == 1 ]] ||
++  fail "the upstream display panel rule changed"
++sed -i '/^local function rule(name, saved)$/e cat '"$guest_dir/fragments/monitor-panel-window-mode.lua" "$monitor_settings"
++sed -i -e 's/local function rule(name, saved)/local function rule(name, saved, identity)/' \
++  -e '/^local function rule(name, saved, identity)$/a\  local window_timing, window_scale = window_mode(name, identity, saved)' \
++  -e 's/mode = saved.mode, position = saved.position, scale = saved.scale/mode = window_timing or saved.mode, position = saved.position, scale = window_scale or saved.scale/' \
++  -e 's/hl.monitor(rule(monitor.name, saved))/hl.monitor(rule(monitor.name, saved, identities[monitor.name]))/' \
++  "$monitor_settings"
++
+ # Replace one reviewed upstream migration with a message, so it completes
+ # without changes. Existing disks run new migrations on Update > Omarchy and
+ # fresh users have every migration marked done, so a migration that installs
+@@ -233,23 +245,35 @@ done <"$guest_dir/migrations.review"
+ # The pinned settings file records the release's declarations for these
+ # transitions. A user's older, edited mise declarations remain intact.
+ install_file 0644 "$source_dir/etc/mise/conf.d/omarchy-tools.toml" "$omarchy_root/install/omarchy-mise-release-tools.toml"
+-for migration in 1791382872 1792504295 1795318856 1795441383; do
++sed -i 's|${OMARCHY_MISE_CONFIG_PATH:-/etc/mise/conf.d/omarchy-tools.toml}|$OMARCHY_PATH/install/omarchy-mise-release-tools.toml|' \
++  "$omarchy_root/migrations/1791382872.sh"
++for migration in 1792504295 1795318856 1795441383; do
+   sed -i '1a export OMARCHY_MISE_CONFIG_PATH="$OMARCHY_PATH/install/omarchy-mise-release-tools.toml"' \
+     "$omarchy_root/migrations/$migration.sh"
+ done
+ 
+-# The launcher can be booting a kernel that predates this optional module.
+-sed -i '1a if [[ ! -e /dev/ntsync ]] && ! modprobe -qn ntsync 2>/dev/null; then exit 0; fi' \
+-  "$omarchy_root/migrations/1795872650.sh"
++# The launcher loads optional modules from its active kernel on every boot.
++# The migration can load it immediately without leaving a config file behind
++# on a disk that may boot an older kernel later.
++printf '%s\n' 'echo "Load ntsync when the running kernel provides it"' \
++  'if modprobe -qn ntsync 2>/dev/null; then sudo modprobe ntsync || echo "Could not load the optional ntsync module" >&2; fi' \
++  >"$omarchy_root/migrations/1795872650.sh"
+ 
+-# Preserve dependent user-installed packages and leave a blocked replacement
+-# visible as pending, rather than recording a successful switch.
++# Keep Nautilus and continue the update when an installed package requires it.
+ folio_migration="$omarchy_root/migrations/1794330979.sh"
+-sed -i -e '/^  echo "To switch to Files,/c\  echo "Resolve the packages that require Nautilus, then run omarchy-migrate again."' \
+-  -e '/^else$/i\  exit 1' \
+-  -e 's@^      sudo pacman -Sw --noconfirm -- folio$@      sudo pacman -Sw --noconfirm -- folio || exit 75@' \
++sed -i -e 's@^      sudo pacman -Sw --noconfirm -- folio$@      sudo pacman -Sw --noconfirm -- folio || exit 75@' \
+   "$folio_migration"
+ cat "$guest_dir/fragments/folio-cleanup.append.sh" >>"$folio_migration"
++install_file 0644 "$guest_dir/fragments/nautilus-open-in-windows.py" \
++  "$omarchy_root/install/try-omarchy-nautilus-open-in-windows.py"
++
++# Both supported browsers use this template during install and reinstall.
++# Bring existing profiles forward without replacing their custom flags.
++cat "$guest_dir/fragments/chromium-flags-wayland-ime.append.conf" \
++  >>"$omarchy_root/config/chromium-flags.conf"
++cat "$guest_dir/fragments/browser-ime-migration.sh" "$omarchy_root/migrations/1795602376.sh" \
++  >"$omarchy_root/migrations/1795602376.tmp"
++mv "$omarchy_root/migrations/1795602376.tmp" "$omarchy_root/migrations/1795602376.sh"
+ 
+ # The old OWE migration was already marked done on 4.5 guest disks. Use its
+ # upstream activation procedure after 4.6 installs the new background loops.
+@@ -305,6 +329,35 @@ while IFS= read -r command; do
+   install_file 0755 "$command" "$root/usr/bin/$name"
+   ln -s "/usr/bin/$name" "$omarchy_root/bin/$name"
+ done < <(find "$source_dir/bin" -maxdepth 1 -type f | sort)
++# A theme can reload immediately after a panel choice, before another
++# window event. Refresh the replay cache without changing the live monitor.
++cat >>"$root/usr/bin/omarchy-hyprland-monitor-persist" <<'PANEL_CACHE'
++if [[ $output == Virtual-* ]]; then
++  omarchy-native-display-sync --cache-panel
++fi
++PANEL_CACHE
++
++# Scaling uses the live modeline instead of looking up a short mode that
++# Aquamarine may have cached before the window was resized.
++scaling="$root/usr/bin/omarchy-hyprland-monitor-scaling"
++[[ $(grep -c '^  omarchy-hyprland-monitor-persist "\$active_monitor" "\$new_scale"$' "$scaling") == 1 ]] ||
++  fail "Omarchy's display panel scale command changed: $scaling"
++sed -i '/^  omarchy-hyprland-monitor-persist "\$active_monitor" "\$new_scale"$/a\
++  local window_mode\
++  window_mode=$(omarchy-native-display-sync --panel-mode "$active_monitor")\
++  mode=${window_mode:-$mode}' "$scaling"
++
++# Sync the repository metadata before deciding whether an update would
++# replace the Windows cursor/display rebuild with another pkgrel.
++update_packages="$root/usr/bin/omarchy-update-system-pkgs"
++[[ $(grep -c 'omarchy-update-pacman -Syu ' "$update_packages") == 2 ]] ||
++  fail "Omarchy's package updater changed: $update_packages"
++sed -i -e '/^set -e$/r '"$guest_dir/fragments/hold-aquamarine-update.sh" \
++  -e 's/omarchy-update-pacman -Syu /omarchy-update-pacman -Su "${guest_ignore[@]}" /' "$update_packages"
++
++# The normal Files shortcut still opens a file manager on the Nautilus path.
++sed -i '/^exec setsid uwsm-app -- folio$/i if ! command -v folio >/dev/null && command -v nautilus >/dev/null; then exec setsid uwsm-app -- nautilus; fi' \
++  "$root/usr/bin/omarchy-launch-files"
+ 
+ # The guest ships the agents panel without the local model engine.
+ models="$root/usr/bin/omarchy-models"
+@@ -364,33 +417,19 @@ install_file 0644 "$source_dir/logo.txt" "$root/etc/skel/.config/omarchy/brandin
+ install_file 0644 "$source_dir/icon.txt" "$root/etc/skel/.config/omarchy/branding/screensaver.txt"
+ ln -sfn /usr/share/omarchy "$root/etc/skel/.local/share/omarchy"
+ 
+-# Package-owned integration points needed by the real session.
+-install_file 0644 "$source_dir/default/uwsm/env.d/10-omarchy" "$root/usr/share/uwsm/env.d/10-omarchy"
+-copy_contents "$source_dir/default/environment.d" "$root/usr/lib/environment.d"
+-install_file 0644 "$source_dir/default/fontconfig/conf.avail/50-omarchy.conf" "$root/usr/share/fontconfig/conf.avail/50-omarchy.conf"
+-mkdir -p "$root/etc/fonts/conf.d"
+-ln -sfn /usr/share/fontconfig/conf.avail/50-omarchy.conf "$root/etc/fonts/conf.d/50-omarchy.conf"
+-copy_contents "$source_dir/default/xdg-terminal-exec" "$root/usr/share/xdg-terminal-exec"
+-install_file 0644 "$source_dir/default/applications/mimeapps.list" "$root/usr/share/applications/mimeapps.list"
+-copy_contents "$source_dir/default/systemd/user" "$root/usr/lib/systemd/user"
+-copy_contents "$source_dir/default/systemd/user@.service.d" "$root/usr/lib/systemd/system/user@.service.d"
+-copy_contents "$source_dir/default/systemd/zram-generator.conf.d" "$root/usr/lib/systemd/zram-generator.conf.d"
+-install_file 0644 "$source_dir/default/systemd/faster-shutdown.conf" "$root/etc/systemd/system.conf.d/10-faster-shutdown.conf"
+-install_file 0644 "$source_dir/default/wayland-sessions/omarchy.desktop" "$root/usr/local/share/wayland-sessions/omarchy.desktop"
+-install_file 0644 "$source_dir/default/fonts/omarchy/omarchy.ttf" "$root/usr/share/fonts/omarchy/omarchy.ttf"
+-install_file 0644 "$source_dir/etc/profile.d/omarchy.sh" "$root/etc/profile.d/omarchy.sh"
+-install_file 0644 "$source_dir/etc/fastfetch/config.jsonc" "$root/etc/fastfetch/config.jsonc"
+-# The runtime package carries the sync that keeps the unowned copies above in
+-# step with it on existing disks, plus the /etc source it needs (etc/ is not
+-# under /usr/share/omarchy). Fresh images register those paths as installed.
+-# The sync replaces /etc/fastfetch/config.jsonc only while it is a layout it
+-# knows Omarchy shipped, so a layout missing from its list would be kept on
+-# updated disks as if an administrator had edited it.
++# The same sync installs unowned system defaults at build time and when a
++# runtime package is upgraded. The alternate associations keep Nautilus
++# usable on disks with a package that needs it.
++sed 's/^inode\/directory=folio.desktop$/inode\/directory=org.gnome.Nautilus.desktop/' \
++  "$omarchy_root/default/applications/mimeapps.list" \
++  >"$omarchy_root/default/applications/mimeapps-nautilus.list"
+ fastfetch_digest=$(sha256sum "$source_dir/etc/fastfetch/config.jsonc" | cut -d' ' -f1)
+ grep -qxF "  $fastfetch_digest" "$guest_dir/scripts/sync-omarchy-system-files" ||
+   fail "add Omarchy's fastfetch layout $fastfetch_digest to sync-omarchy-system-files"
+ install_file 0755 "$guest_dir/scripts/sync-omarchy-system-files" "$root/usr/lib/try-omarchy/sync-omarchy-system-files"
+ install_file 0644 "$source_dir/etc/fastfetch/config.jsonc" "$root/usr/lib/try-omarchy/omarchy-etc/fastfetch/config.jsonc"
++install_file 0644 "$source_dir/etc/profile.d/omarchy.sh" "$root/usr/lib/try-omarchy/omarchy-etc/profile.d/omarchy.sh"
++TRY_OMARCHY_SYNC_ROOT="$root" TRY_OMARCHY_SYNC_FACTORY=1 "$root/usr/lib/try-omarchy/sync-omarchy-system-files"
+ 
+ # These upstream system defaults are needed by menu actions and security
+ # fixes even though this guest does not run the bare-metal installer.
+@@ -434,16 +473,6 @@ done
+ # overlay; leave any administrator-supplied sudoers file untouched.
+ install_file 0440 "$source_dir/etc/sudoers.d/omarchy-theme-browser" "$root/usr/share/try-omarchy/omarchy-theme-browser"
+ 
+-# Preserve the application metadata and artwork used by Quickshell's real app
+-# provider. A single scalable hicolor location works for these demo assets.
+-mkdir -p "$root/usr/share/icons/hicolor/256x256/apps"
+-while IFS= read -r icon; do
+-  icon_name=$(basename "$icon" | tr '[:upper:] ' '[:lower:]-')
+-  install_file 0644 "$icon" "$root/usr/share/icons/hicolor/256x256/apps/$icon_name"
+-done < <(find "$source_dir/applications/icons" -maxdepth 1 -type f | sort)
+-install_file 0644 "$source_dir/icon.png" "$root/usr/share/pixmaps/omarchy.png"
+-install_file 0644 "$source_dir/icon.png" "$root/usr/share/icons/hicolor/256x256/apps/omarchy.png"
+-
+ # These are package scriptlet sources used by Omarchy's own reset/refresh
+ # commands. They stay authentic without overwriting the factory image's /etc files.
+ mkdir -p "$omarchy_root/etc-overrides"
+diff --git a/guest/scripts/register-omarchy-runtime.sh b/guest/scripts/register-omarchy-runtime.sh
+index 59a24dc..329fce7 100755
+--- a/guest/scripts/register-omarchy-runtime.sh
++++ b/guest/scripts/register-omarchy-runtime.sh
+@@ -126,6 +126,7 @@ done
+ [[ -f $root/usr/lib/try-omarchy/omarchy-etc/fastfetch/config.jsonc ]] || fail "missing Omarchy fastfetch source"
+ install -Dm755 "$root/usr/lib/try-omarchy/sync-omarchy-system-files" "$stage/usr/lib/try-omarchy/sync-omarchy-system-files"
+ install -Dm644 "$root/usr/lib/try-omarchy/omarchy-etc/fastfetch/config.jsonc" "$stage/usr/lib/try-omarchy/omarchy-etc/fastfetch/config.jsonc"
++install -Dm644 "$root/usr/lib/try-omarchy/omarchy-etc/profile.d/omarchy.sh" "$stage/usr/lib/try-omarchy/omarchy-etc/profile.d/omarchy.sh"
+ 
+ # Keep the shader backend with the runtime command across package upgrades.
+ install -Dm755 "$root/usr/local/bin/omarchy-native-nightlight" "$stage/usr/local/bin/omarchy-native-nightlight"
+diff --git a/guest/scripts/sync-omarchy-system-files b/guest/scripts/sync-omarchy-system-files
+index d0dbf78..8cd8bd5 100755
+--- a/guest/scripts/sync-omarchy-system-files
++++ b/guest/scripts/sync-omarchy-system-files
+@@ -14,6 +14,7 @@ set -uo pipefail
+ root=${TRY_OMARCHY_SYNC_ROOT:-}
+ omarchy=$root/usr/share/omarchy/default
+ etc_copies=$root/usr/lib/try-omarchy/omarchy-etc
++factory=${TRY_OMARCHY_SYNC_FACTORY:-0}
+ 
+ # Every /etc/fastfetch/config.jsonc Omarchy has shipped. The image build fails
+ # when the layout it ships is missing here, so add each new one.
+@@ -34,7 +35,7 @@ units_changed=0
+ 
+ # Scriptlets run with pacman's root as /, so the system path is the query.
+ owned() {
+-  pacman -Qqo -- "$1" &>/dev/null
++  [[ $factory != 1 ]] && pacman -Qqo -- "$1" &>/dev/null
+ }
+ 
+ # Copy one file into place. Returns 0 when the target changed.
+@@ -62,7 +63,7 @@ place() {
+ # Omarchy's unit names have no newlines. Listing first lets a failed listing
+ # be reported, and needs no /dev/fd, which a chrooted build may not have.
+ place_tree() {
+-  local from=$1 to=$2 relative list
++  local from=$1 to=$2 units=${3:-0} relative list
+   [[ -d $from ]] || return 0
+   if ! list=$(cd -- "$from" && find . -type f -printf '%P\n' | sort); then
+     echo "Could not list $from" >&2
+@@ -72,7 +73,7 @@ place_tree() {
+   while IFS= read -r relative; do
+     [[ -n $relative ]] || continue
+     if place "$from/$relative" "$to/$relative"; then
+-      units_changed=1
++      ((units == 0)) || units_changed=1
+     fi
+   done <<<"$list"
+ }
+@@ -83,15 +84,38 @@ fi
+ if place "$omarchy/fontconfig/conf.avail/50-omarchy.conf" /usr/share/fontconfig/conf.avail/50-omarchy.conf; then
+   fonts_changed=1
+ fi
+-place_tree "$omarchy/systemd/user" /usr/lib/systemd/user
+-place_tree "$omarchy/systemd/user@.service.d" /usr/lib/systemd/system/user@.service.d
+-
+-# Until the file-manager migration installs Folio, the old default must
+-# still open Nautilus. The migration runs this sync again after the switch.
+-if pacman -Qq folio >/dev/null 2>&1; then
+-  place "$omarchy/applications/mimeapps.list" /usr/share/applications/mimeapps.list || true
++place_tree "$omarchy/systemd/user" /usr/lib/systemd/user 1
++place_tree "$omarchy/systemd/user@.service.d" /usr/lib/systemd/system/user@.service.d 1
++place_tree "$omarchy/environment.d" /usr/lib/environment.d
++place_tree "$omarchy/xdg-terminal-exec" /usr/share/xdg-terminal-exec
++place_tree "$omarchy/systemd/zram-generator.conf.d" /usr/lib/systemd/zram-generator.conf.d
++place "$omarchy/uwsm/env.d/10-omarchy" /usr/share/uwsm/env.d/10-omarchy || true
++place "$omarchy/systemd/faster-shutdown.conf" /etc/systemd/system.conf.d/10-faster-shutdown.conf || true
++place "$omarchy/wayland-sessions/omarchy.desktop" /usr/local/share/wayland-sessions/omarchy.desktop || true
++place "$etc_copies/profile.d/omarchy.sh" /etc/profile.d/omarchy.sh || true
++font_link=$root/etc/fonts/conf.d/50-omarchy.conf
++if [[ ! -e $font_link && ! -L $font_link ]] && ! owned /etc/fonts/conf.d/50-omarchy.conf; then
++  mkdir -p "${font_link%/*}" && ln -s /usr/share/fontconfig/conf.avail/50-omarchy.conf "$font_link" || failed=1
+ fi
+ 
++# Let the existing file manager keep its directory association before and
++# after migration. Other fresh media/document defaults apply on both paths.
++mimeapps="$omarchy/applications/mimeapps.list"
++if [[ $factory == 1 ]] || pacman -Qq folio >/dev/null 2>&1; then
++  place "$mimeapps" /usr/share/applications/mimeapps.list || true
++elif pacman -Qq nautilus >/dev/null 2>&1; then
++  place "$omarchy/applications/mimeapps-nautilus.list" /usr/share/applications/mimeapps.list || true
++fi
++
++# Application artwork follows the runtime under the same names as Omarchy.
++for icon in "$omarchy/../applications/icons/"*; do
++  [[ -f $icon ]] || continue
++  icon_name=$(basename "$icon" | tr '[:upper:] ' '[:lower:]-')
++  place "$icon" "/usr/share/icons/hicolor/256x256/apps/$icon_name" || true
++done
++place "$omarchy/../icon.png" /usr/share/pixmaps/omarchy.png || true
++place "$omarchy/../icon.png" /usr/share/icons/hicolor/256x256/apps/omarchy.png || true
++
+ fastfetch=$root/etc/fastfetch/config.jsonc
+ if [[ -f $etc_copies/fastfetch/config.jsonc ]]; then
+   current=""
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index 2deef9a..6c9fc19 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -78,7 +78,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+         self.assertIn('cp /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index 8d8b1d6..224ae7c 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=78", finalize)
++        self.assertIn("compat_revision=79", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index be7d346..b4c89b5 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index 1827892..57fa00c 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index aff2faf..e9b96e9 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index 20909c5..c5b39a5 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index 581e7d1..47cb754 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=78", finalize)
++        self.assertIn("compat_revision=79", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index 7c51621..8b61c80 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=78', finalize)
++        self.assertIn('compat_revision=79', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index 41db4fb..2b5313e 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -176,7 +176,7 @@ class LiveUpdateTests(unittest.TestCase):
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index 92afbb3..b29ac69 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index f4e3f9a..747fb09 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,7 +116,7 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+diff --git a/guest/tests/test_omarchy_migrations.py b/guest/tests/test_omarchy_migrations.py
+index 67f62f1..e7a2688 100644
+--- a/guest/tests/test_omarchy_migrations.py
++++ b/guest/tests/test_omarchy_migrations.py
+@@ -1,6 +1,5 @@
+ """Omarchy migrations the guest makes inert, and the kernel reboot check."""
+ import hashlib
+-import json
+ from pathlib import Path
+ import re
+ import subprocess
+@@ -126,13 +125,6 @@ class SkippedMigrationTests(unittest.TestCase):
+             self.assertEqual(ran.returncode, 0, ran.stderr)
+             self.assertEqual(ran.stdout, "Keep Omarchy's animations and transparency\n")
+ 
+-    def test_first_run_uses_owes_upstream_unit_and_hook(self):
+-        fixture = GUEST / 'tests/fixtures/omarchy-4.6.0/install/user/first-run/enable-user-units.sh'
+-        self.assertIn('owed.service', fixture.read_text())
+-        self.assertIn('omarchy-hook-install theme-set /usr/share/owe/10-owe-sync', fixture.read_text())
+-        self.assertNotIn('owed\\.service', MATERIALIZE)
+-        self.assertIn('owe', json.loads((GUEST / 'spec.json').read_text())['upstream']['integrationDepends'])
+-
+     def test_kernel_reboot_check_is_disabled_on_the_indented_line(self):
+         # The shape of Omarchy 4.5's omarchy-update-restart around the check.
+         restart = '''if [[ $mode != "--services-only" ]]; then
+@@ -216,14 +208,6 @@ class MigrationInventoryTests(unittest.TestCase):
+                     self.assertNotEqual(result.returncode, 0)
+                     self.assertIn(error, result.stderr)
+ 
+-    def test_host_cpu_and_battery_cannot_trigger_lpmd(self):
+-        policy = dict((parts[0], parts[2]) for parts in
+-                      (line.split("\t") for line in (GUEST / "migrations.review").read_text().splitlines()))
+-        for name in ("1795772620", "1795775400", "1796292212", "1796372353"):
+-            self.assertEqual(policy[name], "hardware", name)
+-        self.assertEqual(policy["1795788500"], "memory")
+-        self.assertEqual(policy["1789747667"], "audio")
+-
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index a639028..41cf7f3 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,7 +170,7 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+         self.assertEqual(self.build_spec['upstream']['packageRelease'], 1)
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index cd6e40a..9f9d5bd 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -155,7 +155,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/local/lib/try-omarchy/pacman-layer', paths)
+         self.assertIn('usr/share/try-omarchy/arch-mirrorlist', paths)
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+-        self.assertIn('compat_revision=78', finalize)
++        self.assertIn('compat_revision=79', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -D -m 0644 /etc/pacman.d/mirrorlist "$root/usr/share/try-omarchy/arch-mirrorlist"',
+diff --git a/guest/tests/test_runtime_package.py b/guest/tests/test_runtime_package.py
+index 67038bf..d36cdd0 100644
+--- a/guest/tests/test_runtime_package.py
++++ b/guest/tests/test_runtime_package.py
+@@ -38,6 +38,9 @@ class RuntimePackageTests(unittest.TestCase):
+         sync.parent.mkdir(parents=True, exist_ok=True)
+         sync.write_text('#!/bin/bash\nexit 0\n')
+         sync.chmod(0o755)
++        profile = self.root / 'usr/lib/try-omarchy/omarchy-etc/profile.d/omarchy.sh'
++        profile.parent.mkdir(parents=True)
++        profile.write_text('export OMARCHY_PATH=/usr/share/omarchy\n')
+         fastfetch = self.root / 'usr/lib/try-omarchy/omarchy-etc/fastfetch/config.jsonc'
+         fastfetch.parent.mkdir(parents=True, exist_ok=True)
+         fastfetch.write_text('{}\n')
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index 8d53383..61eb220 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=78', finalizer)
++        self.assertIn('compat_revision=79', finalizer)
+         self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 1)
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index 5a90c8e..eab950b 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=78", finalizer)
++        self.assertIn("compat_revision=79", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index 869e9c4..4689ece 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=78", finalize)
++        self.assertIn("compat_revision=79", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify-materialized-upgrade.py b/guest/tests/verify-materialized-upgrade.py
+new file mode 100644
+index 0000000..9eb4df4
+--- /dev/null
++++ b/guest/tests/verify-materialized-upgrade.py
+@@ -0,0 +1,40 @@
++"""Run the staged Update > Omarchy command against real libalpm repositories."""
++from pathlib import Path
++import subprocess
++import sys
++
++from test_refresh_pacman import RefreshTransactionTests, LAYER
++
++root = Path(sys.argv[1])
++transaction = RefreshTransactionTests()
++try:
++    transaction.setUp()
++    rebuild = transaction.package("local", "aquamarine", "0.16.0-1.3.1", provides="libaquamarine.so=15-64")
++    transaction.pacman("-U", "--noscriptlet", str(rebuild))
++    command = (root / "usr/bin/omarchy-update-system-pkgs").read_text()
++    under_test = transaction.base / "omarchy-update-system-pkgs"
++    under_test.write_text(command.replace("/usr/local/lib/try-omarchy/pacman-layer", str(LAYER)))
++    i18n = transaction.bin / "omarchy-i18n"
++    i18n.write_text("#!/bin/bash\necho update\n")
++    i18n.chmod(0o755)
++
++    def update():
++        result = subprocess.run(["bash", str(under_test)], env=transaction.env, text=True, capture_output=True)
++        transaction.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++        transaction.pacman("-Dk")
++        return transaction.installed()
++
++    for pkgrel in ("1.3", "1.4"):
++        transaction.package("omarchy", "aquamarine", f"0.16.0-{pkgrel}", provides="libaquamarine.so=15-64")
++        transaction.publish()
++        installed = update()
++        transaction.assertEqual(installed["aquamarine"], "0.16.0-1.3.1")
++        transaction.assertEqual(installed["foo"], "3-1")
++
++    transaction.package("omarchy", "aquamarine", "0.17.0-1", provides="libaquamarine.so=16-64")
++    transaction.package("rolling/extra", "hyprland", "3-1", depends="libaquamarine.so=16-64")
++    transaction.publish()
++    installed = update()
++    transaction.assertEqual((installed["aquamarine"], installed["hyprland"]), ("0.17.0-1", "3-1"))
++finally:
++    transaction.doCleanups()
+diff --git a/guest/tests/verify-materialized.py b/guest/tests/verify-materialized.py
+new file mode 100644
+index 0000000..e68aa1b
+--- /dev/null
++++ b/guest/tests/verify-materialized.py
+@@ -0,0 +1,288 @@
++"""Exercise the shipped migrations and compare fresh and upgraded system files."""
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++import tempfile
++import unittest
++
++GUEST = Path(__file__).resolve().parents[1]
++BUILT = Path(sys.argv.pop(1))
++SOURCE = Path(sys.argv.pop(1))
++UPSTREAM = BUILT / "usr/share/omarchy"
++
++
++class MaterializedTests(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.scratch = Path(tmp.name)
++        self.home = self.scratch / "home"
++        self.home.mkdir()
++        self.bin = self.scratch / "bin"
++        self.bin.mkdir()
++        self.log = self.scratch / "commands"
++        self.log.touch()
++        self.environment = {
++            **os.environ, "HOME": str(self.home), "PATH": f"{self.bin}:{os.environ['PATH']}",
++            "OMARCHY_PATH": str(UPSTREAM), "COMMANDS": str(self.log), "SCRATCH": str(self.scratch),
++            "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
++            "XDG_STATE_HOME": str(self.home / ".local/state"),
++        }
++        self.environment.pop("OMARCHY_MISE_CONFIG_PATH", None)
++
++    def stub(self, name, body):
++        script = self.bin / name
++        script.write_text("#!/bin/bash\n" + body + "\n")
++        script.chmod(0o755)
++
++    def run_script(self, script, *args, status=0):
++        run = subprocess.run(
++            ["bash", "-e", str(script), *args], env=self.environment,
++            capture_output=True, text=True, timeout=45,
++        )
++        self.assertEqual(run.returncode, status, run.stdout + run.stderr)
++        return run
++
++    def migration(self, number, **kwargs):
++        return self.run_script(UPSTREAM / f"migrations/{number}.sh", **kwargs)
++
++    def test_hardware_migrations_complete_without_hardware_actions(self):
++        # Intel host CPU and mirrored battery can match upstream laptop gates.
++        for command in ("omarchy-hw-intel", "omarchy-battery-present", "omarchy-pkg-present"):
++            self.stub(command, "exit 0")
++        self.stub("grep", 'if [[ ${!#} == /proc/cpuinfo ]]; then echo "model : $CPU_MODEL"; else exec /usr/bin/grep "$@"; fi')
++        self.stub("awk", 'if [[ ${!#} == /proc/meminfo ]]; then echo 8388608; else exec /usr/bin/awk "$@"; fi')
++        self.stub("sysctl", "echo 60")
++        for command in ("sudo", "omarchy-pkg-add", "systemctl", "modprobe",
++                        "omarchy-hook-install", "omarchy-realtime-repair"):
++            self.stub(command, f'echo {command} >>"$COMMANDS"; exit 90')
++        for number, model in ((1795772620, 181), (1795775400, 170), (1796292212, 197),
++                              (1796372353, 213), (1795788500, 170), (1789747667, 170)):
++            with self.subTest(migration=number, model=model):
++                self.environment["CPU_MODEL"] = str(model)
++                self.migration(number)
++        self.assertEqual(self.log.read_text(), "")
++
++    def test_owe_first_login_and_upgrade_enable_and_start_the_desktop_unit(self):
++        self.stub("omarchy-input-method", "exit 0")
++        self.stub("omarchy-pkg-add", "exit 0")
++        self.stub("systemctl", '''
++case "$2" in
++  enable) mkdir -p "$SCRATCH/wants"; touch "$SCRATCH/wants/${!#}" ;;
++  start) mkdir -p "$SCRATCH/running"; touch "$SCRATCH/running/${!#}" ;;
++esac
++''')
++        self.stub("omarchy-hook-install", 'ln -s "$2" "$SCRATCH/$1"')
++        for script in (UPSTREAM / "install/user/first-run/enable-user-units.sh",
++                       UPSTREAM / "migrations/1795093470.sh"):
++            with self.subTest(script=script.name):
++                self.run_script(script)
++                self.assertTrue((self.scratch / "wants/owed.service").is_file())
++                self.assertTrue((self.scratch / "running/owed.service").is_file())
++                self.assertEqual((self.scratch / "theme-set").readlink(), Path("/usr/share/owe/10-owe-sync"))
++                (self.scratch / "theme-set").unlink()
++                shutil.rmtree(self.scratch / "wants")
++                shutil.rmtree(self.scratch / "running")
++
++    def test_mise_opt_out_targets_the_installed_system_declarations(self):
++        # Package-root symlinks point at /usr/bin inside the guest. Resolve
++        # this one into the mounted image when exercising it off-guest.
++        omarchy = self.scratch / "omarchy"
++        shutil.copytree(UPSTREAM / "install", omarchy / "install", symlinks=True)
++        (omarchy / "bin").mkdir()
++        (omarchy / "bin/omarchy-mise-default-tools").symlink_to(BUILT / "usr/bin/omarchy-mise-default-tools")
++        self.environment["OMARCHY_PATH"] = str(omarchy)
++        marker = self.home / ".local/state/omarchy/preinstalls-removed"
++        marker.parent.mkdir(parents=True)
++        marker.touch()
++        self.stub("mise", '[[ "$*" == "reshim" ]]')
++        self.migration(1791382872)
++        self.assertEqual((self.home / ".config/mise/miserc.toml").read_text(),
++                         'ignored_config_paths = ["/etc/mise/conf.d/omarchy-tools.toml"]\n')
++
++    def test_ntsync_is_loaded_after_booting_a_kernel_that_provides_it(self):
++        self.stub("modprobe", '''
++if [[ "$*" == "-qn ntsync" ]]; then test -e "$SCRATCH/ntsync-available"; exit; fi
++[[ "$*" == ntsync ]] && touch "$SCRATCH/ntsync-loaded"
++''')
++        self.stub("sudo", 'exec "$@"')
++        self.migration(1795872650)
++        loaded = self.scratch / "ntsync-loaded"
++        self.assertFalse(loaded.exists())
++        revision = self.scratch / "compat-version"
++        revision.write_text("79:kernel\n")
++        (self.scratch / "catch-up-revision").write_text("79\n")
++        self.environment.update(
++            TRY_OMARCHY_COMPAT_VERSION=str(revision), TRY_OMARCHY_STATE_DIR=str(self.scratch),
++            TRY_OMARCHY_PACMAN_LAYER="/dev/null", TRY_OMARCHY_GHOSTTY_GL="/dev/null",
++        )
++        (self.scratch / "ntsync-available").touch()
++        self.run_script(GUEST / "factory-overlay/usr/local/lib/try-omarchy/catch-up")
++        self.assertTrue(loaded.is_file())
++
++    def test_browser_install_paths_keep_ime_and_machine_policies(self):
++        # Redirect only privileged filesystem operations to the scratch
++        # root. The installer and policy generation stay the staged scripts.
++        self.environment["BASH_ENV"] = str(self.scratch / "test-env")
++        (self.scratch / "test-env").write_text("""
++install() {
++  local argv=() arg
++  while (( $# )); do
++    arg=$1
++    shift
++    case "$arg" in
++      -o|-g) shift; continue ;;
++      /etc/*) arg="$SCRATCH$arg" ;;
++    esac
++    argv+=("$arg")
++  done
++  command install "${argv[@]}"
++}
++find() { [[ "$1" != /etc/* ]] || set -- "$SCRATCH$1" "${@:2}"; command find "$@"; }
++rm() { [[ "${!#}" != /etc/* ]] || return 0; command rm "$@"; }
++export -f install find rm
++""")
++        for name in ("omarchy-pkg-add", "omarchy-install-chromium-copy-url", "omarchy-install-chromium-ytdlp",
++                     "omarchy-install-video-decode", "omarchy-install-camera", "omarchy-theme-set-browser",
++                     "omarchy-lifecycle-dispatch"):
++            self.stub(name, "exit 0")
++        self.stub("sudo", '[[ $1 != -- ]] || shift; "$@"')
++        self.stub("omarchy-cmd-default-browser", "echo chromium.desktop")
++        self.stub("omarchy-provision-next-boot", 'echo "$*" >>"$COMMANDS"')
++        for browser, policy in (("chrome", "opt/chrome"), ("chromium", "chromium")):
++            with self.subTest(browser=browser):
++                flags = self.home / f".config/{browser}-flags.conf"
++                flags.parent.mkdir(parents=True, exist_ok=True)
++                flags.write_text("--custom-option\n")
++                self.migration(1795602376)
++                self.assertEqual(flags.read_text().split(), ["--custom-option", "--enable-wayland-ime"])
++                flags.unlink()
++                self.run_script(BUILT / "usr/bin/omarchy-install-browser", browser)
++                self.assertIn("--enable-wayland-ime", flags.read_text().splitlines())
++                installed = self.scratch / f"etc/{policy}/policies/managed/omarchy.json"
++                self.assertEqual(installed.read_bytes(),
++                                 (UPSTREAM / "default/chromium/policies/omarchy.json").read_bytes())
++
++    def test_scaling_a_resized_virtual_output_uses_the_full_modeline(self):
++        sync = GUEST / "native-overlay/usr/local/bin/omarchy-native-display-sync"
++        (self.bin / "omarchy-native-display-sync").symlink_to(sync)
++        (self.bin / "omarchy-hyprland-monitor-persist").symlink_to(BUILT / "usr/bin/omarchy-hyprland-monitor-persist")
++        self.stub("omarchy-hyprland-monitor-identity", 'echo "Test Virtual"')
++        self.stub("hyprctl", '''
++if [[ $1 == eval ]]; then
++  printf '%s\n' "$2" >>"$COMMANDS"
++else
++  echo '[{"name":"Virtual-1","description":"Test Virtual","width":1600,"height":900,"scale":1,"refreshRate":60}]'
++fi
++''')
++        runtime = self.scratch / "runtime"
++        (runtime / "try-omarchy").mkdir(parents=True)
++        (runtime / "try-omarchy/config-rules").write_text("ok\n")
++        drm = self.scratch / "drm"
++        connector = drm / "card0-Virtual-1"
++        connector.mkdir(parents=True)
++        (connector / "status").write_text("connected\n")
++        edid = bytearray(128)
++        edid[:8] = b"\x00\xff\xff\xff\xff\xff\xff\x00"
++        # DTD: 1600x900 with a negative H/V sync and 1880x945 totals.
++        edid[54:72] = bytes.fromhex("a629401861842d30582c4500fd1e11000018")
++        edid[127] = -sum(edid[:127]) % 256
++        (connector / "edid").write_bytes(edid)
++        self.environment.update(XDG_RUNTIME_DIR=str(runtime), OMARCHY_DISPLAY_SYNC_DRM_ROOT=str(drm))
++        self.run_script(BUILT / "usr/bin/omarchy-hyprland-monitor-scaling", "--monitor", "Virtual-1", "1.25")
++        timing = "modeline 107 1600 1688 1732 1880 900 904 909 945 -hsync -vsync"
++        self.assertEqual(self.log.read_text().splitlines()[-1],
++                         f'hl.monitor({{ output = "Virtual-1", mode = "{timing}", position = "auto", scale = 1.25 }})')
++        self.assertEqual((runtime / "try-omarchy/panel-window-modes").read_text().split("\t")[4], timing)
++
++        # Replay the shipped Lua at reload, before a DRM event has a chance
++        # to correct a short mode that Aquamarine would resolve as preferred.
++        lua = self.scratch / "reload.lua"
++        lua.write_text(r'''
++package.preload["default.hypr.paths"] = function()
++  return { state_home = os.getenv("XDG_STATE_HOME") }
++end
++o = { workspaces = { identities = function() return { ["Virtual-1"] = "Test Virtual" } end } }
++hl = {
++  get_monitors = function() return { {name = "Virtual-1", width = 1280, height = 800} } end,
++  monitor = function(rule) io.write(rule.mode or "", "\t", rule.scale, "\n") end,
++  on = function() end,
++  env = function() end,
++}
++dofile(arg[1])
++''')
++        reload = subprocess.run(["lua", str(lua), str(UPSTREAM / "default/hypr/monitor-settings.lua")],
++                                env=self.environment, text=True, capture_output=True, timeout=10)
++        self.assertEqual(reload.returncode, 0, reload.stderr)
++        self.assertEqual(reload.stdout, timing + "\t1.25\n")
++
++    def test_folio_migration_retries_download_and_keeps_nautilus_when_required(self):
++        self.stub("pacman", '''
++case "$1:$2" in
++  -Qq:nautilus) [[ -f "$SCRATCH/nautilus" ]] && echo nautilus ;;
++  -Rc:--print) printf 'nautilus\\n'; if [[ -f "$SCRATCH/dependent" ]]; then echo xdg-desktop-portal-gnome; fi ;;
++  -Sw:--noconfirm) [[ -f "$SCRATCH/download-ok" ]] ;;
++  -Rn:--noconfirm) rm "$SCRATCH/nautilus" ;;
++  *) exit 1 ;;
++esac
++''')
++        self.stub("omarchy-pkg-missing", '[[ ! -e "$SCRATCH/$1" ]]')
++        self.stub("omarchy-pkg-add", 'touch "$SCRATCH/$1"')
++        self.stub("xdg-mime", 'printf "%s\n" "$2" >"$SCRATCH/handler"')
++        self.stub("sudo", '''
++case "$1" in
++  /usr/lib/try-omarchy/sync-omarchy-system-files) echo folio.desktop >"$SCRATCH/handler" ;;
++  install) install "$2" "$3" "$SCRATCH${4}" ;;
++  *) exec "$@" ;;
++esac
++''')
++        (self.scratch / "nautilus").touch()
++        self.migration(1794330979, status=75)
++        self.assertTrue((self.scratch / "nautilus").is_file())
++        self.assertFalse((self.scratch / "folio").exists())
++        (self.scratch / "dependent").touch()
++        self.migration(1794330979)
++        self.assertTrue((self.scratch / "nautilus-python").is_file())
++        extension = self.scratch / "usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py"
++        self.assertEqual(extension.read_bytes(), (GUEST / "fragments/nautilus-open-in-windows.py").read_bytes())
++        self.assertTrue((self.scratch / "nautilus").is_file())
++        self.assertFalse((self.scratch / "folio").exists())
++        self.assertEqual((self.scratch / "handler").read_text().strip(), "org.gnome.Nautilus.desktop")
++        (self.scratch / "dependent").unlink()
++        (self.scratch / "download-ok").touch()
++        self.migration(1794330979)
++        self.assertFalse((self.scratch / "nautilus").exists())
++        self.assertTrue((self.scratch / "folio").is_file())
++        self.assertEqual((self.scratch / "handler").read_text().strip(), "folio.desktop")
++
++    def test_all_unowned_system_defaults_materialized_on_fresh_and_upgraded_disks_match(self):
++        fresh = self.scratch / "fresh"
++        (fresh / "etc/skel/.config/nvim").mkdir(parents=True)
++        self.run_script(GUEST / "scripts/materialize-omarchy.sh", "--root", str(fresh), "--source", str(SOURCE))
++        upgraded = self.scratch / "upgrade"
++        shutil.copytree(fresh / "usr/share/omarchy", upgraded / "usr/share/omarchy", symlinks=True)
++        shutil.copytree(fresh / "usr/lib/try-omarchy/omarchy-etc", upgraded / "usr/lib/try-omarchy/omarchy-etc")
++        packaged_configs = (fresh / "usr/share/try-omarchy/runtime-config-files").read_text().splitlines()
++        factory_only_or_packaged = ("etc/skel/", "usr/bin/", "usr/lib/try-omarchy/", "usr/share/omarchy/",
++                                    "usr/share/try-omarchy/", "usr/share/licenses/omarchy/")
++        self.stub("pacman", '[[ "$*" == "-Qq folio" ]]')
++        self.environment["TRY_OMARCHY_SYNC_ROOT"] = str(upgraded)
++        self.run_script(BUILT / "usr/lib/try-omarchy/sync-omarchy-system-files")
++        for origin in sorted(fresh.rglob("*")):
++            relative = origin.relative_to(fresh).as_posix()
++            if (relative.startswith(factory_only_or_packaged) or relative in packaged_configs
++                    or not (origin.is_symlink() or origin.is_file())):
++                continue
++            with self.subTest(system_file=relative):
++                updated = upgraded / relative
++                if origin.is_symlink():
++                    self.assertEqual(updated.readlink(), origin.readlink())
++                else:
++                    self.assertEqual(updated.read_bytes(), origin.read_bytes())
++                    self.assertEqual((BUILT / relative).read_bytes(), origin.read_bytes())
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 9339a93..0dc2783 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -388,7 +388,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=78" in finalize_rootfs
++        "compat_revision=79" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
+@@ -882,38 +882,30 @@ HOTPLUG=1
+             ],
+             "native display sync carries the catch-all's transform, vrr, bitdepth and color into each output's rule",
+         )
+-        # Newer Omarchy's display panel saves each monitor's choices by its
+-        # identity and applies them as a rule for its connector. A scale or
+-        # mode chosen there stays; only what the panel left open follows the
+-        # window, merged into the panel's rule.
+-        panel = "\t\t1.5\t\tRed Hat Inc. Omarchy 2\n" "1920x1080@60\t0x0\t2\t1\tRed Hat Inc. Omarchy 1\n"
++        # Panel scale and refresh remain in effect without taking over
++        # the window's pixel dimensions. Virtual-1 is still 5120x2880.
++        panel = "\t\t1.5\t\tRed Hat Inc. Omarchy 2\n1920x1080@50\t0x0\t2\t1\tRed Hat Inc. Omarchy 1\n"
++        panel_1 = own_1.replace("modeline 1236", "modeline 1030")
++        panel_2 = own_2.replace('scale = "1"', 'scale = "1.5"')
+         check(
+-            sync_with("panel", {}, panel=panel)
+-            == [f'eval hl.monitor({{ output = "Virtual-2", mode = "{mode_2}" }})'],
+-            "native display sync keeps the mode and scale chosen in the display panel",
++            sync_with("panel", {}, panel=panel) == [panel_1, panel_2],
++            "native display sync combines panel scale and refresh with each window's dimensions",
+         )
+         check(
+             sync_with(
+                 "panel-off",
+                 {"monitors.lua": omarchy_monitors + "omarchy_monitor_panel_settings = false\n"},
+                 panel=panel,
+-            )
+-            == [own_1, own_2],
++            ) == [own_1, own_2],
+             "native display sync ignores the panel's settings when monitors.lua turns them off",
+         )
+-        # When Virtual-1 goes away, Virtual-2 keeps its own rule, which
+-        # outranks the catch-all; it follows the window with only the fields
+-        # display sync set there, so the panel's scale still stays.
+         check(
+             sync_with("panel-alone", {}, panel=panel, alone=2)
+-            == (
+-                [f'eval hl.monitor({{ output = "Virtual-2", mode = "{mode_2}" }})'],
+-                [
+-                    f'eval hl.monitor({{ output = "", mode = "{mode_2}", scale = "1" }})',
+-                    f'eval hl.monitor({{ output = "Virtual-2", mode = "{mode_2}" }})',
+-                ],
+-            ),
+-            "native display sync keeps the panel's scale on the display that is left",
++            == ([panel_1, panel_2], [
++                f'eval hl.monitor({{ output = "", mode = "{mode_2}", scale = "1" }})',
++                panel_2,
++            ]),
++            "one remaining output combines its window and panel settings",
+         )
+         # Hyprland loads its config from XDG_CONFIG_HOME when that is set.
+         check(
+@@ -1109,18 +1101,32 @@ HOTPLUG=1
+             "native display sync does not remember a rule Hyprland never took",
+         )
+ 
+-        # Once the panel chooses both mode and scale, display sync drops its
+-        # own claim on that output, so one display left does not lay the
+-        # synced fields over the panel's choice.
+-        def panel_chooses_both(home):
+-            panel_dir = home / ".local/state/omarchy/monitors"
+-            panel_dir.mkdir(parents=True, exist_ok=True)
+-            (panel_dir / "settings").write_text("1920x1080@60\t\t1.5\t\tRed Hat Inc. Omarchy 2\n", encoding="utf-8")
++        # Start with only Virtual-2, which has never received an owned
++        # rule. Change its real EDID size after the panel writes a scale.
++        smaller = bytearray(legacy_edid)
++        smaller[56:58] = bytes.fromhex("4018")  # 1600 active, 280 blank
++        smaller[58] = 0x61
++        smaller[59] = 0x84  # 900 active, 45 blank
++        smaller[61] = 0x30
++        smaller[127] = (-sum(smaller[:127])) & 0xFF
+ 
++        def panel_scale_then_resize(home):
++            panel_dir = home / ".local/state/omarchy/monitors"
++            panel_dir.mkdir(parents=True)
++            (panel_dir / "settings").write_text("\t\t1.25\t\tRed Hat Inc. Omarchy 2\n")
++            (legacy_connector / "edid").write_bytes(smaller)
++
++        status = connector / "status"
++        status.write_text("disconnected\n")
++        try:
++            initial, resized = sync_with("single-panel-resize", {}, then=[panel_scale_then_resize])
++        finally:
++            status.write_text("connected\n")
++            (legacy_connector / "edid").write_bytes(legacy_edid)
+         check(
+-            sync_with("panel-later", {}, then=[panel_chooses_both], alone=2)
+-            == ([own_1, own_2], [own_1], [f'eval hl.monitor({{ output = "", mode = "{mode_2}", scale = "1" }})']),
+-            "native display sync forgets an output once the panel chooses its mode and scale",
++            len(initial) == 1 and len(resized) == 2 and 'output = "Virtual-2"' in resized[-1]
++            and '1600 1688 1732 1880 900' in resized[-1] and 'scale = "1.25"' in resized[-1],
++            "the single output takes a new EDID mode and the panel's scale on its named rule",
+         )
+         (legacy_connector / "status").write_text("disconnected\n", encoding="utf-8")
+         subprocess.run(
