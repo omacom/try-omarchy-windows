@@ -1,0 +1,88 @@
+From df375c686242ebe79263e5d70d1c469ad1cb4827 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 18:09:32 -0500
+Subject: [PATCH] Provide battery data to the Omarchy power panel
+
+---
+ guest/packages.lock.json | 8 +++++++-
+ guest/packages.txt       | 1 +
+ guest/spec.json          | 1 +
+ 3 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/guest/packages.lock.json b/guest/packages.lock.json
+index f37bbf5..48b8b53 100644
+--- a/guest/packages.lock.json
++++ b/guest/packages.lock.json
+@@ -284,6 +284,8 @@
+     "libidn": "1.44-1",
+     "libidn2": "2.3.8-1",
+     "libiec61883": "1.2.0-9",
++    "libimobiledevice": "1.4.0-3",
++    "libimobiledevice-glue": "1.3.2-1",
+     "libinih": "62-2",
+     "libinput": "1.32.0-2",
+     "libisl": "0.28-1",
+@@ -331,6 +333,7 @@
+     "libpipeline": "1.5.8-1",
+     "libpipewire": "1:1.6.12-1",
+     "libplacebo": "7.387.0-1",
++    "libplist": "2.7.0-3",
+     "libpng": "1.6.59-1",
+     "libproxy": "0.5.12-1",
+     "libpsl": "0.21.5-2",
+@@ -357,6 +360,7 @@
+     "libstemmer": "3.2.0-1",
+     "libsysprof-capture": "51.0-1",
+     "libtasn1": "4.21.0-1",
++    "libtatsu": "1.0.5-1",
+     "libteam": "1.32-3",
+     "libthai": "0.1.30-1",
+     "libtheora": "1.2.0-1",
+@@ -370,6 +374,7 @@
+     "libunwind": "1.8.3-1",
+     "liburing": "2.15-1",
+     "libusb": "1.0.30-1",
++    "libusbmuxd": "2.1.1-2",
+     "libutempter": "1.2.3-1",
+     "libutf8proc": "2.12.0-1",
+     "libuv": "1.53.0-1",
+@@ -611,6 +616,7 @@
+     "udisks2": "2.12.0-1",
+     "unibilium": "2.1.4-1",
+     "unzip": "6.0-23",
++    "upower": "1.91.5-1",
+     "util-linux": "2.42.4-1",
+     "util-linux-libs": "2.42.4-1",
+     "uv": "0.13.13-1",
+@@ -681,6 +687,6 @@
+     "zram-generator": "1.2.1-1",
+     "zstd": "1.6.0-1"
+   },
+-  "requestedFileSha256": "1202f234655ccb21525919ede575dc6e120afb2eb235a6aef9252d9225413dc0",
++  "requestedFileSha256": "b9c41a42c206cccc33cf9d6544bfa2f6e464e908464ce834ba6d3af313f3e85b",
+   "schemaVersion": 1
+ }
+diff --git a/guest/packages.txt b/guest/packages.txt
+index 63b31b1..a3924ef 100644
+--- a/guest/packages.txt
++++ b/guest/packages.txt
+@@ -112,6 +112,7 @@ ttf-jetbrains-mono-nerd
+ ttfx
+ udiskie
+ udisks2
++upower
+ unzip
+ uv
+ uwsm
+diff --git a/guest/spec.json b/guest/spec.json
+index 8ac08b9..55ac74d 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -71,6 +71,7 @@
+       "qtengine",
+       "socat",
+       "udisks2",
++      "upower",
+       "uv",
+       "vi",
+       "wl-clipboard",

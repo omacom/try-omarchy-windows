@@ -198,6 +198,12 @@ def main() -> None:
             "test -c /dev/ntsync && modprobe -qn ntsync && echo yes || echo no"
         )
         EXPECTED_FACTS["ntsync"] = "yes"
+        FACT_CHECKS["critical-power-policy"] = (
+            "pacman -Qq upower >/dev/null && busctl call org.freedesktop.UPower "
+            "/org/freedesktop/UPower org.freedesktop.UPower GetCriticalAction "
+            "| grep -qx 's \"Ignore\"' && echo yes || echo no"
+        )
+        EXPECTED_FACTS["critical-power-policy"] = "yes"
 
     login_delay = args.login_delay if args.login_delay is not None else (60 if args.accel == "tcg" else 0)
     if login_delay < 0:

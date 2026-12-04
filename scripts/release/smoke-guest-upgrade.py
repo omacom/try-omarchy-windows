@@ -17,7 +17,7 @@ ADDED_PACKAGES_45 = ('omasnap', 'disktree-bin', 'vi', 'xorg-xsetroot', 'qt6-imag
 ADDED_PACKAGES_46 = ('folio', 'ghostscript', 'kimageformats', 'nodejs', 'omarchy-hyprland-titlebars',
                      'omarchy-screensaver', 'omarchy-themes-backgrounds', 'omarchy-themes-loops',
                      'omaview', 'omawrite', 'owe', 'owe-lockfeed', 'papers', 'pi-coding-agent', 'plain',
-                     'playwright-cli', 'qtengine', 'udisks2', 'uv', 'xorg-xrandr')
+                     'playwright-cli', 'qtengine', 'udisks2', 'upower', 'uv', 'xorg-xrandr')
 OMITTED_PACKAGES = ('monologue', 'hype', 'gliff', 'signed', 'fcitx5-mozc', 'fcitx5-chinese-addons',
                     'fcitx5-table-extra', 'superwhisper-bin', 'omarchy-power-profiles-daemon')
 

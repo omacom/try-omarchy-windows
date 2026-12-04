@@ -216,6 +216,7 @@ backgrounds and live loops.
 - Theme intro videos are optional. Shipping them alongside Chrome and the live loops exceeded GitHub’s 2 GiB release-asset limit.
 - Local model servers, Fantasi and Flowtunes are left out because the guest exposes a VirtIO GPU rather than supported model hardware. The local-model command explains the limitation and agents can still use remote endpoints.
 - The guest keeps its ext4 disk, SDDM login and launcher-supplied kernel and initramfs. The encrypted installer, live ISO, UEFI Secure Boot, snapshot boot, greetd transition, and bare-metal splash and shutdown services depend on a different boot and disk layout.
+- UPower reports the mirrored battery to the power panel. Windows still handles critical battery actions.
 - Windows manages the physical CPU, GPU, battery control, firmware, lid, suspend, Wi-Fi, and PCI devices. Hardware migrations and the native low-memory and reclaim switches are excluded. The guest keeps its own zram and QEMU device policies.
 - RealtimeKit is excluded pending audio acceptance with the Windows HDA bridge. The guest keeps its existing PipeWire scheduling and transport quantum.
 - CUPS socket migration is skipped because the factory has no CUPS service configured. Papers and Ghostscript are installed for document viewing and rendering.

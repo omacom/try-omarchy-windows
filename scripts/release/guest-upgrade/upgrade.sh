@@ -68,6 +68,7 @@ if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
   if [[ -f /etc/modules-load.d/ntsync.conf ]]; then
     modprobe -qn ntsync
   fi
+  [[ $(busctl call org.freedesktop.UPower /org/freedesktop/UPower org.freedesktop.UPower GetCriticalAction) == 's "Ignore"' ]]
   if pending=$(omarchy-migrate --pending); then printf "%s\n" "$pending"; exit 1; fi
 fi
 comm -23 <(sort "$HOME/upgrade-packages-before.txt") /tmp/packages-after |
