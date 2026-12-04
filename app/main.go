@@ -1233,9 +1233,7 @@ func supervise(cfg *config, cmdline string) bool {
 		// QEMU runs from here on. How this launch ends now says something
 		// about a pending update.
 		guestBootAttempted.Store(true)
-		err = proc.Start()
-		// QEMU inherits its own handle. Closing ours per attempt keeps retries
-		// and guest reboots from leaking one handle each.
+		err = startQemuWithLauncherHandle(proc)
 		if ef != nil {
 			ef.Close()
 		}

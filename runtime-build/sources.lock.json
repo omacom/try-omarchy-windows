@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "name": "winq-emu-alpha10-source-r23",
+  "name": "winq-emu-alpha10-source-r29",
   "sourceDateEpoch": 1777269494,
   "qemu": {
     "repository": "https://github.com/cmspam/winq-emu-qemu.git",
@@ -129,6 +129,18 @@
       {
         "file": "patches/qemu/0030-show-held-windows-with-their-first-frame.patch",
         "sha256": "8d52ad788eaec6e389f0939ba1e8f8d2dc54a7560b9d294446c00f58a44cb10d"
+      },
+      {
+        "file": "patches/qemu/0031-keep-reconnecting-chardevs-from-aborting.patch",
+        "sha256": "522888a73f627234590150caf5aeb809a7586965d88d9045ffd87f5a088f0188"
+      },
+      {
+        "file": "patches/qemu/0032-power-down-guest-when-launcher-exits.patch",
+        "sha256": "49998e5544df9a2a7a9a0b9f2f7c96cb0f5785da45ed4aca9f499a3cbc8de01e"
+      },
+      {
+        "file": "patches/qemu/0033-hold-the-guest-picture-through-full-screen-switches.patch",
+        "sha256": "6bacc168fba16e3769800284bcbf09d857fc885916f95cf9eba2a1854cf466d9"
       }
     ]
   },

@@ -25,9 +25,7 @@ assert create.index('scon->fullscreen_start = gui_fullscreen;') < create.index('
 # reports the window resized (the RESIZED handler), and sdl2_window_resize
 # does not follow the guest back to it after the window left full screen.
 resize = section(source, 'static bool sdl2_full_screen_size(', 'static void sdl2_redraw(')
-resized = section(source, '            if (SDL_GetWindowFlags(scon->real_window) & SDL_WINDOW_FULLSCREEN) {\n'
-                  '                sdl2_full_screen_size(', '            dpy_set_ui_info(')
-toggle = section(source, 'static void sdl2_window_size_after_full_screen(', 'static int get_mod_state(')
+toggle = section(source, 'static void sdl2_resize_guest(', 'static int get_mod_state(')
 # Ctrl+Alt+F still goes through toggle_full_screen.
 keys = section(source, 'case SDL_SCANCODE_F:', 'break;')
 assert 'toggle_full_screen(scon);' in keys
@@ -59,6 +57,7 @@ typedef struct { QemuConsole *con; } DisplayChangeListener;
 typedef struct { unsigned width, height; } QemuUIInfo;
 /* The size the window last asked the guest for (dpy_set_ui_info). */
 static QemuUIInfo asked;
+static bool resize_delayed;
 __attribute__((unused)) static const QemuUIInfo *dpy_get_ui_info(QemuConsole *con) { (void)con; return &asked; }
 /* Whether the display device takes sizes from the window (ui-info). */
 static bool ui_info = true;
@@ -84,8 +83,20 @@ static bool usable_fails;
 static int gui_fullscreen, gui_grab, gui_saved_grab, size_calls;
 static int surface_width(DisplaySurface *s) { return s->w; }
 static int surface_height(DisplaySurface *s) { return s->h; }
+static void dpy_set_ui_info(QemuConsole *con, QemuUIInfo *info, bool delay)
+{
+    if (dpy_ui_info_supported(con)) {
+        asked = *info;
+        resize_delayed = delay;
+    }
+}
 static unsigned SDL_GetWindowFlags(SDL_Window *w) { return (unsigned)w->flags; }
 static int SDL_GetWindowDisplayIndex(SDL_Window *w) { return w->display; }
+static int SDL_GetDisplayBounds(int display, SDL_Rect *r)
+{
+    *r = monitors[display];
+    return 0;
+}
 static int SDL_GetDisplayUsableBounds(int display, SDL_Rect *r)
 {
     if (usable_fails) return -1;
@@ -166,17 +177,10 @@ static void win_pinch_create(struct sdl2_console *scon) { (void)scon; }
 static void sdl_update_caption(struct sdl2_console *scon) { (void)scon; }
 static void *SDL_CreateRenderer(SDL_Window *w, int index, int flags) { (void)index; (void)flags; return w; }
 ''' + create + resize + toggle + r'''
-/* The RESIZED handler, with the size SDL reports. */
-static void resized(struct sdl2_console *scon, int width, int height)
-{
-    QemuUIInfo info = { (unsigned)width, (unsigned)height };
-''' + resized + r'''
-    asked = info;
-}
-/* SDL reports the window's size after it changed. */
+/* SDL reports that the window was resized. */
 static void reported(struct sdl2_console *scon)
 {
-    resized(scon, scon->real_window->now.w, scon->real_window->now.h);
+    sdl2_resize_guest(scon, true);
 }
 /* The launcher keeps a full screen window one line larger (#422). */
 static void launcher_grows(struct sdl2_console *scon)
@@ -244,10 +248,15 @@ int main(void)
      * guest took the monitor's size in between. */
     toggle_full_screen(&scon);
     assert(gui_fullscreen && same(win.now, monitors[0]));
+    assert(!resize_delayed && asked.width == 1920 && asked.height == 1080);
     guest_resizes(&scon, 1920, 1081);
     assert(same(win.now, monitors[0]));
+    launcher_grows(&scon);
+    assert(resize_delayed && asked.width == 1920 && asked.height == 1080);
     toggle_full_screen(&scon);
     assert(!gui_fullscreen && same(win.now, before) && !(win.flags & SDL_WINDOW_FULLSCREEN));
+    assert(!resize_delayed && asked.width == (unsigned)before.w &&
+           asked.height == (unsigned)before.h);
 
     /* A full screen start, the launcher growing it one line past the
      * monitor and the guest following (#422). It is resizable, and leaving

@@ -1,0 +1,84 @@
+diff --git a/system/runstate.c b/system/runstate.c
+index 2d4e95a..69e487d 100644
+--- a/system/runstate.c
++++ b/system/runstate.c
+@@ -39,6 +39,7 @@
+ #include "net/net.h"
+ #include "net/vhost_net.h"
+ #include "qapi/error.h"
++#include "qapi/qapi-commands-misc.h"
+ #include "qapi/qapi-commands-run-state.h"
+ #include "qapi/qapi-events-run-state.h"
+ #include "qemu/accel.h"
+@@ -49,6 +50,7 @@
+ #include "qemu/module.h"
+ #include "qemu/sockets.h"
+ #include "qemu/timer.h"
++#include "qemu/cutils.h"
+ #include "qemu/thread.h"
+ #include "qom/object.h"
+ #include "qom/object_interfaces.h"
+@@ -937,10 +939,63 @@ static bool main_loop_should_exit(int *status)
+     return false;
+ }
+ 
++#ifdef _WIN32
++static QEMUTimer launcher_exit_timer;
++
++static void launcher_exit_check(void *opaque)
++{
++    HANDLE launcher = opaque;
++    DWORD result = WaitForSingleObject(launcher, 0);
++
++    if (result == WAIT_TIMEOUT) {
++        timer_mod(&launcher_exit_timer,
++                  qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 250);
++        return;
++    }
++
++    timer_del(&launcher_exit_timer);
++    CloseHandle(launcher);
++    if (result != WAIT_OBJECT_0) {
++        error_report("could not watch the Try Omarchy launcher");
++        return;
++    }
++
++    if (runstate_check(RUN_STATE_PAUSED) || runstate_check(RUN_STATE_IO_ERROR)) {
++        qmp_cont(NULL);
++    } else if (runstate_check(RUN_STATE_SUSPENDED)) {
++        qemu_system_wakeup_request(QEMU_WAKEUP_REASON_OTHER, NULL);
++    }
++    /* Ask the guest to sync and unmount its filesystems normally.
++     * If it cannot shut down, leave the VM available for recovery.
++     */
++    qemu_system_powerdown_request();
++}
++
++static void launcher_exit_watch(void)
++{
++    const char *value = g_getenv("TRYOMARCHY_LAUNCHER_HANDLE");
++    uint64_t handle;
++
++    if (!value || qemu_strtou64(value, NULL, 10, &handle) < 0 ||
++        !handle || handle >= UINTPTR_MAX) {
++        return;
++    }
++
++    HANDLE launcher = (HANDLE)(uintptr_t)handle;
++    SetHandleInformation(launcher, HANDLE_FLAG_INHERIT, 0);
++    timer_init_ms(&launcher_exit_timer, QEMU_CLOCK_REALTIME, launcher_exit_check,
++                  launcher);
++    timer_mod(&launcher_exit_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
++}
++#endif
++
+ int qemu_main_loop(void)
+ {
+     int status = EXIT_SUCCESS;
+ 
++#ifdef _WIN32
++    launcher_exit_watch();
++#endif
+     while (!main_loop_should_exit(&status)) {
+         main_loop_wait(false);
+     }
