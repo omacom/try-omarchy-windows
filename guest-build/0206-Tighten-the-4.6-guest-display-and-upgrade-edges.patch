@@ -1,12 +1,16 @@
-From 2ae5b01b6225fd94ffd6a010626dd344f369afe6 Mon Sep 17 00:00:00 2001
+From fbff72bb6841b1aaeadb2c705ff8a84166074bf2 Mon Sep 17 00:00:00 2001
 From: Try Omarchy Release <actions@users.noreply.github.com>
-Date: Fri, 4 Dec 2026 22:11:38 -0500
+Date: Fri, 4 Dec 2026 22:14:08 -0500
 Subject: [PATCH] Tighten the 4.6 guest display and upgrade edges
 
 ---
- guest/fragments/folio-cleanup.append.sh | 14 +++++++++-
- guest/tests/verify-materialized.py      | 36 +++++++++++++++++++++++++
- 2 files changed, 49 insertions(+), 1 deletion(-)
+ guest/fragments/folio-cleanup.append.sh       | 14 +++-
+ .../usr/local/bin/omarchy-native-display-sync |  3 +-
+ guest/scripts/materialize-omarchy.sh          |  4 +
+ guest/scripts/patch-monitor-scales.py         | 35 +++++++++
+ guest/tests/verify-materialized.py            | 75 +++++++++++++++++++
+ 5 files changed, 129 insertions(+), 2 deletions(-)
+ create mode 100755 guest/scripts/patch-monitor-scales.py
 
 diff --git a/guest/fragments/folio-cleanup.append.sh b/guest/fragments/folio-cleanup.append.sh
 index ee0dad5..2e5bd20 100644
@@ -33,8 +37,79 @@ index ee0dad5..2e5bd20 100644
    if [[ ! -e $extension && ! -L $extension ]]; then
      sudo install -Dm644 "$OMARCHY_PATH/install/try-omarchy-nautilus-open-in-windows.py" "$extension"
    fi
+diff --git a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
+index 81ae906..ec688dd 100755
+--- a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
++++ b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
+@@ -764,8 +764,9 @@ def panel_scale(mode: str, saved_scale: str, default: str) -> str:
+     parts = mode.split()
+     width, height = int(parts[2]), int(parts[6])
+     requested = round(float(saved_scale) * 120)
++    candidates = range(120, 481) if 120 <= requested <= 480 else range(30, 961)
+     clean = min(
+-        (value for value in range(30, 961) if width * 120 % value == height * 120 % value == 0),
++        (value for value in candidates if width * 120 % value == height * 120 % value == 0),
+         key=lambda value: (abs(value - requested), -value),
+     )
+     return f"{clean / 120:.6f}".rstrip("0").rstrip(".")
+diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
+index 7c01c4e..36a0a6a 100755
+--- a/guest/scripts/materialize-omarchy.sh
++++ b/guest/scripts/materialize-omarchy.sh
+@@ -373,6 +373,10 @@ sed -i -e 's/ \&\& -n $resized_mode//g' \
+   -e 's/, mode = \\"\$resized_mode\\"\(, position\)/$timing\1/' \
+   -e '/^hyprctl eval "\$expr" >\/dev\/null$/s/$/ || exit $?/' "$layout"
+ 
++# Keep the effective scale in the panel, the hotkeys and the live command
++# consistent with the nearest valid scale that display sync applies on resize.
++"$guest_dir/scripts/patch-monitor-scales.py" "$scaling" "${monitor_panel%/*}/Model.js"
++
+ # Sync the repository metadata before deciding whether an update would
+ # replace the Windows cursor/display rebuild with another pkgrel.
+ update_packages="$root/usr/bin/omarchy-update-system-pkgs"
+diff --git a/guest/scripts/patch-monitor-scales.py b/guest/scripts/patch-monitor-scales.py
+new file mode 100755
+index 0000000..f6e33c9
+--- /dev/null
++++ b/guest/scripts/patch-monitor-scales.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++"""Share nearest-scale behavior between the panel and the two shell paths."""
++from pathlib import Path
++import sys
++
++
++scale, model = map(Path, sys.argv[1:])
++source = scale.read_text()
++upward = """      if (k > g) k = g
++      while (g % k != 0) k++"""
++if source.count(upward) != 2:
++    raise SystemExit(f"Omarchy's clean scale search changed: {scale}")
++nearest = """      for (delta = 0; delta <= 360; delta++) {
++        if (k + delta <= 480 && g % (k + delta) == 0) { k += delta; break }
++        if (k - delta >= 120 && g % (k - delta) == 0) { k -= delta; break }
++      }"""
++source = source.replace(upward, nearest)
++source = source.replace("Round the requested scale up to the nearest clean value.",
++                        "Use the nearest clean scale between 1 and 4.")
++scale.write_text(source)
++
++source = model.read_text()
++upward = """  if (scaleUnits > divisor) scaleUnits = divisor
++  while (divisor % scaleUnits !== 0) scaleUnits++
++  return normalizeScale(scaleUnits / 120)"""
++if source.count(upward) != 1:
++    raise SystemExit(f"Omarchy's panel clean scale search changed: {model}")
++nearest = """  for (var delta = 0; delta <= 360; delta++) {
++    if (scaleUnits + delta <= 480 && divisor % (scaleUnits + delta) === 0)
++      return normalizeScale((scaleUnits + delta) / 120)
++    if (scaleUnits - delta >= 120 && divisor % (scaleUnits - delta) === 0)
++      return normalizeScale((scaleUnits - delta) / 120)
++  }
++  return "" """
++model.write_text(source.replace(upward, nearest.rstrip()))
 diff --git a/guest/tests/verify-materialized.py b/guest/tests/verify-materialized.py
-index d3f7bbf..d9acf92 100644
+index d3f7bbf..c816df7 100644
 --- a/guest/tests/verify-materialized.py
 +++ b/guest/tests/verify-materialized.py
 @@ -261,6 +261,7 @@ dofile(arg[1])
@@ -94,6 +169,52 @@ index d3f7bbf..d9acf92 100644
      def test_materialize_rejects_an_upstream_files_launcher_that_changed(self):
          source = self.scratch / "source"
          shutil.copytree(SOURCE, source, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+@@ -311,6 +347,45 @@ esac
+                                  "--source", str(source), "--skip-git-check", status=1)
+         self.assertIn("Omarchy's Files launcher changed", result.stderr)
+ 
++    def run_panel_js(self, script):
++        node = [shutil.which("node")] if shutil.which("node") else [
++            "arch-chroot", str(BUILT), "/usr/bin/node"
++        ]
++        model = (UPSTREAM / "shell/plugins/panels/monitor/Model.js").read_text()
++        result = subprocess.run([*node, "-"], input=model + "\n" + script, text=True,
++                                capture_output=True, timeout=15)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        return json.loads(result.stdout)
++
++    def test_panel_and_hotkey_choose_the_nearest_live_scale(self):
++        values = self.run_panel_js("""
++const labels = availableScales([1, 1.25, 1.6, 2, 3, 4], 1002, 702);
++console.log(JSON.stringify({
++    odd: availableScales([1, 1.25, 1.6, 2, 3, 4], 1001, 701),
++    labels: labels.map(value => cleanScale(value, 1002, 702)),
++    selected: labels[matchingScaleIndex(labels, 1.2, 1002, 702)]
++}));
++""")
++        self.assertEqual(values, {"odd": ["1"], "labels": ["1", "1.2", "1.5", "2", "3"],
++                                  "selected": "1.25"})
++        self.stub("omarchy-hyprland-monitor-persist", "exit 0")
++        timing = "modeline 50 1002 1010 1018 1060 702 706 710 740 -hsync -vsync"
++        self.stub("omarchy-native-display-sync", f"echo '{timing}'")
++        self.stub("hyprctl", """
++if [[ $1 == eval ]]; then
++  echo "$2" >>"$COMMANDS"
++else
++  echo '[{"name":"Virtual-1","width":1002,"height":702,"scale":1,"refreshRate":64,"focused":true}]'
++fi
++""")
++        scale = BUILT / "usr/bin/omarchy-hyprland-monitor-scaling"
++        self.run_script(scale, "--monitor", "Virtual-1", "1.25")
++        self.assertIn("scale = 1.2", self.log.read_text().splitlines()[-1])
++        self.run_script(scale, "up")
++        self.assertIn("scale = 1.2", self.log.read_text().splitlines()[-1])
++        self.run_script(scale, "1.6")
++        self.assertIn("scale = 1.5", self.log.read_text().splitlines()[-1])
++
+     def test_materialized_panel_leaves_window_resolution_to_windows(self):
+         panel = (UPSTREAM / "shell/plugins/panels/monitor/Panel.qml").read_text()
+         self.assertIn("resolutions: !/^Virtual-[0-9]+$/.test(display.name) && resolutions.length > 1", panel)
 -- 
 2.56.1
 
