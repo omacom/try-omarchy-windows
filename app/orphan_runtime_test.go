@@ -212,27 +212,60 @@ func TestOrphanRuntimeWaitsByWallClock(t *testing.T) {
 	}
 }
 
+func writeRuntimeExitLog(t *testing.T, runID, log string) string {
+	t.Helper()
+	dir := t.TempDir()
+	vm := filepath.Join(dir, "vm")
+	if err := os.Mkdir(vm, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeGuestExit(dir, guestExitRecord{Reason: guestExitRunning, RunID: runID}); err != nil {
+		t.Fatal(err)
+	}
+	if log != "" {
+		if err := os.WriteFile(filepath.Join(vm, "qemu-stderr.log"), []byte(log), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return vm
+}
+
 func TestRuntimeReportedCleanExit(t *testing.T) {
 	for label, test := range map[string]struct {
+		runID string
 		log   string
 		clean bool
 	}{
-		"clean":    {"warning\nTry Omarchy: guest shutdown completed\r\n", true},
-		"fallback": {"guest did not shut down within 90 seconds of launcher exit\n", false},
-		"partial":  {"Try Omarchy: guest shutdown complete", false},
-		"missing":  {"", false},
+		"clean":    {"CURRENT", "warning\nTry Omarchy: guest shutdown completed CURRENT\r\n", true},
+		"fallback": {"CURRENT", "guest did not shut down within 90 seconds of launcher exit\n", false},
+		"partial":  {"CURRENT", "Try Omarchy: guest shutdown complete", false},
+		"missing":  {"CURRENT", "", false},
+		"legacy":   {"", "Try Omarchy: guest shutdown completed\n", false},
 	} {
 		t.Run(label, func(t *testing.T) {
-			dir := t.TempDir()
-			if test.log != "" {
-				if err := os.WriteFile(filepath.Join(dir, "qemu-stderr.log"), []byte(test.log), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if got := runtimeReportedCleanExit(dir); got != test.clean {
+			vm := writeRuntimeExitLog(t, test.runID, test.log)
+			if got := runtimeReportedCleanExit(vm); got != test.clean {
 				t.Fatalf("runtimeReportedCleanExit() = %v, want %v", got, test.clean)
 			}
 		})
+	}
+}
+
+func TestRuntimeReportedCleanExitAfterOversizedDiagnostic(t *testing.T) {
+	const marker = "Try Omarchy: guest shutdown completed CURRENT\n"
+	longLine := strings.Repeat("x", 64<<10)
+	if !runtimeReportedCleanExit(writeRuntimeExitLog(t, "CURRENT", longLine+"\n"+marker)) {
+		t.Fatal("oversized diagnostic hid the clean-exit marker")
+	}
+	if runtimeReportedCleanExit(writeRuntimeExitLog(t, "CURRENT", longLine+marker)) {
+		t.Fatal("suffix of an oversized diagnostic was mistaken for a marker")
+	}
+}
+
+func TestRuntimeReportedCleanExitRejectsStaleMarker(t *testing.T) {
+	log := "Try Omarchy: guest shutdown completed\nTry Omarchy: guest shutdown completed OLD\n"
+	if runtimeReportedCleanExit(writeRuntimeExitLog(t, "NEW", log)) {
+		t.Fatal("an earlier run's clean-exit marker suppressed recovery for the running guest")
 	}
 }
 

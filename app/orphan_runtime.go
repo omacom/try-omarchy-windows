@@ -41,21 +41,31 @@ type orphanRuntime struct {
 	sleep        func(time.Duration)
 }
 
-// The runtime emits this line after closing its disks on a guest shutdown or
-// reset. Its stderr is truncated before every QEMU launch.
+// QEMU records a clean exit after closing its disks. Match the run ID so a
+// leftover log cannot hide an interrupted session.
 func runtimeReportedCleanExit(vmDir string) bool {
+	record, err := readGuestExit(filepath.Dir(vmDir))
+	if err != nil || record.RunID == "" {
+		return false
+	}
 	log, err := os.Open(filepath.Join(vmDir, "qemu-stderr.log"))
 	if err != nil {
 		return false
 	}
 	defer log.Close()
-	lines := bufio.NewScanner(log)
-	for lines.Scan() {
-		if lines.Text() == "Try Omarchy: guest shutdown completed" {
+	marker := "Try Omarchy: guest shutdown completed " + record.RunID
+	lines := bufio.NewReader(log)
+	oversized := false
+	for {
+		line, prefix, err := lines.ReadLine()
+		if err != nil {
+			return false
+		}
+		if !oversized && !prefix && string(line) == marker {
 			return true
 		}
+		oversized = prefix
 	}
-	return false
 }
 
 // resolve settles a leftover runtime. proceed is false when the launch must

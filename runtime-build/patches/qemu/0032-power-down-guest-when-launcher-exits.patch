@@ -34,7 +34,7 @@ index 929379a..0c6c753 100644
  void qemu_register_shutdown_notifier(Notifier *notifier);
  void qemu_system_debug_request(void);
 diff --git a/system/runstate.c b/system/runstate.c
-index 2d4e95a..1bfac1a 100644
+index 2d4e95a..9af36d3 100644
 --- a/system/runstate.c
 +++ b/system/runstate.c
 @@ -39,6 +39,8 @@
@@ -175,14 +175,15 @@ index 2d4e95a..1bfac1a 100644
      while (!main_loop_should_exit(&status)) {
          main_loop_wait(false);
      }
-@@ -1034,6 +1133,14 @@ void qemu_cleanup(int status)
+@@ -1034,6 +1133,15 @@ void qemu_cleanup(int status)
      job_cancel_sync_all();
      bdrv_close_all();
  
 +#ifdef _WIN32
-+    if (launcher_clean_guest_exit && status == EXIT_SUCCESS) {
++    const char *run_id = g_getenv("TRYOMARCHY_GUEST_RUN_ID");
++    if (launcher_clean_guest_exit && status == EXIT_SUCCESS && run_id && *run_id) {
 +        /* Keep the outcome available even if neither launcher saw the event. */
-+        fprintf(stderr, "Try Omarchy: guest shutdown completed\n");
++        fprintf(stderr, "Try Omarchy: guest shutdown completed %s\n", run_id);
 +        fflush(stderr);
 +    }
 +#endif

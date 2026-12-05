@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -1224,11 +1225,13 @@ func supervise(cfg *config, cmdline string) bool {
 		}
 		guestRuntimeGeneration.Add(1)
 		guestExitedCleanly.Store(false)
-		// Not "running" yet: a launch that fails or is cancelled before the
-		// guest is supervised must not look like an interrupted session.
-		if err := recordGuestExit(cfg.dir, false, guestExitStarting); err != nil {
-			logf("could not record guest start: %v", err)
+		// Persist the QEMU attempt's identity before launching it. A stale
+		// log cannot confirm the exit of a later attempt.
+		runID := rand.Text()
+		if err := writeGuestExit(cfg.dir, guestExitRecord{Reason: guestExitStarting, RunID: runID}); err != nil {
+			fatal(uiTextWith("fatal.qemu.start", map[string]string{"error": err.Error()}))
 		}
+		proc.Env = append(proc.Env, "TRYOMARCHY_GUEST_RUN_ID="+runID)
 		if windowsSessionEnding.Load() {
 			guestLaunchInProgress.Store(false)
 			if ef != nil {
@@ -1371,7 +1374,7 @@ func supervise(cfg *config, cmdline string) bool {
 		}
 		if qmp != nil {
 			guestUp.Store(true)
-			if err := recordGuestExit(cfg.dir, false, guestExitRunning); err != nil {
+			if err := writeGuestExit(cfg.dir, guestExitRecord{Reason: guestExitRunning, RunID: runID}); err != nil {
 				logf("could not record the running guest: %v", err)
 			}
 			if pref, e := loadUSBPreferences(cfg.dir); e != nil {
