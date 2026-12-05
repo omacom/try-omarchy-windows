@@ -199,9 +199,11 @@ Omarchy**, the Files migration downloads Folio before removing Nautilus and
 `nautilus-python`. A download failure leaves the old file manager and any
 existing action available for retry. When another package needs Nautilus,
 the migration leaves Nautilus and its dependent packages installed, installs
-the Nautilus **Open in Windows** action when available, and continues the
-update. If the package is listed, the migration retries a failed install once.
-A missing package or a second failure lets the update continue with Nautilus.
+the Nautilus **Open in Windows** action, and continues the update. The action
+needs `nautilus-python`. If the package is listed, the migration retries a
+failed install once. A missing package or a second failure lets the update
+continue with Nautilus and prints `omarchy-pkg-add nautilus-python`, which
+turns the action on later.
 Other disks switch to Folio and remove only the unchanged, unowned Try Omarchy Nautilus
 extension. Both file managers use the file types allowed in Windows Settings.
 
@@ -214,7 +216,10 @@ window supplies the active pixel dimensions. Resize it in Windows to change
 the resolution. The panel hides its resolution picker for these displays and
 still offers refresh rates advertised for the active size. Display sync uses the
 nearest valid scale for those dimensions when Hyprland cannot use the exact
-saved scale. The panel's position and rotation still apply.
+saved scale. The panel's position and rotation still apply. A scale that does
+not fit the current window is saved and applies once the window size allows
+it. After a scale or rotation change the display keeps following the window
+size, even when display sync cannot read the user's monitor config.
 
 Fresh and upgraded disks use Omarchy's signed theme backgrounds and live
 loops. Both paths install the UWSM environment that puts the agent account
