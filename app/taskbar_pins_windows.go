@@ -180,6 +180,12 @@ func pinnedDownloadStartsIn(arguments, dir, version string) bool {
 		if err != nil {
 			return false
 		}
+		// Older move readers reject the volume identity fields written since v0.10.0.
+		if updateIsNewer("v0.10.0", version) &&
+			(len(state.Locations) > 0 || state.Pending != nil && state.Pending.Volume != nil ||
+				state.Retained != nil && state.Retained.Volume != nil) {
+			return false
+		}
 		resolved, err := resolveMovedDirectory(state, selected)
 		if err != nil {
 			return false

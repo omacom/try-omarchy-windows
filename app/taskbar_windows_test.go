@@ -185,6 +185,24 @@ func TestPinnedDownloadUsesItsVersionLocationRules(t *testing.T) {
 	if !pinnedDownloadStartsIn(args, alternate, "v0.0.18-preview") {
 		t.Fatal("a launcher with move support should follow its explicit directory redirect")
 	}
+	volume := moveVolumeLocation{Volume: `\\?\Volume{11111111-2222-3333-4444-555555555555}\`, Relative: "TryOmarchy"}
+	if err := store.save(moveState{
+		Version: 1, Redirects: map[string]string{store.defaultDir: alternate},
+		Locations: map[string]moveVolumeLocation{alternate: volume},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldLocator := locateMoveVolume
+	t.Cleanup(func() { locateMoveVolume = oldLocator })
+	locateMoveVolume = func(moveVolumeLocation) (string, error) { return alternate, nil }
+	for _, pinArgs := range []string{"", args} {
+		if pinnedDownloadStartsIn(pinArgs, alternate, "v0.0.18-preview") {
+			t.Fatalf("a launcher without volume identity support claimed the move for %q", pinArgs)
+		}
+		if !pinnedDownloadStartsIn(pinArgs, alternate, "v0.10.0") {
+			t.Fatalf("a launcher with volume identity support missed the move for %q", pinArgs)
+		}
+	}
 }
 
 func writeMovedPinDisk(t *testing.T, dir string) {
