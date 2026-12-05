@@ -30,19 +30,19 @@ Compatibility revision 54 installs pacman hooks before the desktop starts on
 existing disks. When a transaction replaces Omarchy files, the pre-transaction
 hook pauses config autoreload in every running Hyprland instance. A temporary
 systemd service records each instance's previous value and watches pacman's
-process identity. The post-transaction hook asks it to reload the completed
-config once, then restore the recorded values. If pacman fails or is killed,
-the service restores them when the process exits, even though pacman skips
-post-transaction hooks on failure. State lives only under `/run`, and no service
-is enabled for the next boot. Headless transactions need no running compositor.
-Both hooks are best-effort: setup or cleanup failures are printed to pacman
-and do not cancel the package update. Failed setup asks the guardian to restore
-any partially paused sessions; setup waits at most five seconds for readiness.
+process identity. Revision 83 also pauses Omarchy's monitor recovery until
+package replacement finishes. A guardian restarted after setup reuses the
+saved state while pacman runs.
 
-The hooks protect **Update > Omarchy**, its conflict retries, and direct pacman
-transactions. They prevent the config watcher from loading a temporarily absent
-`bootstrap.lua` while pacman replaces the runtime. An instance that already had
-autoreload disabled keeps that setting after the explicit reload.
+If the running executable still matches the installed Hyprland, the guardian
+reloads the completed config and restores the previous autoreload setting.
+After an executable replacement, the next compositor loads the new config on
+reboot. The same cleanup runs when pacman exits without its post-transaction
+hook. State lives under `/run`. Headless transactions need no guardian.
+
+Both hooks print diagnostics and allow the package update to continue on
+setup or cleanup failure. Failed setup asks the guardian to restore partially
+paused sessions. The pre-hook waits at most five seconds for readiness.
 
 Compatibility revision 55 repairs the default package-conflict handler before
 login so **Update > Omarchy** can adopt the night-light helper and shader that

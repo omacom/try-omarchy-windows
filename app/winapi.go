@@ -248,6 +248,7 @@ var (
 	enumTitlePid               uint32
 	enumTitleIcon              uintptr
 	enumTitleDir               string
+	enumTitleRelaunch          taskbarLaunch
 	enumTitleFullscreen        bool
 	enumTitleFullscreenDisplay string
 	enumTitleWindows           = map[uintptr]*displayWindowState{}
@@ -295,7 +296,8 @@ func enumTitleProc(hwnd, _ uintptr) uintptr {
 	if fromTitle {
 		grabbed = displayTitleGrabbed(title)
 	}
-	if !known || parsed && state.index != index {
+	brand := !known || parsed && state.index != index
+	if brand {
 		if !parsed {
 			return 1
 		}
@@ -320,18 +322,20 @@ func enumTitleProc(hwnd, _ uintptr) uintptr {
 				procSetWindowPos.Call(hwnd, 0, uintptr(m.Left), uintptr(m.Top), uintptr(m.width()), uintptr(m.height()), 0x0004|0x0010)
 			}
 		}
-		setTaskbarIdentity(hwnd)
 	}
 	retitledDisplays.Store(hwnd, recordedDisplay{enumTitlePid, state.index, grabbed})
+	if enumTitleIcon != 0 {
+		procSendMessageW.Call(hwnd, 0x80, 1, enumTitleIcon)
+		procSendMessageW.Call(hwnd, 0x80, 0, enumTitleIcon)
+	}
+	if brand {
+		setTaskbarIdentity(hwnd, enumTitleRelaunch)
+	}
 	if curtainUp.Load() {
 		concealForCurtain(hwnd)
 		curtainTaskbar(hwnd)
 	} else if !curtainRevealPending() {
 		uiDone()
-	}
-	if enumTitleIcon != 0 {
-		procSendMessageW.Call(hwnd, 0x80, 1, enumTitleIcon)
-		procSendMessageW.Call(hwnd, 0x80, 0, enumTitleIcon)
 	}
 	if wanted := displayWindowTitle(state.index); title != wanted {
 		value, _ := syscall.UTF16PtrFromString(wanted)
@@ -480,7 +484,7 @@ func enumTitleProc(hwnd, _ uintptr) uintptr {
 	return 1
 }
 
-func enforceDisplayWindows(pid uint32, dir string, fullscreen bool, fullscreenDisplay string, icon uintptr) {
+func enforceDisplayWindows(pid uint32, dir string, fullscreen bool, fullscreenDisplay string, icon uintptr, relaunch taskbarLaunch) {
 	if pid != enumTitlePid {
 		enumTitleWindows = map[uintptr]*displayWindowState{}
 		enumTitleMonitors = nil
@@ -493,6 +497,7 @@ func enforceDisplayWindows(pid uint32, dir string, fullscreen bool, fullscreenDi
 		return true
 	})
 	enumTitlePid, enumTitleDir, enumTitleFullscreen, enumTitleFullscreenDisplay, enumTitleIcon = pid, dir, fullscreen, fullscreenDisplay, icon
+	enumTitleRelaunch = relaunch
 	enumTitleSeen = map[uintptr]bool{}
 	details := hostMonitors()
 	monitors := make([]screenRect, 0, len(details))

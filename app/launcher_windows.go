@@ -94,7 +94,7 @@ func settingsShortcutArguments(dir string) string {
 	return strings.TrimSpace(shortcutArguments(dir) + " -settings")
 }
 
-func writeLauncherShortcuts(paths []string, target, dir string, startMenu, desktop, startAutomatically bool) error {
+func writeLauncherShortcuts(paths []string, target, dir, appID string, startMenu, desktop, startAutomatically bool) error {
 	// Check every selected path before writing any of them. A second install
 	// must not take over the existing install's Start Menu or Desktop links.
 	for i, path := range paths {
@@ -119,10 +119,12 @@ func writeLauncherShortcuts(paths []string, target, dir string, startMenu, deskt
 			continue
 		}
 		args := launchShortcutArguments(dir, startAutomatically)
+		linkAppID := appID
 		if i == 1 {
 			args = settingsShortcutArguments(dir)
+			linkAppID = ""
 		}
-		if err := writeShellLink(path, target, args, dir); err != nil {
+		if err := writeShellLinkWithAppID(path, target, args, dir, linkAppID); err != nil {
 			return err
 		}
 	}
@@ -160,10 +162,10 @@ func writeFolderLaunchers(target, dir string, startAutomatically bool) error {
 
 // Record the first-run choice even when Windows cannot create a shortcut.
 // Otherwise a second installation repeats the same prompt on every launch.
-func finishLauncherShortcutChoice(paths []string, target, dir string, startMenu, desktop, startAutomatically bool) (string, error) {
+func finishLauncherShortcutChoice(paths []string, target, dir, appID string, startMenu, desktop, startAutomatically bool) (string, error) {
 	var globalErr, folderErr error
 	if startMenu || desktop {
-		globalErr = writeLauncherShortcuts(paths, target, dir, startMenu, desktop, startAutomatically)
+		globalErr = writeLauncherShortcuts(paths, target, dir, appID, startMenu, desktop, startAutomatically)
 		if globalErr != nil {
 			folderErr = writeFolderLaunchers(target, dir, startAutomatically)
 		}
@@ -285,12 +287,13 @@ func syncURLSchemesAtStart(dir, target string) {
 // offerLauncherShortcuts runs only after the guest and writable disk are
 // complete. The signed launcher is copied into the app-data folder on every
 // successful launch, so opening a newer downloaded release refreshes the
-// stable target without making existing shortcuts fragile.
-func offerLauncherShortcuts(dir string) {
+// stable target without making existing shortcuts fragile. Return that
+// target for taskbar relaunch after the copy succeeds.
+func offerLauncherShortcuts(dir, appID string) string {
 	installDir, err := filepath.Abs(dir)
 	if err != nil {
 		logf("stable launcher path: %v", err)
-		return
+		return ""
 	}
 	getUI().setStatus("%s", uiText("status.registering_launcher"))
 	phase := startSetupPhase("Windows registration")
@@ -298,7 +301,7 @@ func offerLauncherShortcuts(dir string) {
 	if err != nil {
 		phase.end(err)
 		logf("stable launcher: %v", err)
-		return
+		return ""
 	}
 	if err := ensureSettingsShortcutForExistingInstall(target, installDir); err != nil {
 		logf("settings shortcut: %v", err)
@@ -316,11 +319,11 @@ func offerLauncherShortcuts(dir string) {
 	}
 	phase.end(nil)
 	if shortcutOfferRecorded(installDir) {
-		return
+		return target
 	}
 	startMenu, desktop := getUI().chooseShortcuts()
 	if setupCancelled() {
-		return
+		return target
 	}
 	prefs, err := loadLaunchPreferences(installDir)
 	if err != nil {
@@ -330,9 +333,9 @@ func offerLauncherShortcuts(dir string) {
 	if err != nil {
 		logf("shortcut paths: %v", err)
 		errorBox(uiTextWith("shortcuts.error.locations", map[string]string{"error": err.Error()}))
-		return
+		return target
 	}
-	message, err := finishLauncherShortcutChoice(paths, target, installDir, startMenu, desktop, prefs.StartAutomatically)
+	message, err := finishLauncherShortcutChoice(paths, target, installDir, appID, startMenu, desktop, prefs.StartAutomatically)
 	if err != nil {
 		logf("shortcuts: %v", err)
 		errorBox(uiTextWith("shortcuts.error.create", map[string]string{"error": err.Error()}))
@@ -340,4 +343,5 @@ func offerLauncherShortcuts(dir string) {
 		logf("shortcuts: using folder launchers")
 		infoBox(message)
 	}
+	return target
 }

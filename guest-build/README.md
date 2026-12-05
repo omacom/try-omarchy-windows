@@ -10,8 +10,8 @@ scripts/release/build-guest.sh --contract-only
 scripts/release/build-guest.sh --output /path/to/artifacts
 ```
 
-Patches 0193 to 0206 move the guest to Omarchy 4.6.0 (upstream
-`v4.6.0`, `1b37ae97`), compatibility revision 82 and runtime `4.6.0-3`.
+Patches 0193 to 0207 move the guest to Omarchy 4.6.0 (upstream
+`v4.6.0`, `1b37ae97`), compatibility revision 83 and runtime `4.6.0-4`.
 Fresh users get Chrome with Wayland IME and machine browser policies. Existing
 users keep their browser and editor choices. The image ships Folio, Omaview,
 Plain, Omawrite, Papers, Game Vibes, the native screensaver, icon sets and
@@ -25,6 +25,8 @@ compatibility revision 81 and runtime `4.6.0-2`. The lock screen is unchanged.
 Patch 0206, with compatibility revision 82 and runtime `4.6.0-3`, keeps the
 VM display scale and rotation following the window size and makes the Nautilus
 **Open in Windows** fallback recoverable.
+Patch 0207 keeps monitor recovery from reloading Hyprland during package
+replacement and waits for the new compositor if the running one was replaced.
 
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching

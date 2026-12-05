@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -48,7 +49,7 @@ func TestNewInstallPreservesForeignShortcuts(t *testing.T) {
 	if err := writeShellLink(paths[0], oldTarget, "-dir old", dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeLauncherShortcuts(paths, newTarget, filepath.Dir(newTarget), true, false, false); err == nil || !strings.Contains(err.Error(), "another installation") {
+	if err := writeLauncherShortcuts(paths, newTarget, filepath.Dir(newTarget), taskbarAppID, true, false, false); err == nil || !strings.Contains(err.Error(), "another installation") {
 		t.Fatalf("expected shortcut conflict, got %v", err)
 	}
 	target, args, err := readShellLink(paths[0])
@@ -80,7 +81,7 @@ func TestSecondInstallGetsFolderShortcutsAfterGlobalConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	message, err := finishLauncherShortcutChoice(paths, newTarget, dir, true, false, true)
+	message, err := finishLauncherShortcutChoice(paths, newTarget, dir, taskbarAppID, true, false, true)
 	if err != nil || !strings.Contains(message, "Your Start menu already has a Try Omarchy shortcut") ||
 		!strings.Contains(message, "open Start Omarchy in:\n"+dir) || strings.Contains(message, `\\`) {
 		t.Fatalf("folder fallback: message=%q err=%v", message, err)
@@ -114,7 +115,7 @@ func TestNewInstallRefreshesItsOwnShortcuts(t *testing.T) {
 	if err := writeShellLink(paths[0], target, "-old", dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeLauncherShortcuts(paths, target, dir, true, true, true); err != nil {
+	if err := writeLauncherShortcuts(paths, target, dir, taskbarAppID, true, true, true); err != nil {
 		t.Fatal(err)
 	}
 	for i, path := range paths {
@@ -129,5 +130,46 @@ func TestNewInstallRefreshesItsOwnShortcuts(t *testing.T) {
 		if args != want {
 			t.Fatalf("shortcut %d args=%q want %q", i, args, want)
 		}
+	}
+}
+
+func TestNewLauncherShortcutsKeepTheirTaskbarIdentity(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, stableLauncherName)
+	if err := os.WriteFile(target, []byte("launcher"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{
+		filepath.Join(dir, "start.lnk"),
+		filepath.Join(dir, "settings.lnk"),
+		filepath.Join(dir, "desktop.lnk"),
+	}
+	if err := writeLauncherShortcuts(paths, target, dir, taskbarAppID, true, true, false); err != nil {
+		t.Fatal(err)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hr, _, _ := procCoInitializeEx.Call(0, 2)
+	if int32(hr) >= 0 {
+		defer procCoUninitialize.Call()
+	} else if uint32(hr) != 0x80010106 {
+		t.Fatalf("initializing COM: HRESULT %#x", uint32(hr))
+	}
+	for i, want := range []string{taskbarAppID, "", taskbarAppID} {
+		if got := shortcutAppID(paths[i]); got != want {
+			t.Fatalf("shortcut %d AppUserModelID = %q, want %q", i, got, want)
+		}
+	}
+	if err := writeShellLink(paths[0], target, "-start", dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := shortcutAppID(paths[0]); got != taskbarAppID {
+		t.Fatalf("refreshed launch shortcut AppUserModelID = %q", got)
+	}
+	if err := writeShellLink(paths[2], target, "-start", dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := shortcutAppID(paths[2]); got != taskbarAppID {
+		t.Fatalf("refreshed desktop shortcut AppUserModelID = %q", got)
 	}
 }

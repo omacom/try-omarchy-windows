@@ -434,6 +434,12 @@ func main() {
 			return
 		}
 	}
+	// Start Windows branding before the launcher menu or boot splash.
+	appID := taskbarAppID
+	if !cfg.portable {
+		appID = installationTaskbarAppID(cfg.dir)
+	}
+	setProcessTaskbarIdentity(appID)
 	if validUninstallState(cfg.dir) && !*uninstall && *recoveryAction != "uninstall" {
 		fatal(uiText("error.uninstall.incomplete"))
 	}
@@ -986,8 +992,9 @@ func main() {
 	}
 	// A shortcut to a copied portable executable would lose its sibling
 	// payload and defeat portability. The USB launcher remains the entrypoint.
+	var taskbarTarget string
 	if !cfg.portable {
-		offerLauncherShortcuts(cfg.dir)
+		taskbarTarget = offerLauncherShortcuts(cfg.dir, appID)
 	}
 	if finishSetupCancellation(cfg, checkSetupCancelled()) {
 		return
@@ -1020,7 +1027,7 @@ func main() {
 	go watchKeyboardPreferences(cfg.dir)
 	go runWinKeyHook()
 	go runWinKeyQmp()
-	go runTitleEnforcer(cfg.dir, cfg.fullscreen, cfg.fullscreenDisplay)
+	go runTitleEnforcer(cfg.dir, cfg.fullscreen, cfg.fullscreenDisplay, taskbarLaunch{target: taskbarTarget, dir: cfg.dir, appID: appID, portable: cfg.portable})
 	go runCursorReleaseGuard()
 	go runCloseGuard()
 	runClipboardBridge()

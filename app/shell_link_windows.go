@@ -17,6 +17,10 @@ import (
 // WScript.Shell rejects targets outside the system ANSI code page on some
 // Windows installations. Use IShellLinkW so installation paths stay Unicode.
 func writeShellLink(path, target, arguments, directory string) error {
+	return writeShellLinkWithAppID(path, target, arguments, directory, "")
+}
+
+func writeShellLinkWithAppID(path, target, arguments, directory, appID string) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	check := func(hr uintptr) error {
@@ -64,6 +68,26 @@ func writeShellLink(path, target, arguments, directory string) error {
 	}
 	if err := check(recoveryCOMCall(link, 17, uintptr(unsafe.Pointer(icon)), 0)); err != nil {
 		return err
+	}
+	// Set an ID on a new launch shortcut and retain any ID when the app
+	// refreshes its own shortcuts, for example after a preference change.
+	if _, err := os.Lstat(path); err == nil {
+		appID = shortcutAppID(path)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if appID != "" {
+		var store uintptr
+		if err := check(comCall(link, 0, uintptr(unsafe.Pointer(&iidIPropertyStore)), uintptr(unsafe.Pointer(&store)))); err != nil {
+			return err
+		}
+		defer comCall(store, 2) // Release
+		if err := check(setAppModelString(store, pidAppUserModelID, appID)); err != nil {
+			return err
+		}
+		if err := check(comCall(store, 7)); err != nil { // Commit
+			return err
+		}
 	}
 	persistIID := recoveryGUID{0x0000010b, 0, 0, [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
 	var persist uintptr

@@ -30,6 +30,13 @@
   The next start offers snapshot recovery only when Omarchy did not shut down
   cleanly (#439).
 
+- Try Omarchy keeps its green icon in the Windows taskbar after the desktop
+  opens. Existing pins with the previous Try Omarchy identity keep their
+  relaunch target (#443).
+- Monitor recovery waits while Omarchy updates its packages. If the update
+  replaces Hyprland, the desktop keeps its configuration until reboot
+  (#443).
+
 ## v0.16.0 - 2026-11-28
 
 - Vulkan apps no longer freeze Omarchy. Closing one, such as vkcube or Zed,

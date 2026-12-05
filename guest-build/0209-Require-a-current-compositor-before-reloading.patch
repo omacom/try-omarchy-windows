@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler South <tsouth2@gmail.com>
+Date: Sat, 5 Dec 2026 11:45:47 -0500
+Subject: [PATCH] Keep the upgrade guard paused when a compositor cannot be
+ identified
+
+---
+ .../hooks/00-try-omarchy-live-update.hook     |   1 -
+ .../usr/local/lib/try-omarchy/live-update     |  69 ++++++------
+ .../defer-replaced-hyprland-reload.patch      |   3 +
+ guest/spec.json                               |   4 +-
+ guest/tests/test_live_update.py               | 106 ++++++++++++++----
+ 5 files changed, 126 insertions(+), 57 deletions(-)
+
+diff --git a/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook b/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook
+index c6fd6db..a1a1ef5 100644
+--- a/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook
++++ b/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook
+@@ -7,5 +7,4 @@ Target = usr/share/omarchy/*
+ [Action]
+ Description = Pause Hyprland config autoreload
+ When = PreTransaction
+-AbortOnFail
+ Exec = /usr/local/lib/try-omarchy/live-update pre
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/live-update b/guest/factory-overlay/usr/local/lib/try-omarchy/live-update
+index 5527164..04b66c4 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/live-update
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/live-update
+@@ -12,6 +12,7 @@ import time
+ 
+ STATE = Path('/run/try-omarchy/live-update')
+ PROC = Path('/proc')
++HYPRLAND = Path('/usr/bin/Hyprland')
+ OPTION = 'misc:disable_autoreload'
+ 
+ 
+@@ -76,15 +77,12 @@ def sessions():
+     return result
+ 
+ 
+-def running_replaced_binary(session):
+-    try:
+-        instances = json.loads(ipc(session, '-j', 'instances'))
+-        pid = next((item['pid'] for item in instances if item['instance'] == session[2]), None)
+-        if not isinstance(pid, int) or pid <= 0:
+-            return False
+-        return str((PROC / str(pid) / 'exe').readlink()).endswith(' (deleted)')
+-    except (OSError, RuntimeError, ValueError):
+-        return False
++def running_current_binary(session):
++    instances = json.loads(ipc(session, '-j', 'instances'))
++    pid = next((item['pid'] for item in instances if item['instance'] == session[2]), None)
++    if type(pid) is not int or pid <= 0:
++        raise RuntimeError(f'could not identify Hyprland instance {session[2]}')
++    return (PROC / str(pid) / 'exe').samefile(HYPRLAND)
+ 
+ 
+ def restore(saved):
+@@ -96,7 +94,7 @@ def restore(saved):
+         try:
+             # The running executable predates the installed config. Leave it
+             # paused until the new compositor starts on reboot.
+-            if running_replaced_binary(session):
++            if not running_current_binary(session):
+                 continue
+             # Reload resets dynamic options to config defaults. Restore the
+             # captured value afterwards, including a user's deliberate true.
+@@ -113,6 +111,7 @@ def restore(saved):
+ def watch(pid, started, state):
+     saved = []
+     session_log = state / 'sessions.json'
++    ready = state / 'ready'
+     stopped = False
+ 
+     def stop(*_):
+@@ -124,29 +123,35 @@ def watch(pid, started, state):
+     try:
+         if session_log.exists():
+             saved = json.loads(session_log.read_text())
+-        recorded = {tuple(session[:3]) for session in saved}
+-        for session in sessions():
+-            if stopped or (state / 'finish').exists():
+-                return
+-            key = tuple(session[:3])
+-            if key not in recorded:
+-                # Preserve the starting values if systemd restarts the guardian.
+-                saved.append(session)
+-                recorded.add(key)
+-                staged = session_log.with_suffix('.tmp')
+-                staged.write_text(json.dumps(saved))
+-                staged.replace(session_log)
+-            set_option(session, True)
+-        (state / 'ready').touch()
++        if not ready.exists():
++            recorded = {tuple(session[:3]) for session in saved}
++            for session in sessions():
++                if stopped or (state / 'finish').exists():
++                    break
++                if tuple(session[:3]) not in recorded:
++                    # Preserve starting values across a restart during setup.
++                    saved.append(session)
++                    staged = session_log.with_suffix('.tmp')
++                    staged.write_text(json.dumps(saved))
++                    staged.replace(session_log)
++                set_option(session, True)
++            else:
++                ready.touch()
++    except Exception as error:
++        if ready.exists():
++            # Extraction may already be underway. Restart without reloading.
++            raise
++        (state / 'error').write_text(str(error))
++    else:
++        # After ready, a restarted guardian uses the recorded sessions. Discovery
++        # can fail mid-upgrade when pacman is replacing Hyprland and its tools.
+         while not stopped and alive(pid, started) and not (state / 'finish').exists():
+             time.sleep(.1)
++    try:
++        restore(saved)
+     except Exception as error:
+         (state / 'error').write_text(str(error))
+     finally:
+-        try:
+-            restore(saved)
+-        except Exception as error:
+-            (state / 'error').write_text(str(error))
+         (state / 'done').touch()
+ 
+ 
+@@ -184,7 +189,7 @@ def main():
+                 '--service-type=exec', f'--unit=try-omarchy-live-update-{pid}-{started}',
+                 f'--property=RuntimeDirectory=omarchy/hyprland-reload-guard/try-omarchy-{pid}-{started}',
+                 '--property=RuntimeDirectoryPreserve=restart',
+-                '--property=Restart=on-abnormal',
++                '--property=Restart=on-failure',
+                 '/usr/bin/python3', '-I', str(Path(__file__).resolve()),
+                 'watch', str(pid), started, str(state))
+             launched = True
+@@ -215,10 +220,8 @@ def cli():
+     try:
+         main()
+     except Exception as error:
+-        action = sys.argv[1:2]
+-        result = '; package update aborted' if action == ['pre'] else ''
+-        print(f'Try Omarchy live update: {error}{result}', file=sys.stderr)
+-        return 0 if action == ['post'] else 1
++        print(f'Try Omarchy live update: {error}; package update will continue', file=sys.stderr)
++        return 0 if sys.argv[1:2] in (['pre'], ['post']) else 1
+     return 0
+ 
+ 
+diff --git a/guest/patches/omarchy/defer-replaced-hyprland-reload.patch b/guest/patches/omarchy/defer-replaced-hyprland-reload.patch
+index 3b4b3a4..02ce4b0 100644
+--- a/guest/patches/omarchy/defer-replaced-hyprland-reload.patch
++++ b/guest/patches/omarchy/defer-replaced-hyprland-reload.patch
+@@ -7,3 +7,6 @@
+ -if [[ ${OMARCHY_RELOAD_SKIP_REPLACED:-} == "1" ]]; then
+ +# Keep the running Windows guest intact until it boots the new compositor.
+ +if [[ ${OMARCHY_RELOAD_SKIP_REPLACED:-1} == "1" ]]; then
++@@ -38 +36 @@
++-  if [[ -n $pid && $(readlink "$proc_root/$pid/exe" 2>/dev/null) == *" (deleted)" ]]; then
+++  if [[ -z $pid || ! "$proc_root/$pid/exe" -ef /usr/bin/Hyprland ]]; then
+diff --git a/guest/spec.json b/guest/spec.json
+index d7be4ce..2560886 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -334,12 +334,12 @@
+         "description": "Wait for the new Hyprland instance before refreshing its configuration.",
+         "reference": "https://github.com/omacom/omarchy/pull/20702",
+         "patch": "patches/omarchy/defer-replaced-hyprland-reload.patch",
+-        "patchSha256": "7bd73db5c1bbec31c72e5127271a652ccd8e134cb1e433da3151faaf9dabb568",
++        "patchSha256": "4cc64f20a1926fc430656c55b2defbbb746d4413f47018a28dece854887efb3a",
+         "targets": [
+           {
+             "path": "bin/omarchy-restart-hyprctl",
+             "beforeSha256": "5ef0099935a5c753c79ef809648591e2d462af20a420ad828d9490055fbc15c4",
+-            "afterSha256": "f52d7b718bd1e08a88ab0977b199bc64c7a1310aac93a15da5f4bba72e5f358e"
++            "afterSha256": "831692861e1871ef9fea7003bb012637bb427826788d0376ffa2a0f695969aa0"
+           }
+         ]
+       }
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index 3e46689..11a790e 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -23,14 +23,14 @@ class LiveUpdateTests(unittest.TestCase):
+         saved = [['alice', '/run/user/1000', 'one', 0],
+                  ['alice', '/run/user/1000', 'two', 1],
+                  ['bob', '/run/user/1001', 'three', 0]]
+-        with patch.object(Path, 'exists', return_value=True), patch.object(live, 'running_replaced_binary', return_value=False), patch.object(live, 'set_option') as setting, patch.object(live, 'ipc') as ipc:
++        with patch.object(Path, 'exists', return_value=True), patch.object(live, 'running_current_binary', return_value=True), patch.object(live, 'set_option') as setting, patch.object(live, 'ipc') as ipc:
+             live.restore(saved)
+         self.assertEqual(ipc.call_args_list, [unittest.mock.call(session, 'reload') for session in saved])
+         self.assertEqual(setting.call_args_list, [unittest.mock.call(session, session[3]) for session in saved])
+ 
+     def test_reload_failure_still_restores_and_continues_other_sessions(self):
+         saved = [['alice', '/run/user/1000', 'one', 0], ['bob', '/run/user/1001', 'two', 1]]
+-        with patch.object(Path, 'exists', return_value=True), patch.object(live, 'running_replaced_binary', return_value=False), patch.object(live, 'set_option') as setting, patch.object(live, 'ipc', side_effect=[RuntimeError('failed'), None]) as ipc:
++        with patch.object(Path, 'exists', return_value=True), patch.object(live, 'running_current_binary', return_value=True), patch.object(live, 'set_option') as setting, patch.object(live, 'ipc', side_effect=[RuntimeError('failed'), None]) as ipc:
+             with self.assertRaisesRegex(RuntimeError, 'failed'):
+                 live.restore(saved)
+         self.assertEqual(ipc.call_count, 2)
+@@ -40,7 +40,11 @@ class LiveUpdateTests(unittest.TestCase):
+         with tempfile.TemporaryDirectory() as directory:
+             root = Path(directory)
+             proc = root / 'proc'
+-            for pid, target in [(11, '/usr/bin/Hyprland (deleted)'), (12, '/usr/bin/Hyprland')]:
++            current = root / 'Hyprland'
++            replaced = root / 'Hyprland.old'
++            current.touch()
++            replaced.touch()
++            for pid, target in [(11, replaced), (12, current)]:
+                 (proc / str(pid)).mkdir(parents=True)
+                 (proc / str(pid) / 'exe').symlink_to(target)
+             saved = [['alice', directory, 'replaced', False], ['alice', directory, 'unchanged', True]]
+@@ -65,7 +69,7 @@ class LiveUpdateTests(unittest.TestCase):
+             def set_option(session, value):
+                 values[session[2]] = value
+ 
+-            with patch.object(live, 'PROC', proc, create=True), patch.object(live, 'ipc', side_effect=ipc), patch.object(live, 'set_option', side_effect=set_option):
++            with patch.object(live, 'PROC', proc), patch.object(live, 'HYPRLAND', current), patch.object(live, 'ipc', side_effect=ipc), patch.object(live, 'set_option', side_effect=set_option):
+                 live.restore(saved)
+ 
+             self.assertEqual(reloads, ['unchanged'])
+@@ -73,12 +77,72 @@ class LiveUpdateTests(unittest.TestCase):
+ 
+     def test_only_inspects_proc_for_a_valid_instance_pid(self):
+         session = ['alice', '/run/user/1000', 'one', False]
+-        for pid in [0, -1, 'self', None]:
++        for pid in [0, -1, 'self', None, True]:
+             with self.subTest(pid=pid):
+                 instances = json.dumps([{'instance': 'one', 'pid': pid}])
+-                with patch.object(live, 'ipc', return_value=instances), patch.object(Path, 'readlink') as readlink:
+-                    self.assertFalse(live.running_replaced_binary(session))
+-                readlink.assert_not_called()
++                with patch.object(live, 'ipc', return_value=instances), patch.object(Path, 'samefile') as samefile:
++                    with self.assertRaisesRegex(RuntimeError, 'could not identify'):
++                        live.running_current_binary(session)
++                samefile.assert_not_called()
++
++    def test_unknown_compositor_cannot_reload_or_unpause(self):
++        session = ['alice', '/run/user/1000', 'one', False]
++        for instances in ['not JSON', '[]', '[{"instance":"one","pid":12}]']:
++            with self.subTest(instances=instances):
++                with (
++                    patch.object(Path, 'exists', return_value=True),
++                    patch.object(Path, 'samefile', side_effect=FileNotFoundError('gone')),
++                    patch.object(live, 'ipc', return_value=instances) as ipc,
++                    patch.object(live, 'set_option') as setting,
++                ):
++                    with self.assertRaises(RuntimeError):
++                        live.restore([session])
++                ipc.assert_called_once_with(session, '-j', 'instances')
++                setting.assert_not_called()
++
++    def test_restart_after_ready_keeps_the_pause_until_pacman_exits(self):
++        with tempfile.TemporaryDirectory() as directory:
++            state = Path(directory)
++            saved = [['alice', directory, 'one', False]]
++            (state / 'sessions.json').write_text(json.dumps(saved))
++            (state / 'ready').touch()
++            pacman_live = True
++
++            def check_alive(*_):
++                return pacman_live
++
++            def stop_pacman(_):
++                nonlocal pacman_live
++                pacman_live = False
++
++            def verify_restore(sessions):
++                self.assertFalse(pacman_live)
++                self.assertEqual(sessions, saved)
++
++            with (
++                patch.object(live, 'sessions', side_effect=RuntimeError('IPC unavailable')) as sessions,
++                patch.object(live, 'alive', side_effect=check_alive),
++                patch.object(live.time, 'sleep', side_effect=stop_pacman),
++                patch.object(live, 'restore', side_effect=verify_restore) as restore,
++            ):
++                live.watch(99, 'start', state)
++            sessions.assert_not_called()
++            restore.assert_called_once()
++            self.assertTrue((state / 'done').exists())
++
++    def test_unreadable_state_after_ready_restarts_without_restoring(self):
++        with tempfile.TemporaryDirectory() as directory:
++            state = Path(directory)
++            (state / 'sessions.json').touch()
++            (state / 'ready').touch()
++            with (
++                patch.object(Path, 'read_text', side_effect=OSError('cannot read saved sessions')),
++                patch.object(live, 'restore') as restore,
++            ):
++                with self.assertRaisesRegex(OSError, 'cannot read saved sessions'):
++                    live.watch(99, 'start', state)
++            restore.assert_not_called()
++            self.assertFalse((state / 'done').exists())
+ 
+     def test_partial_setup_failure_restores(self):
+         saved = [['alice', '/run/user/1000', 'one', 0], ['alice', '/run/user/1000', 'two', 1]]
+@@ -153,19 +217,19 @@ class LiveUpdateTests(unittest.TestCase):
+             live.main()
+         run.assert_not_called()
+ 
+-    def test_pre_discovery_and_service_failures_abort_without_changing_options(self):
++    def test_pre_discovery_and_service_failures_succeed_without_changing_options(self):
+         saved = [['alice', '/run/user/1000', 'one', False]]
+         for failure in ['hyprctl unavailable', 'unexpected Hyprland autoreload value', 'systemd-run failed']:
+             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                 discovery = patch.object(live, 'sessions', return_value=saved) if failure == 'systemd-run failed' else patch.object(live, 'sessions', side_effect=RuntimeError(failure))
+                 output = io.StringIO()
+                 with patch.object(live, 'STATE', Path(directory)), patch.object(live, 'transaction', return_value=(99, 'start')), discovery, patch.object(live, 'run', side_effect=RuntimeError(failure)), patch.object(live, 'set_option') as setting, patch.object(live.sys, 'argv', ['helper', 'pre']), contextlib.redirect_stderr(output):
+-                    self.assertEqual(live.cli(), 1)
++                    self.assertEqual(live.cli(), 0)
+                 setting.assert_not_called()
+                 self.assertIn(failure, output.getvalue())
+-                self.assertIn('package update aborted', output.getvalue())
++                self.assertIn('package update will continue', output.getvalue())
+ 
+-    def test_pre_setup_mismatch_aborts_after_restoring_all_previous_values(self):
++    def test_pre_setup_mismatch_succeeds_after_restoring_all_previous_values(self):
+         for previous in [False, True]:
+             with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
+                 saved = [['alice', directory, 'one', previous], ['alice', directory, 'two', not previous]]
+@@ -189,14 +253,14 @@ class LiveUpdateTests(unittest.TestCase):
+ 
+                 state = Path(directory) / '99-start'
+                 output = io.StringIO()
+-                with patch.object(live, 'STATE', Path(directory)), patch.object(live, 'transaction', return_value=(99, 'start')), patch.object(live, 'sessions', return_value=saved), patch.object(live, 'running_replaced_binary', return_value=False), patch.object(live, 'ipc', side_effect=ipc), patch.object(live, 'run', side_effect=lambda *_: live.watch(99, 'start', state)), patch.object(live.sys, 'argv', ['helper', 'pre']), contextlib.redirect_stderr(output):
+-                    self.assertEqual(live.cli(), 1)
++                with patch.object(live, 'STATE', Path(directory)), patch.object(live, 'transaction', return_value=(99, 'start')), patch.object(live, 'sessions', return_value=saved), patch.object(live, 'running_current_binary', return_value=True), patch.object(live, 'ipc', side_effect=ipc), patch.object(live, 'run', side_effect=lambda *_: live.watch(99, 'start', state)), patch.object(live.sys, 'argv', ['helper', 'pre']), contextlib.redirect_stderr(output):
++                    self.assertEqual(live.cli(), 0)
+                 self.assertEqual(values, dict(one=previous, two=not previous))
+                 self.assertTrue((state / 'finish').exists())
+                 self.assertTrue((state / 'done').exists())
+                 self.assertIn('did not apply', output.getvalue())
+ 
+-    def test_pre_timeout_finishes_guardian_and_restores_before_aborting(self):
++    def test_pre_timeout_finishes_guardian_and_restores_before_succeeding(self):
+         for previous in [False, True]:
+             with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
+                 state = Path(directory) / '99-start'
+@@ -216,7 +280,7 @@ class LiveUpdateTests(unittest.TestCase):
+ 
+                 output = io.StringIO()
+                 with patch.object(live, 'STATE', Path(directory)), patch.object(live, 'transaction', return_value=(99, 'start')), patch.object(live, 'sessions', return_value=[['alice', directory, 'one', previous]]), patch.object(live, 'run', side_effect=launch), patch.object(live, 'wait', side_effect=wait), patch.object(live.sys, 'argv', ['helper', 'pre']), contextlib.redirect_stderr(output):
+-                    self.assertEqual(live.cli(), 1)
++                    self.assertEqual(live.cli(), 0)
+                 self.assertEqual(values, [previous])
+                 self.assertEqual(calls, [('ready', 5), ('done', 30)])
+                 self.assertIn('timed out', output.getvalue())
+@@ -249,19 +313,19 @@ class LiveUpdateTests(unittest.TestCase):
+             self.assertTrue((state / 'finish').exists())
+             self.assertIn('restore IPC failed', output.getvalue())
+ 
+-    def test_pre_hook_process_failure_aborts_and_post_reports(self):
+-        for action, expected in [('pre', 1), ('post', 0)]:
++    def test_hook_process_failures_exit_zero(self):
++        for action in ['pre', 'post']:
+             result = subprocess.run([sys.executable, '-I', str(HELPER), action], capture_output=True, text=True)
+-            self.assertEqual(result.returncode, expected, result.stderr)
++            self.assertEqual(result.returncode, 0, result.stderr)
+             self.assertIn('not running from a pacman transaction', result.stderr)
+ 
+-    def test_delivery_and_required_pre_hook(self):
++    def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         self.assertIn('compat_revision=83', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+-        self.assertIn('AbortOnFail', pre)
++        self.assertNotIn('AbortOnFail', pre)
+         self.assertIn('Target = usr/share/omarchy/*', pre)
+ 
+ 

@@ -1,0 +1,618 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler South <tsouth2@gmail.com>
+Date: Sat, 5 Dec 2026 11:30:46 -0500
+Subject: [PATCH] Keep Hyprland paused through live guest updates
+
+---
+ .../hooks/00-try-omarchy-live-update.hook     |   1 +
+ .../usr/local/lib/try-omarchy/live-update     |  41 ++++++-
+ .../defer-replaced-hyprland-reload.patch      |   9 ++
+ guest/scripts/finalize-rootfs.sh              |   3 +-
+ guest/spec.json                               |  16 ++-
+ guest/tests/test_aquamarine_contract.py       |   2 +-
+ guest/tests/test_battery_details.py           |   2 +-
+ guest/tests/test_clipboard_pull.py            |   2 +-
+ guest/tests/test_compositor_health.py         |   2 +-
+ guest/tests/test_desktop_drawn.py             |   2 +-
+ guest/tests/test_ghostty_gl.py                |   2 +-
+ guest/tests/test_guest_qol.py                 |   2 +-
+ guest/tests/test_kernel_headers_hold.py       |   2 +-
+ guest/tests/test_live_update.py               | 113 +++++++++++++++---
+ guest/tests/test_native_nightlight.py         |   2 +-
+ guest/tests/test_notification_privacy.py      |   4 +-
+ guest/tests/test_qt612_palette.py             |   4 +-
+ guest/tests/test_refresh_pacman.py            |   2 +-
+ guest/tests/test_snapper_guest.py             |   4 +-
+ guest/tests/test_url_schemes.py               |   2 +-
+ guest/tests/test_windows_volume_sync.py       |   2 +-
+ guest/tests/verify.py                         |   4 +-
+ 22 files changed, 181 insertions(+), 42 deletions(-)
+ create mode 100644 guest/patches/omarchy/defer-replaced-hyprland-reload.patch
+
+diff --git a/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook b/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook
+index a1a1ef5..c6fd6db 100644
+--- a/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook
++++ b/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook
+@@ -7,4 +7,5 @@ Target = usr/share/omarchy/*
+ [Action]
+ Description = Pause Hyprland config autoreload
+ When = PreTransaction
++AbortOnFail
+ Exec = /usr/local/lib/try-omarchy/live-update pre
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/live-update b/guest/factory-overlay/usr/local/lib/try-omarchy/live-update
+index 3f4c4b9..5527164 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/live-update
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/live-update
+@@ -11,6 +11,7 @@ import sys
+ import time
+ 
+ STATE = Path('/run/try-omarchy/live-update')
++PROC = Path('/proc')
+ OPTION = 'misc:disable_autoreload'
+ 
+ 
+@@ -75,6 +76,17 @@ def sessions():
+     return result
+ 
+ 
++def running_replaced_binary(session):
++    try:
++        instances = json.loads(ipc(session, '-j', 'instances'))
++        pid = next((item['pid'] for item in instances if item['instance'] == session[2]), None)
++        if not isinstance(pid, int) or pid <= 0:
++            return False
++        return str((PROC / str(pid) / 'exe').readlink()).endswith(' (deleted)')
++    except (OSError, RuntimeError, ValueError):
++        return False
++
++
+ def restore(saved):
+     errors = []
+     for session in saved:
+@@ -82,6 +94,10 @@ def restore(saved):
+         if not (Path(session[1]) / 'hypr' / session[2] / '.socket.sock').exists():
+             continue
+         try:
++            # The running executable predates the installed config. Leave it
++            # paused until the new compositor starts on reboot.
++            if running_replaced_binary(session):
++                continue
+             # Reload resets dynamic options to config defaults. Restore the
+             # captured value afterwards, including a user's deliberate true.
+             try:
+@@ -96,6 +112,7 @@ def restore(saved):
+ 
+ def watch(pid, started, state):
+     saved = []
++    session_log = state / 'sessions.json'
+     stopped = False
+ 
+     def stop(*_):
+@@ -105,11 +122,20 @@ def watch(pid, started, state):
+     signal.signal(signal.SIGTERM, stop)
+     signal.signal(signal.SIGINT, stop)
+     try:
++        if session_log.exists():
++            saved = json.loads(session_log.read_text())
++        recorded = {tuple(session[:3]) for session in saved}
+         for session in sessions():
+             if stopped or (state / 'finish').exists():
+                 return
+-            # Save before changing it, so partial setup failures also restore.
+-            saved.append(session)
++            key = tuple(session[:3])
++            if key not in recorded:
++                # Preserve the starting values if systemd restarts the guardian.
++                saved.append(session)
++                recorded.add(key)
++                staged = session_log.with_suffix('.tmp')
++                staged.write_text(json.dumps(saved))
++                staged.replace(session_log)
+             set_option(session, True)
+         (state / 'ready').touch()
+         while not stopped and alive(pid, started) and not (state / 'finish').exists():
+@@ -152,8 +178,13 @@ def main():
+         try:
+             # Outside pacman's process group: killing the updater or pacman
+             # cannot kill the cleanup worker along with the transaction.
++            # Omarchy's monitor watcher recognizes any child of this directory.
++            # Its resume subcommand only consumes files, so give us a directory.
+             run('/usr/bin/systemd-run', '--quiet', '--collect',
+                 '--service-type=exec', f'--unit=try-omarchy-live-update-{pid}-{started}',
++                f'--property=RuntimeDirectory=omarchy/hyprland-reload-guard/try-omarchy-{pid}-{started}',
++                '--property=RuntimeDirectoryPreserve=restart',
++                '--property=Restart=on-abnormal',
+                 '/usr/bin/python3', '-I', str(Path(__file__).resolve()),
+                 'watch', str(pid), started, str(state))
+             launched = True
+@@ -184,8 +215,10 @@ def cli():
+     try:
+         main()
+     except Exception as error:
+-        print(f'Try Omarchy live update: {error}; package update will continue', file=sys.stderr)
+-        return 0 if sys.argv[1:2] in (['pre'], ['post']) else 1
++        action = sys.argv[1:2]
++        result = '; package update aborted' if action == ['pre'] else ''
++        print(f'Try Omarchy live update: {error}{result}', file=sys.stderr)
++        return 0 if action == ['post'] else 1
+     return 0
+ 
+ 
+diff --git a/guest/patches/omarchy/defer-replaced-hyprland-reload.patch b/guest/patches/omarchy/defer-replaced-hyprland-reload.patch
+new file mode 100644
+index 0000000..3b4b3a4
+--- /dev/null
++++ b/guest/patches/omarchy/defer-replaced-hyprland-reload.patch
+@@ -0,0 +1,9 @@
++--- a/bin/omarchy-restart-hyprctl
+++++ b/bin/omarchy-restart-hyprctl
++@@ -13,4 +13,2 @@
++-# Callers that run mid-update (such as omarchy-theme-refresh during migrations)
++-# opt in to skip reloading a compositor whose binary was replaced on disk,
++-# keeping omarchy-hyprland-reload-guard's suppression intact.
++-if [[ ${OMARCHY_RELOAD_SKIP_REPLACED:-} == "1" ]]; then
+++# Keep the running Windows guest intact until it boots the new compositor.
+++if [[ ${OMARCHY_RELOAD_SKIP_REPLACED:-1} == "1" ]]; then
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index 373bcf4..97bf011 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -303,7 +303,8 @@ tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
+ # Revision 80 invalidates outdated display timings when the config is unreadable.
+ # Revision 81 ships desktop wallpaper retention in the Omarchy runtime.
+ # Revision 82 validates the live timing before guest display actions.
+-compat_revision=82
++# Revision 83 keeps monitor recovery from reloading Hyprland during a live update.
++compat_revision=83
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ 
+ # Fail the build if DKMS or networking modules were not packaged for this kernel.
+diff --git a/guest/spec.json b/guest/spec.json
+index be9264f..d7be4ce 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -30,7 +30,7 @@
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+-    "packageRelease": 3,
++    "packageRelease": 4,
+     "integrationDepends": [
+       "adwaita-cursors",
+       "disktree-bin",
+@@ -328,6 +328,20 @@
+             "afterSha256": "aba8e29cef9f078a54d802f8b3e584eec228b5f462bdc929b0c85512f08ce9ec"
+           }
+         ]
++      },
++      {
++        "id": "defer-replaced-hyprland-reload",
++        "description": "Wait for the new Hyprland instance before refreshing its configuration.",
++        "reference": "https://github.com/omacom/omarchy/pull/20702",
++        "patch": "patches/omarchy/defer-replaced-hyprland-reload.patch",
++        "patchSha256": "7bd73db5c1bbec31c72e5127271a652ccd8e134cb1e433da3151faaf9dabb568",
++        "targets": [
++          {
++            "path": "bin/omarchy-restart-hyprctl",
++            "beforeSha256": "5ef0099935a5c753c79ef809648591e2d462af20a420ad828d9490055fbc15c4",
++            "afterSha256": "f52d7b718bd1e08a88ab0977b199bc64c7a1310aac93a15da5f4bba72e5f358e"
++          }
++        ]
+       }
+     ],
+     "requiredPaths": [
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index d7bb80d..cf4c91a 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -78,7 +78,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=82', finalizer)
++        self.assertIn('compat_revision=83', finalizer)
+         self.assertIn('cp /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index 9b9c088..bd6d18c 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=82", finalize)
++        self.assertIn("compat_revision=83", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index 1779420..fdcf952 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=82', finalizer)
++        self.assertIn('compat_revision=83', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index fed7059..6ef3d49 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=82', finalizer)
++        self.assertIn('compat_revision=83', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index 4696c3e..3fd9c3d 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=82', finalizer)
++        self.assertIn('compat_revision=83', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index 8d9a538..4f79f0e 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=82', finalizer)
++        self.assertIn('compat_revision=83', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index 071ffd8..b79b058 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=82", finalize)
++        self.assertIn("compat_revision=83", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index aa21d45..543bff7 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=82', finalize)
++        self.assertIn('compat_revision=83', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index f1f24e0..3e46689 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -2,6 +2,7 @@ import importlib.machinery
+ import importlib.util
+ import contextlib
+ import io
++import json
+ import subprocess
+ import sys
+ from pathlib import Path
+@@ -22,19 +23,63 @@ class LiveUpdateTests(unittest.TestCase):
+         saved = [['alice', '/run/user/1000', 'one', 0],
+                  ['alice', '/run/user/1000', 'two', 1],
+                  ['bob', '/run/user/1001', 'three', 0]]
+-        with patch.object(Path, 'exists', return_value=True), patch.object(live, 'set_option') as setting, patch.object(live, 'ipc') as ipc:
++        with patch.object(Path, 'exists', return_value=True), patch.object(live, 'running_replaced_binary', return_value=False), patch.object(live, 'set_option') as setting, patch.object(live, 'ipc') as ipc:
+             live.restore(saved)
+         self.assertEqual(ipc.call_args_list, [unittest.mock.call(session, 'reload') for session in saved])
+         self.assertEqual(setting.call_args_list, [unittest.mock.call(session, session[3]) for session in saved])
+ 
+     def test_reload_failure_still_restores_and_continues_other_sessions(self):
+         saved = [['alice', '/run/user/1000', 'one', 0], ['bob', '/run/user/1001', 'two', 1]]
+-        with patch.object(Path, 'exists', return_value=True), patch.object(live, 'set_option') as setting, patch.object(live, 'ipc', side_effect=[RuntimeError('failed'), None]) as ipc:
++        with patch.object(Path, 'exists', return_value=True), patch.object(live, 'running_replaced_binary', return_value=False), patch.object(live, 'set_option') as setting, patch.object(live, 'ipc', side_effect=[RuntimeError('failed'), None]) as ipc:
+             with self.assertRaisesRegex(RuntimeError, 'failed'):
+                 live.restore(saved)
+         self.assertEqual(ipc.call_count, 2)
+         self.assertEqual(setting.call_args_list, [unittest.mock.call(session, session[3]) for session in saved])
+ 
++    def test_does_not_reload_a_compositor_replaced_during_the_update(self):
++        with tempfile.TemporaryDirectory() as directory:
++            root = Path(directory)
++            proc = root / 'proc'
++            for pid, target in [(11, '/usr/bin/Hyprland (deleted)'), (12, '/usr/bin/Hyprland')]:
++                (proc / str(pid)).mkdir(parents=True)
++                (proc / str(pid) / 'exe').symlink_to(target)
++            saved = [['alice', directory, 'replaced', False], ['alice', directory, 'unchanged', True]]
++            for _, _, instance, _ in saved:
++                socket = root / 'hypr' / instance / '.socket.sock'
++                socket.parent.mkdir(parents=True)
++                socket.touch()
++
++            values = {'replaced': True, 'unchanged': True}
++            reloads = []
++
++            def ipc(session, *args):
++                if args == ('-j', 'instances'):
++                    return json.dumps([
++                        {'instance': 'replaced', 'pid': 11},
++                        {'instance': 'unchanged', 'pid': 12},
++                    ])
++                self.assertEqual(args, ('reload',))
++                reloads.append(session[2])
++                values[session[2]] = False
++
++            def set_option(session, value):
++                values[session[2]] = value
++
++            with patch.object(live, 'PROC', proc, create=True), patch.object(live, 'ipc', side_effect=ipc), patch.object(live, 'set_option', side_effect=set_option):
++                live.restore(saved)
++
++            self.assertEqual(reloads, ['unchanged'])
++            self.assertEqual(values, {'replaced': True, 'unchanged': True})
++
++    def test_only_inspects_proc_for_a_valid_instance_pid(self):
++        session = ['alice', '/run/user/1000', 'one', False]
++        for pid in [0, -1, 'self', None]:
++            with self.subTest(pid=pid):
++                instances = json.dumps([{'instance': 'one', 'pid': pid}])
++                with patch.object(live, 'ipc', return_value=instances), patch.object(Path, 'readlink') as readlink:
++                    self.assertFalse(live.running_replaced_binary(session))
++                readlink.assert_not_called()
++
+     def test_partial_setup_failure_restores(self):
+         saved = [['alice', '/run/user/1000', 'one', 0], ['alice', '/run/user/1000', 'two', 1]]
+         with tempfile.TemporaryDirectory() as directory:
+@@ -56,6 +101,42 @@ class LiveUpdateTests(unittest.TestCase):
+             self.assertTrue((state / 'ready').exists())
+             self.assertTrue((state / 'done').exists())
+ 
++    def test_guardian_restart_restores_the_original_autoreload_value(self):
++        with tempfile.TemporaryDirectory() as directory:
++            state = Path(directory)
++            original = [['alice', directory, 'one', False], ['bob', directory, 'closed', True]]
++            (state / 'sessions.json').write_text(json.dumps(original))
++            # The existing session is already paused. Another one closed
++            # while the worker was restarting.
++            current = [['alice', directory, 'one', True], ['alice', directory, 'new', True]]
++            with (
++                patch.object(live, 'sessions', return_value=current),
++                patch.object(live, 'set_option'),
++                patch.object(live, 'alive', return_value=False),
++                patch.object(live, 'restore') as restore,
++            ):
++                live.watch(99, 'start', state)
++            restore.assert_called_once_with(original + [current[1]])
++            self.assertTrue((state / 'done').exists())
++
++    def test_guardian_records_session_before_pausing_it(self):
++        with tempfile.TemporaryDirectory() as directory:
++            state = Path(directory)
++            saved = [['alice', directory, 'one', False]]
++            recorded = []
++
++            def pause(*_):
++                recorded.extend(json.loads((state / 'sessions.json').read_text()))
++
++            with (
++                patch.object(live, 'sessions', return_value=saved),
++                patch.object(live, 'set_option', side_effect=pause),
++                patch.object(live, 'alive', return_value=False),
++            ):
++                live.watch(99, 'start', state)
++            self.assertEqual(recorded, saved)
++            self.assertTrue((state / 'ready').exists())
++
+     def test_pid_reuse_and_zombie_do_not_hold_autoreload(self):
+         with patch.object(live, 'process', return_value=(1, 'new', 'S')):
+             self.assertFalse(live.alive(99, 'old'))
+@@ -72,19 +153,19 @@ class LiveUpdateTests(unittest.TestCase):
+             live.main()
+         run.assert_not_called()
+ 
+-    def test_pre_discovery_and_service_failures_succeed_without_changing_options(self):
++    def test_pre_discovery_and_service_failures_abort_without_changing_options(self):
+         saved = [['alice', '/run/user/1000', 'one', False]]
+         for failure in ['hyprctl unavailable', 'unexpected Hyprland autoreload value', 'systemd-run failed']:
+             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                 discovery = patch.object(live, 'sessions', return_value=saved) if failure == 'systemd-run failed' else patch.object(live, 'sessions', side_effect=RuntimeError(failure))
+                 output = io.StringIO()
+                 with patch.object(live, 'STATE', Path(directory)), patch.object(live, 'transaction', return_value=(99, 'start')), discovery, patch.object(live, 'run', side_effect=RuntimeError(failure)), patch.object(live, 'set_option') as setting, patch.object(live.sys, 'argv', ['helper', 'pre']), contextlib.redirect_stderr(output):
+-                    self.assertEqual(live.cli(), 0)
++                    self.assertEqual(live.cli(), 1)
+                 setting.assert_not_called()
+                 self.assertIn(failure, output.getvalue())
+-                self.assertIn('package update will continue', output.getvalue())
++                self.assertIn('package update aborted', output.getvalue())
+ 
+-    def test_pre_setup_mismatch_succeeds_after_restoring_all_previous_values(self):
++    def test_pre_setup_mismatch_aborts_after_restoring_all_previous_values(self):
+         for previous in [False, True]:
+             with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
+                 saved = [['alice', directory, 'one', previous], ['alice', directory, 'two', not previous]]
+@@ -108,14 +189,14 @@ class LiveUpdateTests(unittest.TestCase):
+ 
+                 state = Path(directory) / '99-start'
+                 output = io.StringIO()
+-                with patch.object(live, 'STATE', Path(directory)), patch.object(live, 'transaction', return_value=(99, 'start')), patch.object(live, 'sessions', return_value=saved), patch.object(live, 'ipc', side_effect=ipc), patch.object(live, 'run', side_effect=lambda *_: live.watch(99, 'start', state)), patch.object(live.sys, 'argv', ['helper', 'pre']), contextlib.redirect_stderr(output):
+-                    self.assertEqual(live.cli(), 0)
++                with patch.object(live, 'STATE', Path(directory)), patch.object(live, 'transaction', return_value=(99, 'start')), patch.object(live, 'sessions', return_value=saved), patch.object(live, 'running_replaced_binary', return_value=False), patch.object(live, 'ipc', side_effect=ipc), patch.object(live, 'run', side_effect=lambda *_: live.watch(99, 'start', state)), patch.object(live.sys, 'argv', ['helper', 'pre']), contextlib.redirect_stderr(output):
++                    self.assertEqual(live.cli(), 1)
+                 self.assertEqual(values, dict(one=previous, two=not previous))
+                 self.assertTrue((state / 'finish').exists())
+                 self.assertTrue((state / 'done').exists())
+                 self.assertIn('did not apply', output.getvalue())
+ 
+-    def test_pre_timeout_finishes_guardian_and_restores_before_succeeding(self):
++    def test_pre_timeout_finishes_guardian_and_restores_before_aborting(self):
+         for previous in [False, True]:
+             with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
+                 state = Path(directory) / '99-start'
+@@ -135,7 +216,7 @@ class LiveUpdateTests(unittest.TestCase):
+ 
+                 output = io.StringIO()
+                 with patch.object(live, 'STATE', Path(directory)), patch.object(live, 'transaction', return_value=(99, 'start')), patch.object(live, 'sessions', return_value=[['alice', directory, 'one', previous]]), patch.object(live, 'run', side_effect=launch), patch.object(live, 'wait', side_effect=wait), patch.object(live.sys, 'argv', ['helper', 'pre']), contextlib.redirect_stderr(output):
+-                    self.assertEqual(live.cli(), 0)
++                    self.assertEqual(live.cli(), 1)
+                 self.assertEqual(values, [previous])
+                 self.assertEqual(calls, [('ready', 5), ('done', 30)])
+                 self.assertIn('timed out', output.getvalue())
+@@ -168,19 +249,19 @@ class LiveUpdateTests(unittest.TestCase):
+             self.assertTrue((state / 'finish').exists())
+             self.assertIn('restore IPC failed', output.getvalue())
+ 
+-    def test_hook_process_failures_exit_zero(self):
+-        for action in ['pre', 'post']:
++    def test_pre_hook_process_failure_aborts_and_post_reports(self):
++        for action, expected in [('pre', 1), ('post', 0)]:
+             result = subprocess.run([sys.executable, '-I', str(HELPER), action], capture_output=True, text=True)
+-            self.assertEqual(result.returncode, 0, result.stderr)
++            self.assertEqual(result.returncode, expected, result.stderr)
+             self.assertIn('not running from a pacman transaction', result.stderr)
+ 
+-    def test_delivery_and_best_effort_hook(self):
++    def test_delivery_and_required_pre_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=82', finalizer)
++        self.assertIn('compat_revision=83', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+-        self.assertNotIn('AbortOnFail', pre)
++        self.assertIn('AbortOnFail', pre)
+         self.assertIn('Target = usr/share/omarchy/*', pre)
+ 
+ 
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index debfb00..a3724e7 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=82', finalizer)
++        self.assertIn('compat_revision=83', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index 05a1499..6b02761 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,8 +116,8 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=82', finalizer)
++        self.assertIn('compat_revision=83', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 3)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 4)
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index 2294852..a96579f 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,10 +170,10 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=82', finalizer)
++        self.assertIn('compat_revision=83', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+-        self.assertEqual(self.build_spec['upstream']['packageRelease'], 3)
++        self.assertEqual(self.build_spec['upstream']['packageRelease'], 4)
+         service = (OVERLAY / 'etc/systemd/system/try-omarchy-catch-up.service').read_text()
+         self.assertIn('Before=display-manager.service', service)
+         catch_up = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index 2fd1fd1..fd1ca97 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -155,7 +155,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/local/lib/try-omarchy/pacman-layer', paths)
+         self.assertIn('usr/share/try-omarchy/arch-mirrorlist', paths)
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+-        self.assertIn('compat_revision=82', finalize)
++        self.assertIn('compat_revision=83', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -D -m 0644 /etc/pacman.d/mirrorlist "$root/usr/share/try-omarchy/arch-mirrorlist"',
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index df0be54..a1b3788 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=82', finalizer)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 3)
++        self.assertIn('compat_revision=83', finalizer)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 4)
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index aca298e..55ff3b9 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=82", finalizer)
++        self.assertIn("compat_revision=83", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index b9f6005..73859fe 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=82", finalize)
++        self.assertIn("compat_revision=83", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 51b8ba3..0f3eed2 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -72,7 +72,7 @@ def main() -> None:
+     backports = authenticity["backports"]
+     check(
+         [backport.get("id") for backport in backports]
+-        == ["notification-screen-privacy", "setup-host-timezone", "clock-timezone-refresh", "update-free-space-message", "windows-power-profile", "virtio-nightlight", "cpu-animations-toggle", "refresh-pacman-guest-layer", "retain-wallpaper-on-resize"],
++        == ["notification-screen-privacy", "setup-host-timezone", "clock-timezone-refresh", "update-free-space-message", "windows-power-profile", "virtio-nightlight", "cpu-animations-toggle", "refresh-pacman-guest-layer", "retain-wallpaper-on-resize", "defer-replaced-hyprland-reload"],
+         "Omarchy backports are explicitly ordered and identified",
+     )
+     for backport in backports:
+@@ -397,7 +397,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=82" in finalize_rootfs
++        "compat_revision=83" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
