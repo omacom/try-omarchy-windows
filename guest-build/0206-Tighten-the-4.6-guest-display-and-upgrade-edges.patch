@@ -1,16 +1,17 @@
-From 38d9047b435b0b40e7cd3e31aec2d773d0770848 Mon Sep 17 00:00:00 2001
+From 57c2107b7a9a0cf45d2402168d9c82312e68ba0c Mon Sep 17 00:00:00 2001
 From: Try Omarchy Release <actions@users.noreply.github.com>
-Date: Fri, 4 Dec 2026 22:15:45 -0500
+Date: Fri, 4 Dec 2026 22:16:12 -0500
 Subject: [PATCH] Tighten the 4.6 guest display and upgrade edges
 
 ---
  guest/fragments/folio-cleanup.append.sh       |  14 +-
  guest/fragments/monitor-scale-failure.sh      |   4 +
- .../usr/local/bin/omarchy-native-display-sync |  30 ++++-
- guest/scripts/materialize-omarchy.sh          |  62 ++++++---
+ .../usr/local/bin/omarchy-native-display-sync |  30 +++-
+ guest/scripts/materialize-omarchy.sh          |  70 ++++++---
  guest/scripts/patch-monitor-scales.py         |  35 +++++
- guest/tests/verify-materialized.py            | 122 +++++++++++++++++-
- 6 files changed, 242 insertions(+), 25 deletions(-)
+ guest/scripts/sync-omarchy-system-files       |  26 +++-
+ guest/tests/verify-materialized.py            | 147 +++++++++++++++++-
+ 7 files changed, 292 insertions(+), 34 deletions(-)
  create mode 100644 guest/fragments/monitor-scale-failure.sh
  create mode 100755 guest/scripts/patch-monitor-scales.py
 
@@ -99,7 +100,7 @@ index 81ae906..8d52442 100755
    locked apply_preferred_modes cache-panel
    exit 0
 diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
-index 7c01c4e..eab2b3e 100755
+index 7c01c4e..13c4300 100755
 --- a/guest/scripts/materialize-omarchy.sh
 +++ b/guest/scripts/materialize-omarchy.sh
 @@ -347,31 +347,53 @@ if [[ $output == Virtual-* ]]; then
@@ -176,6 +177,21 @@ index 7c01c4e..eab2b3e 100755
  
  # Sync the repository metadata before deciding whether an update would
  # replace the Windows cursor/display rebuild with another pkgrel.
+@@ -452,9 +474,11 @@ ln -sfn /usr/share/omarchy "$root/etc/skel/.local/share/omarchy"
+ sed 's/^inode\/directory=folio.desktop$/inode\/directory=org.gnome.Nautilus.desktop/' \
+   "$omarchy_root/default/applications/mimeapps.list" \
+   >"$omarchy_root/default/applications/mimeapps-nautilus.list"
+-fastfetch_digest=$(sha256sum "$source_dir/etc/fastfetch/config.jsonc" | cut -d' ' -f1)
+-grep -qxF "  $fastfetch_digest" "$guest_dir/scripts/sync-omarchy-system-files" ||
+-  fail "add Omarchy's fastfetch layout $fastfetch_digest to sync-omarchy-system-files"
++for shipped_default in etc/fastfetch/config.jsonc etc/profile.d/omarchy.sh default/systemd/faster-shutdown.conf; do
++  digest=$(sha256sum "$source_dir/$shipped_default" | cut -d' ' -f1)
++  grep -qxF "  $digest" "$guest_dir/scripts/sync-omarchy-system-files" ||
++    fail "add Omarchy's $shipped_default digest $digest to sync-omarchy-system-files"
++done
+ install_file 0755 "$guest_dir/scripts/sync-omarchy-system-files" "$root/usr/lib/try-omarchy/sync-omarchy-system-files"
+ install_file 0644 "$source_dir/etc/fastfetch/config.jsonc" "$root/usr/lib/try-omarchy/omarchy-etc/fastfetch/config.jsonc"
+ install_file 0644 "$source_dir/etc/profile.d/omarchy.sh" "$root/usr/lib/try-omarchy/omarchy-etc/profile.d/omarchy.sh"
 diff --git a/guest/scripts/patch-monitor-scales.py b/guest/scripts/patch-monitor-scales.py
 new file mode 100755
 index 0000000..f6e33c9
@@ -217,8 +233,61 @@ index 0000000..f6e33c9
 +  }
 +  return "" """
 +model.write_text(source.replace(upward, nearest.rstrip()))
+diff --git a/guest/scripts/sync-omarchy-system-files b/guest/scripts/sync-omarchy-system-files
+index 76d9ac9..b4af638 100755
+--- a/guest/scripts/sync-omarchy-system-files
++++ b/guest/scripts/sync-omarchy-system-files
+@@ -29,6 +29,15 @@ fastfetch_shipped=(
+   9c69d06d17929742344be0d42d3dde67556f0f189625de39c0ab7ba16c30b45c
+ )
+ 
++# These two defaults have the same contents in the supported 4.0 to 4.6
++# releases so far. Add each new digest when the source changes.
++profile_shipped=(
++  5a9357083950a27e39c19d78dd12152d7e044469ad13afccaf476e4151fe6dd9
++)
++shutdown_shipped=(
++  dbd88d8f4f55a28d51b19fb6ccb2679ad14f07041192e0dac1eceb5b66b06f35
++)
++
+ failed=0
+ fonts_changed=0
+ units_changed=0
+@@ -60,11 +69,16 @@ place() {
+   echo "Updated $path"
+ }
+ 
+-# These defaults live in /etc. Preserve administrator copies on upgrade.
++# Only replace /etc defaults that still match a version we shipped.
+ seed() {
+-  local target=$root$2
+-  if [[ $factory == 1 || ( ! -e $target && ! -L $target ) ]]; then
+-    place "$@" || true
++  local from=$1 path=$2 target=$root$2 current=""
++  shift 2
++  if [[ -f $target && ! -L $target ]]; then
++    current=$(sha256sum -- "$target" | cut -d' ' -f1)
++  fi
++  if [[ $factory == 1 || ( ! -e $target && ! -L $target ) ]] ||
++    printf '%s\n' "$@" | grep -qxF -- "$current"; then
++    place "$from" "$path" || true
+   fi
+ }
+ 
+@@ -98,9 +112,9 @@ place_tree "$omarchy/environment.d" /usr/lib/environment.d
+ place_tree "$omarchy/xdg-terminal-exec" /usr/share/xdg-terminal-exec
+ place_tree "$omarchy/systemd/zram-generator.conf.d" /usr/lib/systemd/zram-generator.conf.d
+ place "$omarchy/uwsm/env.d/10-omarchy" /usr/share/uwsm/env.d/10-omarchy || true
+-seed "$omarchy/systemd/faster-shutdown.conf" /etc/systemd/system.conf.d/10-faster-shutdown.conf
++seed "$omarchy/systemd/faster-shutdown.conf" /etc/systemd/system.conf.d/10-faster-shutdown.conf "${shutdown_shipped[@]}"
+ place "$omarchy/wayland-sessions/omarchy.desktop" /usr/local/share/wayland-sessions/omarchy.desktop || true
+-seed "$etc_copies/profile.d/omarchy.sh" /etc/profile.d/omarchy.sh
++seed "$etc_copies/profile.d/omarchy.sh" /etc/profile.d/omarchy.sh "${profile_shipped[@]}"
+ font_link=$root/etc/fonts/conf.d/50-omarchy.conf
+ if [[ ! -e $font_link && ! -L $font_link ]] && ! owned /etc/fonts/conf.d/50-omarchy.conf; then
+   mkdir -p "${font_link%/*}" && ln -s /usr/share/fontconfig/conf.avail/50-omarchy.conf "$font_link" || failed=1
 diff --git a/guest/tests/verify-materialized.py b/guest/tests/verify-materialized.py
-index d3f7bbf..00e2272 100644
+index d3f7bbf..d006bef 100644
 --- a/guest/tests/verify-materialized.py
 +++ b/guest/tests/verify-materialized.py
 @@ -186,7 +186,8 @@ fi
@@ -343,7 +412,7 @@ index d3f7bbf..00e2272 100644
      def test_materialize_rejects_an_upstream_files_launcher_that_changed(self):
          source = self.scratch / "source"
          shutil.copytree(SOURCE, source, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-@@ -311,6 +388,45 @@ esac
+@@ -311,11 +388,75 @@ esac
                                   "--source", str(source), "--skip-git-check", status=1)
          self.assertIn("Omarchy's Files launcher changed", result.stderr)
  
@@ -389,6 +458,36 @@ index d3f7bbf..00e2272 100644
      def test_materialized_panel_leaves_window_resolution_to_windows(self):
          panel = (UPSTREAM / "shell/plugins/panels/monitor/Panel.qml").read_text()
          self.assertIn("resolutions: !/^Virtual-[0-9]+$/.test(display.name) && resolutions.length > 1", panel)
+         self.assertIn("refreshes: Model.refreshOptions(display.availableModes, display.width, display.height)", panel)
+ 
++    def test_upgrading_replaces_shipped_etc_defaults_and_preserves_edits(self):
++        pairs = (
++            ("etc/profile.d/omarchy.sh", "usr/lib/try-omarchy/omarchy-etc/profile.d/omarchy.sh",
++             "etc/profile.d/omarchy.sh"),
++            ("default/systemd/faster-shutdown.conf", "usr/share/omarchy/default/systemd/faster-shutdown.conf",
++             "etc/systemd/system.conf.d/10-faster-shutdown.conf"),
++        )
++        root = self.scratch / "disk"
++        self.environment["TRY_OMARCHY_SYNC_ROOT"] = str(root)
++        self.stub("pacman", "exit 1")
++        sync = BUILT / "usr/lib/try-omarchy/sync-omarchy-system-files"
++        for upstream, runtime, destination in pairs:
++            pristine = (SOURCE / upstream).read_bytes()
++            updated = root / runtime
++            installed = root / destination
++            updated.parent.mkdir(parents=True, exist_ok=True)
++            installed.parent.mkdir(parents=True, exist_ok=True)
++            updated.write_bytes(pristine + b"\n# new release default\n")
++            installed.write_bytes(pristine)
++            self.run_script(sync)
++            self.assertEqual(installed.read_bytes(), updated.read_bytes())
++            installed.write_bytes(pristine + b"\n# edited by admin\n")
++            self.run_script(sync)
++            self.assertEqual(installed.read_bytes(), pristine + b"\n# edited by admin\n")
++
+     def test_all_unowned_system_defaults_materialized_on_fresh_and_upgraded_disks_match(self):
+         fresh = self.scratch / "fresh"
+         (fresh / "etc/skel/.config/nvim").mkdir(parents=True)
 -- 
 2.56.1
 
