@@ -11,7 +11,7 @@ scripts/release/build-guest.sh --output /path/to/artifacts
 ```
 
 Patches 0193 to 0206 move the guest to Omarchy 4.6.0 (upstream
-`v4.6.0`, `1b37ae97`), compatibility revision 82 and runtime `4.6.0-1`.
+`v4.6.0`, `1b37ae97`), compatibility revision 82 and runtime `4.6.0-3`.
 Fresh users get Chrome with Wayland IME and machine browser policies. Existing
 users keep their browser and editor choices. The image ships Folio, Omaview,
 Plain, Omawrite, Papers, Game Vibes, the native screensaver, icon sets and
@@ -22,6 +22,9 @@ only after a successful switch. The guest uses SDDM and direct kernel boot.
 
 Patch 0205 keeps the desktop wallpaper visible while the window resizes, with
 compatibility revision 81 and runtime `4.6.0-2`. The lock screen is unchanged.
+Patch 0206, with compatibility revision 82 and runtime `4.6.0-3`, keeps the
+VM display scale and rotation following the window size and makes the Nautilus
+**Open in Windows** fallback recoverable.
 
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching
