@@ -83,7 +83,54 @@ jobs:
 
       - name: Test launcher on Windows
         working-directory: app
+        env:
+          # approved_url_schemes_windows.go writes and deletes real
+          # HKCU\Software\Classes keys. These tests use random names and
+          # remove them in t.Cleanup, so they are safe to run here.
+          # Without this the whole registry path skips and is never run.
+          TRYOMARCHY_REGISTRY_TEST: "1"
         run: go test ./...
+
+  windows-launcher-race:
+    timeout-minutes: 45
+    name: Windows launcher (race detector)
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      # Every *_windows.go file is compiled out of the Linux -race job, so
+      # the Win32, COM and supervisor code is only race-checked here.
+      # go test -race needs cgo on Windows and runners ship no C compiler.
+      - name: Install MinGW for cgo
+        shell: pwsh
+        run: |
+          choco install --yes --no-progress --limit-output mingw
+          $candidates = @(
+            "$env:ProgramData\mingw64\mingw64\bin",
+            "$env:ProgramData\mingw64\bin",
+            "C:\mingw64\bin",
+            "$env:ChocolateyInstall\bin"
+          )
+          $cc = $candidates | Where-Object { Test-Path (Join-Path $_ "gcc.exe") } | Select-Object -First 1
+          if (-not $cc) { throw "MinGW gcc was not found; cannot build the race detector" }
+          $cc | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          Write-Host "gcc directory: $cc"
+
+      - name: Test launcher with the race detector
+        working-directory: app
+        env:
+          CGO_ENABLED: "1"
+          TRYOMARCHY_REGISTRY_TEST: "1"
+        run: |
+          gcc --version
+          go test -race ./...
 
   importer:
     timeout-minutes: 20
