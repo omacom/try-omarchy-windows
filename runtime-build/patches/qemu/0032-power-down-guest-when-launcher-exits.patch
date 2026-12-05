@@ -1,0 +1,193 @@
+diff --git a/hw/acpi/core.c b/hw/acpi/core.c
+index a6a62a7..97f65c4 100644
+--- a/hw/acpi/core.c
++++ b/hw/acpi/core.c
+@@ -413,6 +413,10 @@ static void acpi_pm1_evt_write_sts(ACPIREGS *ar, uint16_t val)
+ static void acpi_pm1_evt_write_en(ACPIREGS *ar, uint16_t val)
+ {
+     ar->pm1.evt.en = val;
++    if ((val & ACPI_BITMASK_POWER_BUTTON_ENABLE) &&
++        qemu_consume_launcher_power_button()) {
++        ar->pm1.evt.sts |= ACPI_BITMASK_POWER_BUTTON_STATUS;
++    }
+     qemu_system_wakeup_enable(QEMU_WAKEUP_REASON_RTC,
+                               val & ACPI_BITMASK_RT_CLOCK_ENABLE);
+     qemu_system_wakeup_enable(QEMU_WAKEUP_REASON_PMTIMER,
+@@ -422,6 +426,7 @@ static void acpi_pm1_evt_write_en(ACPIREGS *ar, uint16_t val)
+ void acpi_pm1_evt_power_down(ACPIREGS *ar)
+ {
+     if (ar->pm1.evt.en & ACPI_BITMASK_POWER_BUTTON_ENABLE) {
++        qemu_consume_launcher_power_button();
+         ar->pm1.evt.sts |= ACPI_BITMASK_POWER_BUTTON_STATUS;
+         ar->tmr.update_sci(ar);
+     }
+diff --git a/include/system/runstate.h b/include/system/runstate.h
+index 929379a..0c6c753 100644
+--- a/include/system/runstate.h
++++ b/include/system/runstate.h
+@@ -140,6 +140,7 @@ void qemu_system_shutdown_request_with_code(ShutdownCause reason,
+                                             int exit_code);
+ void qemu_system_shutdown_request(ShutdownCause reason);
+ void qemu_system_powerdown_request(void);
++bool qemu_consume_launcher_power_button(void);
+ void qemu_register_powerdown_notifier(Notifier *notifier);
+ void qemu_register_shutdown_notifier(Notifier *notifier);
+ void qemu_system_debug_request(void);
+diff --git a/system/runstate.c b/system/runstate.c
+index 2d4e95a..9af36d3 100644
+--- a/system/runstate.c
++++ b/system/runstate.c
+@@ -39,6 +39,8 @@
+ #include "net/net.h"
+ #include "net/vhost_net.h"
+ #include "qapi/error.h"
++#include "qapi/qapi-commands-control.h"
++#include "qapi/qapi-commands-misc.h"
+ #include "qapi/qapi-commands-run-state.h"
+ #include "qapi/qapi-events-run-state.h"
+ #include "qemu/accel.h"
+@@ -49,6 +51,7 @@
+ #include "qemu/module.h"
+ #include "qemu/sockets.h"
+ #include "qemu/timer.h"
++#include "qemu/cutils.h"
+ #include "qemu/thread.h"
+ #include "qom/object.h"
+ #include "qom/object_interfaces.h"
+@@ -878,6 +881,10 @@ void qemu_system_debug_request(void)
+     qemu_notify_event();
+ }
+ 
++#ifdef _WIN32
++static bool launcher_clean_guest_exit;
++#endif
++
+ static bool main_loop_should_exit(int *status)
+ {
+     RunState r;
+@@ -902,6 +909,10 @@ static bool main_loop_should_exit(int *status)
+                 panic_action == PANIC_ACTION_EXIT_FAILURE) {
+                 *status = EXIT_FAILURE;
+             }
++#ifdef _WIN32
++            launcher_clean_guest_exit = request == SHUTDOWN_CAUSE_GUEST_SHUTDOWN ||
++                                        request == SHUTDOWN_CAUSE_GUEST_RESET;
++#endif
+             return true;
+         }
+     }
+@@ -937,10 +948,98 @@ static bool main_loop_should_exit(int *status)
+     return false;
+ }
+ 
++static bool launcher_power_button_pending;
++
++bool qemu_consume_launcher_power_button(void)
++{
++    bool pending = launcher_power_button_pending;
++
++    launcher_power_button_pending = false;
++    return pending;
++}
++
++#ifdef _WIN32
++static QEMUTimer launcher_exit_timer;
++static int64_t launcher_shutdown_deadline;
++
++static void launcher_shutdown_step(void *opaque)
++{
++    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++
++    if (now >= launcher_shutdown_deadline) {
++        /* Let the next main-loop iteration consume a pending guest request. */
++        if (qemu_shutdown_requested_get() || qemu_reset_requested_get()) {
++            timer_mod(&launcher_exit_timer, now + 1);
++            return;
++        }
++        error_report("guest did not shut down within 90 seconds of launcher exit");
++        /* Take the usual QEMU quit path, including draining and flushing I/O. */
++        qmp_quit(NULL);
++        return;
++    }
++
++    /* Keep the press pending while ACPI masks it. If the kernel has already
++     * enabled ACPI, its userspace power-button handler may still be starting.
++     * Send a fresh press every ten seconds until the guest exits. */
++    launcher_power_button_pending = true;
++    qemu_system_powerdown();
++    timer_mod(&launcher_exit_timer, MIN(now + 10000, launcher_shutdown_deadline));
++}
++
++static void launcher_exit_check(void *opaque)
++{
++    HANDLE launcher = opaque;
++    DWORD result = WaitForSingleObject(launcher, 0);
++
++    if (result == WAIT_TIMEOUT) {
++        timer_mod(&launcher_exit_timer,
++                  qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 250);
++        return;
++    }
++
++    timer_del(&launcher_exit_timer);
++    CloseHandle(launcher);
++    if (result != WAIT_OBJECT_0) {
++        error_report("could not watch the Try Omarchy launcher");
++        return;
++    }
++
++    if (runstate_check(RUN_STATE_PAUSED) || runstate_check(RUN_STATE_IO_ERROR)) {
++        qmp_cont(NULL);
++    } else if (runstate_check(RUN_STATE_SUSPENDED)) {
++        qemu_system_wakeup_request(QEMU_WAKEUP_REASON_OTHER, NULL);
++    }
++    launcher_shutdown_deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 90000;
++    timer_init_ms(&launcher_exit_timer, QEMU_CLOCK_REALTIME,
++                  launcher_shutdown_step, NULL);
++    launcher_shutdown_step(NULL);
++}
++
++static void launcher_exit_watch(void)
++{
++    const char *value = g_getenv("TRYOMARCHY_LAUNCHER_HANDLE");
++    uint64_t handle;
++
++    if (!value || qemu_strtou64(value, NULL, 10, &handle) < 0 ||
++        !handle || handle >= UINTPTR_MAX) {
++        return;
++    }
++
++    HANDLE launcher = (HANDLE)(uintptr_t)handle;
++    SetHandleInformation(launcher, HANDLE_FLAG_INHERIT, 0);
++    timer_init_ms(&launcher_exit_timer, QEMU_CLOCK_REALTIME, launcher_exit_check,
++                  launcher);
++    timer_mod(&launcher_exit_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
++}
++#endif
++
+ int qemu_main_loop(void)
+ {
+     int status = EXIT_SUCCESS;
+ 
++#ifdef _WIN32
++    launcher_exit_watch();
++#endif
+     while (!main_loop_should_exit(&status)) {
+         main_loop_wait(false);
+     }
+@@ -1034,6 +1133,15 @@ void qemu_cleanup(int status)
+     job_cancel_sync_all();
+     bdrv_close_all();
+ 
++#ifdef _WIN32
++    const char *run_id = g_getenv("TRYOMARCHY_GUEST_RUN_ID");
++    if (launcher_clean_guest_exit && status == EXIT_SUCCESS && run_id && *run_id) {
++        /* Keep the outcome available even if neither launcher saw the event. */
++        fprintf(stderr, "Try Omarchy: guest shutdown completed %s\n", run_id);
++        fflush(stderr);
++    }
++#endif
++
+     /* vhost-user must be cleaned up before chardevs.  */
+     tpm_cleanup();
+     net_cleanup();

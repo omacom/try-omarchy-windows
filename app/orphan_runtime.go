@@ -1,6 +1,11 @@
 package main
 
-import "time"
+import (
+	"bufio"
+	"os"
+	"path/filepath"
+	"time"
+)
 
 // A launcher that dies (a crash, Task Manager, an antivirus kill) leaves its
 // QEMU running: the guest is still writing to the disk and the runtime's
@@ -24,6 +29,7 @@ const (
 
 // orphanRuntime is how the launcher reaches a QEMU it did not start.
 type orphanRuntime struct {
+	cleanExit    func() bool        // this runtime confirmed a clean guest exit
 	alive        func() bool        // a runtime answers on the private control sockets
 	confirm      func() bool        // may Omarchy be shut down now?
 	powerdown    func() error       // ask the guest to shut down
@@ -35,14 +41,45 @@ type orphanRuntime struct {
 	sleep        func(time.Duration)
 }
 
+// QEMU records a clean exit after closing its disks. Match the run ID so a
+// leftover log cannot hide an interrupted session.
+func runtimeReportedCleanExit(vmDir string) bool {
+	record, err := readGuestExit(filepath.Dir(vmDir))
+	if err != nil || record.RunID == "" {
+		return false
+	}
+	log, err := os.Open(filepath.Join(vmDir, "qemu-stderr.log"))
+	if err != nil {
+		return false
+	}
+	defer log.Close()
+	marker := "Try Omarchy: guest shutdown completed " + record.RunID
+	lines := bufio.NewReader(log)
+	oversized := false
+	for {
+		line, prefix, err := lines.ReadLine()
+		if err != nil {
+			return false
+		}
+		if !oversized && !prefix && string(line) == marker {
+			return true
+		}
+		oversized = prefix
+	}
+}
+
 // resolve settles a leftover runtime. proceed is false when the launch must
 // stop without touching anything. clean reports that the guest shut down by
 // itself, so the session it belonged to did not end uncleanly after all.
 func (o orphanRuntime) resolve() (proceed, clean bool) {
 	if !o.alive() {
-		return true, false
+		return true, o.cleanExit()
 	}
-	if !o.confirm() {
+	confirmed := o.confirm()
+	if !o.alive() {
+		return true, o.cleanExit()
+	}
+	if !confirmed {
 		return false, false
 	}
 	now := o.now
@@ -50,12 +87,12 @@ func (o orphanRuntime) resolve() (proceed, clean bool) {
 		now = time.Now
 	}
 	deadline := now().Add(orphanShutdownGrace)
-	clean = o.powerdown() == nil
+	_ = o.powerdown()
 	forced := false
 	for {
 		switch o.state() {
 		case orphanGone:
-			return true, clean
+			return true, o.cleanExit()
 		case orphanGuestOff:
 			// The guest is down; only the QEMU process is left to reap.
 			_ = o.quit()
@@ -65,10 +102,14 @@ func (o orphanRuntime) resolve() (proceed, clean bool) {
 				o.failed()
 				return false, false
 			}
-			if !o.confirmForce() {
+			confirmed := o.confirmForce()
+			if !o.alive() {
+				return true, o.cleanExit()
+			}
+			if !confirmed {
 				return false, false
 			}
-			forced, clean = true, false
+			forced = true
 			deadline = now().Add(orphanForceGrace)
 			_ = o.quit()
 		}

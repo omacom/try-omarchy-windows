@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -371,7 +372,7 @@ func main() {
 		// This process now owns the installation. A QEMU left behind by a
 		// launcher that died still has the disk and runtime open, so settle
 		// it before anything below reads or changes them.
-		if !settleOrphanedRuntime() {
+		if !settleOrphanedRuntime(cfg.dir) {
 			return
 		}
 	}
@@ -698,6 +699,13 @@ func main() {
 	}
 	// Per-run stderr: the memory ladder sniffs this file, stale errors from a
 	// previous run must not be mistaken for this one's.
+	runtimeCleanExit := runtimeReportedCleanExit(cfg.vmDir)
+	if runtimeCleanExit {
+		// Preserve the runtime's report if this launcher closes before boot.
+		if err := recordGuestExit(cfg.dir, true, "runtime-guest-shutdown"); err != nil {
+			logf("could not record the runtime's clean guest exit: %v", err)
+		}
+	}
 	os.Remove(filepath.Join(cfg.vmDir, "qemu-stderr.log"))
 
 	updatesEnabled := !snapshotRecovery && !cfg.desktop.AutomaticUpdatesDisabled && automaticUpdatesEnabled(cfg, *noUpdate, *release, *sumsSHA256)
@@ -954,11 +962,10 @@ func main() {
 		}
 		fatal(uiTextWith("fatal.disk", map[string]string{"error": err.Error()}))
 	}
-	// An orphaned Omarchy this launch shut down cleanly did not lose anything,
-	// whatever its dead launcher last recorded.
+	// QEMU can confirm a clean exit even if its launcher died first.
 	if offer, err := offerSnapshotRecovery(cfg.dir); err != nil {
 		logf("could not read previous guest exit: %v", err)
-	} else if offer && !orphanShutDownCleanly && msgBox(uiText("shutdown.unclean_recovery"), mbYesNo|mbIconQuestion|mbDefbutton2) == idYes {
+	} else if offer && !runtimeCleanExit && msgBox(uiText("shutdown.unclean_recovery"), mbYesNo|mbIconQuestion|mbDefbutton2) == idYes {
 		// A restore moves the vm folder aside, which Windows refuses while
 		// this process holds shell.log open inside it.
 		resumeLog := suspendLogFile(&logFile, &os.Stderr, consoleStderr)
@@ -1218,11 +1225,13 @@ func supervise(cfg *config, cmdline string) bool {
 		}
 		guestRuntimeGeneration.Add(1)
 		guestExitedCleanly.Store(false)
-		// Not "running" yet: a launch that fails or is cancelled before the
-		// guest is supervised must not look like an interrupted session.
-		if err := recordGuestExit(cfg.dir, false, guestExitStarting); err != nil {
-			logf("could not record guest start: %v", err)
+		// Persist the QEMU attempt's identity before launching it. A stale
+		// log cannot confirm the exit of a later attempt.
+		runID := rand.Text()
+		if err := writeGuestExit(cfg.dir, guestExitRecord{Reason: guestExitStarting, RunID: runID}); err != nil {
+			fatal(uiTextWith("fatal.session_record", map[string]string{"error": err.Error()}))
 		}
+		proc.Env = append(proc.Env, "TRYOMARCHY_GUEST_RUN_ID="+runID)
 		if windowsSessionEnding.Load() {
 			guestLaunchInProgress.Store(false)
 			if ef != nil {
@@ -1233,9 +1242,7 @@ func supervise(cfg *config, cmdline string) bool {
 		// QEMU runs from here on. How this launch ends now says something
 		// about a pending update.
 		guestBootAttempted.Store(true)
-		err = proc.Start()
-		// QEMU inherits its own handle. Closing ours per attempt keeps retries
-		// and guest reboots from leaking one handle each.
+		err = startQemuWithLauncherHandle(proc)
 		if ef != nil {
 			ef.Close()
 		}
@@ -1367,7 +1374,7 @@ func supervise(cfg *config, cmdline string) bool {
 		}
 		if qmp != nil {
 			guestUp.Store(true)
-			if err := recordGuestExit(cfg.dir, false, guestExitRunning); err != nil {
+			if err := writeGuestExit(cfg.dir, guestExitRecord{Reason: guestExitRunning, RunID: runID}); err != nil {
 				logf("could not record the running guest: %v", err)
 			}
 			if pref, e := loadUSBPreferences(cfg.dir); e != nil {
@@ -1391,7 +1398,7 @@ func supervise(cfg *config, cmdline string) bool {
 			// update components rollback-capable until the in-guest readiness
 			// service reaches userspace and networking.
 			defer qmp.close()
-			return watch(cfg, qmp, exited)
+			return watch(cfg, qmp, exited, runID)
 		}
 		qemuPid.Store(0)
 		if !startupDead {
@@ -1410,7 +1417,7 @@ func supervise(cfg *config, cmdline string) bool {
 	return false
 }
 
-func watch(cfg *config, qmp *qmpConn, exited <-chan error) bool {
+func watch(cfg *config, qmp *qmpConn, exited <-chan error, runID string) bool {
 	logf("supervisor: watching guest lifecycle and file drops")
 	lines := qmp.readLines()
 	reason := ""
@@ -1726,7 +1733,7 @@ drained:
 	if !cleanExit && cancelledStartup && !postReady && reason != "reboot" {
 		reason = guestExitCancelled
 	}
-	if err := recordGuestExit(cfg.dir, cleanExit, reason); err != nil {
+	if err := writeGuestExit(cfg.dir, guestExitRecord{Clean: cleanExit, Reason: reason, RunID: runID}); err != nil {
 		logf("could not record guest exit: %v", err)
 	}
 	guestExitedCleanly.Store(cleanExit)

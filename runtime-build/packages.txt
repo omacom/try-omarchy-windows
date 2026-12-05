@@ -2,7 +2,6 @@ bison
 diffutils
 flex
 git
-mingw-w64-ucrt-x86_64-SDL2
 mingw-w64-ucrt-x86_64-dtc
 mingw-w64-ucrt-x86_64-gcc
 mingw-w64-ucrt-x86_64-glib2

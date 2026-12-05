@@ -4,16 +4,13 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"time"
 )
 
-// orphanShutDownCleanly is set when this launch found Omarchy still running
-// without a launcher and the guest shut down by itself when asked.
-var orphanShutDownCleanly bool
-
 // settleOrphanedRuntime deals with a QEMU whose launcher is gone. It returns
 // false when the launch must stop here, leaving everything as it is.
-func settleOrphanedRuntime() bool {
+func settleOrphanedRuntime(dir string) bool {
 	var client *qmpClient
 	defer func() {
 		if client != nil {
@@ -39,7 +36,8 @@ func settleOrphanedRuntime() bool {
 		return err
 	}
 	runtime := orphanRuntime{
-		alive: qmpControlAnswering,
+		cleanExit: func() bool { return runtimeReportedCleanExit(filepath.Join(dir, "vm")) },
+		alive:     qmpControlAnswering,
 		confirm: func() bool {
 			logf("startup: Omarchy is still running without a launcher")
 			return msgBox(uiText("startup.orphan.confirm"), mbYesNo|mbIconQuestion) == idYes
@@ -67,7 +65,6 @@ func settleOrphanedRuntime() bool {
 		sleep:  time.Sleep,
 	}
 	proceed, clean := runtime.resolve()
-	orphanShutDownCleanly = clean
 	if proceed && clean {
 		logf("startup: the leftover Omarchy shut down cleanly")
 	}

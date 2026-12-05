@@ -5,6 +5,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 )
 
 type orphanScript struct {
+	cleanExit    bool
 	alive        bool
 	confirm      bool
 	confirmForce bool
@@ -35,8 +38,9 @@ func (s *orphanScript) runtime() orphanRuntime {
 	start := time.Unix(1_700_000_000, 0)
 	s.clock = start
 	return orphanRuntime{
-		alive:   func() bool { s.calls = append(s.calls, "alive"); return s.alive },
-		confirm: func() bool { s.calls = append(s.calls, "confirm"); return s.confirm },
+		cleanExit: func() bool { return s.cleanExit },
+		alive:     func() bool { s.calls = append(s.calls, "alive"); return s.alive },
+		confirm:   func() bool { s.calls = append(s.calls, "confirm"); return s.confirm },
 		powerdown: func() error {
 			s.calls = append(s.calls, "powerdown")
 			return s.powerdownErr
@@ -84,35 +88,35 @@ func TestOrphanRuntimeResolution(t *testing.T) {
 		},
 		"the user keeps Omarchy running": {
 			script:  orphanScript{alive: true},
-			proceed: false, calls: []string{"alive", "confirm"},
+			proceed: false, calls: []string{"alive", "confirm", "alive"},
 		},
 		"the guest shuts down by itself": {
-			script:  orphanScript{alive: true, confirm: true, states: []orphanState{orphanRunning, orphanRunning, orphanGone}},
-			proceed: true, clean: true, calls: []string{"alive", "confirm", "powerdown"},
+			script:  orphanScript{cleanExit: true, alive: true, confirm: true, states: []orphanState{orphanRunning, orphanRunning, orphanGone}},
+			proceed: true, clean: true, calls: []string{"alive", "confirm", "alive", "powerdown"},
 			minSlept: 2 * orphanPollInterval, maxSleptTime: 2 * orphanPollInterval,
 		},
 		"a powered-off guest's QEMU is reaped": {
-			script:  orphanScript{alive: true, confirm: true, states: []orphanState{orphanRunning, orphanGuestOff}, afterQuit: []orphanState{orphanGone}},
-			proceed: true, clean: true, calls: []string{"alive", "confirm", "powerdown", "quit"},
+			script:  orphanScript{cleanExit: true, alive: true, confirm: true, states: []orphanState{orphanRunning, orphanGuestOff}, afterQuit: []orphanState{orphanGone}},
+			proceed: true, clean: true, calls: []string{"alive", "confirm", "alive", "powerdown", "quit"},
 		},
 		"a hung guest is not stopped without asking": {
 			script:  orphanScript{alive: true, confirm: true, states: []orphanState{orphanRunning}},
-			proceed: false, calls: []string{"alive", "confirm", "powerdown", "confirmForce"},
+			proceed: false, calls: []string{"alive", "confirm", "alive", "powerdown", "confirmForce", "alive"},
 			minSlept: orphanShutdownGrace, maxSleptTime: orphanShutdownGrace,
 		},
 		"a hung guest is stopped when the user agrees": {
 			script:  orphanScript{alive: true, confirm: true, confirmForce: true, states: []orphanState{orphanRunning}, afterQuit: []orphanState{orphanRunning, orphanGone}},
-			proceed: true, clean: false, calls: []string{"alive", "confirm", "powerdown", "confirmForce", "quit"},
+			proceed: true, clean: false, calls: []string{"alive", "confirm", "alive", "powerdown", "confirmForce", "alive", "quit"},
 			minSlept: orphanShutdownGrace,
 		},
 		"a QEMU that ignores quit stops the launch": {
 			script:  orphanScript{alive: true, confirm: true, confirmForce: true, states: []orphanState{orphanRunning}},
-			proceed: false, calls: []string{"alive", "confirm", "powerdown", "confirmForce", "quit", "failed"},
+			proceed: false, calls: []string{"alive", "confirm", "alive", "powerdown", "confirmForce", "alive", "quit", "failed"},
 			minSlept: orphanShutdownGrace + orphanForceGrace, maxSleptTime: orphanShutdownGrace + orphanForceGrace,
 		},
 		"a shutdown that could not be requested is not called clean": {
 			script:  orphanScript{alive: true, confirm: true, powerdownErr: errors.New("socket busy"), states: []orphanState{orphanGone}},
-			proceed: true, clean: false, calls: []string{"alive", "confirm", "powerdown"},
+			proceed: true, clean: false, calls: []string{"alive", "confirm", "alive", "powerdown"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -134,6 +138,36 @@ func TestOrphanRuntimeResolution(t *testing.T) {
 	}
 }
 
+func TestOrphanRuntimeFallbackAfterAcknowledgedPowerdown(t *testing.T) {
+	const relaunchDelay = 5 * time.Second
+	script := orphanScript{alive: true, confirm: true}
+	rt := script.runtime()
+	rt.state = func() orphanState {
+		if script.slept >= orphanShutdownGrace-relaunchDelay {
+			return orphanGone
+		}
+		return orphanRunning
+	}
+	if proceed, clean := rt.resolve(); !proceed || clean {
+		t.Fatalf("after runtime fallback: proceed=%t clean=%t, want true false", proceed, clean)
+	}
+	if want := []string{"alive", "confirm", "alive", "powerdown"}; !slices.Equal(script.calls, want) {
+		t.Fatalf("steps = %v, want %v", script.calls, want)
+	}
+}
+
+func TestOrphanRuntimeRechecksAfterDeclinedShutdown(t *testing.T) {
+	script := orphanScript{alive: true}
+	rt := script.runtime()
+	rt.confirm = func() bool {
+		script.alive = false
+		return false
+	}
+	if proceed, clean := rt.resolve(); !proceed || clean {
+		t.Fatalf("after runtime disappeared during prompt: proceed=%t clean=%t, want true false", proceed, clean)
+	}
+}
+
 func TestOrphanRuntimeWaitsByWallClock(t *testing.T) {
 	script := orphanScript{
 		alive:            true,
@@ -147,7 +181,7 @@ func TestOrphanRuntimeWaitsByWallClock(t *testing.T) {
 	if proceed || clean {
 		t.Fatalf("proceed=%t clean=%t, want false false", proceed, clean)
 	}
-	wantCalls := []string{"alive", "confirm", "powerdown", "confirmForce", "quit", "failed"}
+	wantCalls := []string{"alive", "confirm", "alive", "powerdown", "confirmForce", "alive", "quit", "failed"}
 	if !slices.Equal(script.calls, wantCalls) {
 		t.Fatalf("steps = %v, want %v", script.calls, wantCalls)
 	}
@@ -166,6 +200,7 @@ func TestOrphanRuntimeWaitsByWallClock(t *testing.T) {
 	}
 	// A nil now defaults to time.Now instead of panicking.
 	rt := orphanRuntime{
+		cleanExit: func() bool { return true },
 		alive:     func() bool { return true },
 		confirm:   func() bool { return true },
 		powerdown: func() error { return nil },
@@ -174,6 +209,73 @@ func TestOrphanRuntimeWaitsByWallClock(t *testing.T) {
 	}
 	if proceed, clean := rt.resolve(); !proceed || !clean {
 		t.Fatalf("default clock: proceed=%t clean=%t, want true true", proceed, clean)
+	}
+}
+
+func writeRuntimeExitLog(t *testing.T, runID, log string) string {
+	t.Helper()
+	dir := t.TempDir()
+	vm := filepath.Join(dir, "vm")
+	if err := os.Mkdir(vm, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeGuestExit(dir, guestExitRecord{Reason: guestExitRunning, RunID: runID}); err != nil {
+		t.Fatal(err)
+	}
+	if log != "" {
+		if err := os.WriteFile(filepath.Join(vm, "qemu-stderr.log"), []byte(log), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return vm
+}
+
+func TestRuntimeReportedCleanExit(t *testing.T) {
+	for label, test := range map[string]struct {
+		runID string
+		log   string
+		clean bool
+	}{
+		"clean":    {"CURRENT", "warning\nTry Omarchy: guest shutdown completed CURRENT\r\n", true},
+		"fallback": {"CURRENT", "guest did not shut down within 90 seconds of launcher exit\n", false},
+		"partial":  {"CURRENT", "Try Omarchy: guest shutdown complete", false},
+		"missing":  {"CURRENT", "", false},
+		"legacy":   {"", "Try Omarchy: guest shutdown completed\n", false},
+	} {
+		t.Run(label, func(t *testing.T) {
+			vm := writeRuntimeExitLog(t, test.runID, test.log)
+			if got := runtimeReportedCleanExit(vm); got != test.clean {
+				t.Fatalf("runtimeReportedCleanExit() = %v, want %v", got, test.clean)
+			}
+		})
+	}
+}
+
+func TestRuntimeReportedCleanExitAfterOversizedDiagnostic(t *testing.T) {
+	const marker = "Try Omarchy: guest shutdown completed CURRENT\n"
+	longLine := strings.Repeat("x", 64<<10)
+	if !runtimeReportedCleanExit(writeRuntimeExitLog(t, "CURRENT", longLine+"\n"+marker)) {
+		t.Fatal("oversized diagnostic hid the clean-exit marker")
+	}
+	if runtimeReportedCleanExit(writeRuntimeExitLog(t, "CURRENT", longLine+marker)) {
+		t.Fatal("suffix of an oversized diagnostic was mistaken for a marker")
+	}
+}
+
+func TestRuntimeReportedCleanExitRejectsStaleMarker(t *testing.T) {
+	log := "Try Omarchy: guest shutdown completed\nTry Omarchy: guest shutdown completed OLD\n"
+	if runtimeReportedCleanExit(writeRuntimeExitLog(t, "NEW", log)) {
+		t.Fatal("an earlier run's clean-exit marker suppressed recovery for the running guest")
+	}
+
+	vm := writeRuntimeExitLog(t, "NEW", "Try Omarchy: guest shutdown completed OLD\n")
+	// The decoder can extract a run ID even when another field is invalid.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(vm), guestExitFilename),
+		[]byte(`{"clean":"invalid","reason":"running","runId":"OLD"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if runtimeReportedCleanExit(vm) {
+		t.Fatal("a malformed exit record validated a clean-exit marker")
 	}
 }
 

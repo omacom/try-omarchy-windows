@@ -29,14 +29,20 @@ type guestExitRecord struct {
 	Clean  bool      `json:"clean"`
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at"`
+	RunID  string    `json:"runId,omitempty"`
 }
 
 var guestExitMu sync.Mutex
 
 func recordGuestExit(dir string, clean bool, reason string) error {
+	return writeGuestExit(dir, guestExitRecord{Clean: clean, Reason: reason})
+}
+
+func writeGuestExit(dir string, record guestExitRecord) error {
 	guestExitMu.Lock()
 	defer guestExitMu.Unlock()
-	data, err := json.Marshal(guestExitRecord{clean, reason, time.Now()})
+	record.At = time.Now()
+	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
@@ -70,16 +76,22 @@ func cleanGuestShutdown(line string) bool {
 		(event.Data.Reason == "guest-shutdown" || event.Data.Reason == "guest-reset")
 }
 
-func previousGuestExitUnclean(dir string) (bool, error) {
+func readGuestExit(dir string) (guestExitRecord, error) {
+	var record guestExitRecord
 	data, err := os.ReadFile(filepath.Join(dir, guestExitFilename))
+	if err != nil {
+		return record, err
+	}
+	err = json.Unmarshal(data, &record)
+	return record, err
+}
+
+func previousGuestExitUnclean(dir string) (bool, error) {
+	record, err := readGuestExit(dir)
 	if os.IsNotExist(err) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
-	}
-	var record guestExitRecord
-	if err := json.Unmarshal(data, &record); err != nil {
 		return false, err
 	}
 	if record.Reason == guestExitStarting || record.Reason == guestExitCancelled {

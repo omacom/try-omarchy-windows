@@ -116,7 +116,9 @@ static SDL_Window *SDL_GetWindowFromID(uint32_t id) {
 }
 static int sdl_handled_mod;
 static int get_mod_state(int mod) {return mod;}
-static void dpy_set_ui_info(QemuConsole *c,QemuUIInfo *i,bool b) {}
+static void sdl2_resize_guest(struct sdl2_console *s, bool delay) {}
+static bool dpy_ui_info_supported(QemuConsole *c) {return false;}
+static void sdl2_gl_hold_frame(struct sdl2_console *s) {}
 static void SDL_StopTextInput(void) {}
 static void SDL_StartTextInput(void) {}
 static void update_displaychangelistener(DisplayChangeListener *d,int i) {}

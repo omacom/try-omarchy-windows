@@ -18,6 +18,10 @@ work=$(mktemp -d "$temp_root/try-omarchy-runtime.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf -- "$work"' EXIT
 
 python "$recipe/validate-lock.py" "$lock"
+pacman -Q mingw-w64-ucrt-x86_64-SDL2 >/dev/null || {
+    echo "Install native SDL2 with runtime-build/install-sdl2.sh" >&2
+    exit 1
+}
 
 lock_value() {
     python - "$lock" "$1" "$2" <<'PY'
@@ -116,6 +120,7 @@ python "$recipe/test-fd-setsize.py" "$qemu_source"
 python "$recipe/test-file-drop.py" "$qemu_source/ui/sdl2.c"
 python "$recipe/test-windows-share.py" "$qemu_source/hw/9pfs/9p-util-win32.c"
 python "$recipe/test-sdl-scanout.py" "$qemu_source/ui/sdl2-gl.c"
+python "$recipe/test-launcher-powerdown.py" "$qemu_source"
 python "$recipe/test-sdl-input.py" "$qemu_source/ui/sdl2.c"
 python "$recipe/test-whpx-cpu-model.py" "$qemu_source"
 python "$recipe/test-sdl-keyboard-hook.py" "$qemu_source"

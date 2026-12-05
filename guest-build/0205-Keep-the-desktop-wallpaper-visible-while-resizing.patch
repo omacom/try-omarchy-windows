@@ -1,0 +1,362 @@
+From 96526a2f227ec4defee94ed35ccea756272de1cc Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:08:02 -0500
+Subject: [PATCH] Keep the desktop wallpaper visible while resizing
+
+---
+ .../omarchy/retain-wallpaper-on-resize.patch  | 16 ++++++++++++++
+ guest/scripts/finalize-rootfs.sh              |  3 ++-
+ guest/spec.json                               | 21 ++++++++++++++++++-
+ guest/tests/test_aquamarine_contract.py       |  2 +-
+ guest/tests/test_battery_details.py           |  2 +-
+ guest/tests/test_clipboard_pull.py            |  2 +-
+ guest/tests/test_compositor_health.py         |  2 +-
+ guest/tests/test_desktop_drawn.py             |  2 +-
+ guest/tests/test_ghostty_gl.py                |  2 +-
+ guest/tests/test_guest_qol.py                 |  2 +-
+ guest/tests/test_kernel_headers_hold.py       |  2 +-
+ guest/tests/test_live_update.py               |  2 +-
+ guest/tests/test_native_nightlight.py         |  2 +-
+ guest/tests/test_notification_privacy.py      |  4 ++--
+ guest/tests/test_qt612_palette.py             |  4 ++--
+ guest/tests/test_refresh_pacman.py            |  2 +-
+ guest/tests/test_snapper_guest.py             |  4 ++--
+ guest/tests/test_url_schemes.py               |  2 +-
+ guest/tests/test_windows_volume_sync.py       |  2 +-
+ guest/tests/verify.py                         | 15 ++++++++++---
+ 20 files changed, 69 insertions(+), 24 deletions(-)
+ create mode 100644 guest/patches/omarchy/retain-wallpaper-on-resize.patch
+
+diff --git a/guest/patches/omarchy/retain-wallpaper-on-resize.patch b/guest/patches/omarchy/retain-wallpaper-on-resize.patch
+new file mode 100644
+index 0000000..35d1ef9
+--- /dev/null
++++ b/guest/patches/omarchy/retain-wallpaper-on-resize.patch
+@@ -0,0 +1,16 @@
++--- a/shell/Ui/BackgroundMedia.qml
+++++ b/shell/Ui/BackgroundMedia.qml
++@@ -20,2 +20,3 @@
++   property bool constrainDecode: false
+++  property bool retainPrevious: false
++   property size decodeSize: Qt.size(0, 0)
++@@ -46,2 +47,3 @@
++       asynchronous: true
+++      retainWhileLoading: root.retainPrevious
++       cache: root.cached
++--- a/shell/plugins/background/Background.qml
+++++ b/shell/plugins/background/Background.qml
++@@ -532,2 +532,3 @@
++         constrainDecode: true
+++        retainPrevious: true
++         decodeSize: panel.decodeSize(root.displayedBackground)
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index a4605de..83225fe 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -301,7 +301,8 @@ tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
+ # and has the agent keep the file types allowed in Settings for them.
+ # Revision 79 keeps panel display preferences on resize and loads ntsync at boot.
+ # Revision 80 invalidates outdated display timings when the config is unreadable.
+-compat_revision=80
++# Revision 81 ships desktop wallpaper retention in the Omarchy runtime.
++compat_revision=81
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ 
+ # Fail the build if DKMS or networking modules were not packaged for this kernel.
+diff --git a/guest/spec.json b/guest/spec.json
+index 6fd82e9..ff383a9 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -30,7 +30,7 @@
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+-    "packageRelease": 1,
++    "packageRelease": 2,
+     "integrationDepends": [
+       "adwaita-cursors",
+       "disktree-bin",
+@@ -309,6 +309,25 @@
+             "afterSha256": "7df9713a269cefce720d1c8c5c02649e41c185e847d443fa8424f971328eab76"
+           }
+         ]
++      },
++      {
++        "id": "retain-wallpaper-on-resize",
++        "description": "Keep the desktop wallpaper visible while the shell decodes it at the new output size.",
++        "reference": "https://doc.qt.io/qt-6/qml-qtquick-image.html#retainWhileLoading-prop",
++        "patch": "patches/omarchy/retain-wallpaper-on-resize.patch",
++        "patchSha256": "813525f3efa5a365c4b40634182a14085af124976c5f949afc4f31aee099800a",
++        "targets": [
++          {
++            "path": "shell/Ui/BackgroundMedia.qml",
++            "beforeSha256": "163108e5b22f9afd49b072226cad119c2a0e5a2dc19e024f6884d4a4fe02e568",
++            "afterSha256": "ddaf6b1d9dd3b8496829489cf1206b2697d4e723194fa7d49fba5ee4df14f0ae"
++          },
++          {
++            "path": "shell/plugins/background/Background.qml",
++            "beforeSha256": "f7540ec66b04dc6019f64b2f47b830f6f113590643c4367659e30e68e0a6496a",
++            "afterSha256": "aba8e29cef9f078a54d802f8b3e584eec228b5f462bdc929b0c85512f08ce9ec"
++          }
++        ]
+       }
+     ],
+     "requiredPaths": [
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index acfabce..3a8dd93 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -78,7 +78,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=80', finalizer)
++        self.assertIn('compat_revision=81', finalizer)
+         self.assertIn('cp /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index 7b18ae0..6d3ee1f 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=80", finalize)
++        self.assertIn("compat_revision=81", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index 25c4d16..0720869 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=80', finalizer)
++        self.assertIn('compat_revision=81', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index 0b5e430..2827ada 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=80', finalizer)
++        self.assertIn('compat_revision=81', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index 83e2f14..251a213 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=80', finalizer)
++        self.assertIn('compat_revision=81', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index 4cda5b0..9443e4c 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=80', finalizer)
++        self.assertIn('compat_revision=81', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index 92e3c2b..27faddd 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=80", finalize)
++        self.assertIn("compat_revision=81", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index d951377..cf9169d 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=80', finalize)
++        self.assertIn('compat_revision=81', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index a25fcc7..9d86d40 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -176,7 +176,7 @@ class LiveUpdateTests(unittest.TestCase):
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=80', finalizer)
++        self.assertIn('compat_revision=81', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index d9db82d..acee037 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=80', finalizer)
++        self.assertIn('compat_revision=81', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index b446104..2bdc874 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,8 +116,8 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=80', finalizer)
++        self.assertIn('compat_revision=81', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 1)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 2)
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index 27f6744..24f0612 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,10 +170,10 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=80', finalizer)
++        self.assertIn('compat_revision=81', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+-        self.assertEqual(self.build_spec['upstream']['packageRelease'], 1)
++        self.assertEqual(self.build_spec['upstream']['packageRelease'], 2)
+         service = (OVERLAY / 'etc/systemd/system/try-omarchy-catch-up.service').read_text()
+         self.assertIn('Before=display-manager.service', service)
+         catch_up = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index cc3cc87..c13491e 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -155,7 +155,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/local/lib/try-omarchy/pacman-layer', paths)
+         self.assertIn('usr/share/try-omarchy/arch-mirrorlist', paths)
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+-        self.assertIn('compat_revision=80', finalize)
++        self.assertIn('compat_revision=81', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -D -m 0644 /etc/pacman.d/mirrorlist "$root/usr/share/try-omarchy/arch-mirrorlist"',
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index 7950b0e..c37e513 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=80', finalizer)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 1)
++        self.assertIn('compat_revision=81', finalizer)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 2)
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index 2726eb9..2b4ae1d 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=80", finalizer)
++        self.assertIn("compat_revision=81", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index 3bd82d0..4086d10 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=80", finalize)
++        self.assertIn("compat_revision=81", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 2401e13..e6305b3 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -72,7 +72,7 @@ def main() -> None:
+     backports = authenticity["backports"]
+     check(
+         [backport.get("id") for backport in backports]
+-        == ["notification-screen-privacy", "setup-host-timezone", "clock-timezone-refresh", "update-free-space-message", "windows-power-profile", "virtio-nightlight", "cpu-animations-toggle", "refresh-pacman-guest-layer"],
++        == ["notification-screen-privacy", "setup-host-timezone", "clock-timezone-refresh", "update-free-space-message", "windows-power-profile", "virtio-nightlight", "cpu-animations-toggle", "refresh-pacman-guest-layer", "retain-wallpaper-on-resize"],
+         "Omarchy backports are explicitly ordered and identified",
+     )
+     for backport in backports:
+@@ -85,7 +85,7 @@ def main() -> None:
+         )
+         check(
+             backport.get("reference", "").startswith(
+-                ("https://github.com/basecamp/omarchy/", "https://github.com/omacom/omarchy/pull/", "https://github.com/omacom/try-omarchy/commit/", "https://github.com/omacom/try-omarchy-windows/issues/", "https://doc.qt.io/qt-6/qml-qtqml-date.html#timeZoneUpdated-method")
++                ("https://github.com/basecamp/omarchy/", "https://github.com/omacom/omarchy/pull/", "https://github.com/omacom/try-omarchy/commit/", "https://github.com/omacom/try-omarchy-windows/issues/", "https://doc.qt.io/qt-6/qml-qtqml-date.html#timeZoneUpdated-method", "https://doc.qt.io/qt-6/qml-qtquick-image.html#retainWhileLoading-prop")
+             ),
+             f"backport has a review reference: {backport['id']}",
+         )
+@@ -100,6 +100,15 @@ def main() -> None:
+                 f"backport target digests are pinned: {backport['id']} {target['path']}",
+             )
+ 
++    wallpaper_patch = read(GUEST / "patches/omarchy/retain-wallpaper-on-resize.patch")
++    shared, desktop = wallpaper_patch.split("--- a/shell/plugins/background/Background.qml", 1)
++    check(
++        "+  property bool retainPrevious: false" in shared
++        and "+      retainWhileLoading: root.retainPrevious" in shared
++        and "+        retainPrevious: true" in desktop,
++        "wallpaper retention is enabled only by the desktop background, leaving lock privacy unchanged",
++    )
++
+     configure = read(GUEST / "scripts/configure-rootfs.sh")
+     check(
+         'cat "$guest_dir/fragments/chromium-flags-wayland-ime.append.conf" >>"$flags"' in configure
+@@ -388,7 +397,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=80" in finalize_rootfs
++        "compat_revision=81" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
+-- 
+2.56.1
+
