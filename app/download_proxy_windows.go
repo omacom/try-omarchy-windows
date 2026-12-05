@@ -39,13 +39,13 @@ type winHTTPProxyInfo struct {
 	proxy, bypass *uint16
 }
 
-func proxyString(p *uint16) string {
+func utf16PtrString(p *uint16) string {
 	if p == nil {
 		return ""
 	}
-	return syscall.UTF16ToString(unsafe.Slice(p, proxyStringLength(p)))
+	return syscall.UTF16ToString(unsafe.Slice(p, utf16PtrLength(p)))
 }
-func proxyStringLength(p *uint16) int {
+func utf16PtrLength(p *uint16) int {
 	for i := 0; i < 32768; i++ {
 		if *(*uint16)(unsafe.Add(unsafe.Pointer(p), i*2)) == 0 {
 			return i
@@ -112,7 +112,7 @@ func resolveWindowsProxy(target *url.URL) (*url.URL, error) {
 
 func windowsProxyForConfig(target *url.URL, cfg *ieProxyConfig) (*url.URL, error) {
 	if cfg.autoURL == nil && cfg.autoDetect == 0 {
-		return systemProxyURL(target, proxyString(cfg.proxy), proxyString(cfg.bypass))
+		return systemProxyURL(target, utf16PtrString(cfg.proxy), utf16PtrString(cfg.bypass))
 	}
 	agent, _ := syscall.UTF16PtrFromString("Try Omarchy updater")
 	session, _, err := procWinHTTPOpen.Call(uintptr(unsafe.Pointer(agent)), 1, 0, 0, 0)
@@ -135,7 +135,7 @@ func windowsProxyForConfig(target *url.URL, cfg *ieProxyConfig) (*url.URL, error
 	ok, _, err := procWinHTTPGetProxy.Call(session, uintptr(unsafe.Pointer(source)), uintptr(unsafe.Pointer(&options)), uintptr(unsafe.Pointer(&info)))
 	if ok == 0 {
 		if wpadFoundNoProxy(cfg, err) {
-			return systemProxyURL(target, proxyString(cfg.proxy), proxyString(cfg.bypass))
+			return systemProxyURL(target, utf16PtrString(cfg.proxy), utf16PtrString(cfg.bypass))
 		}
 		return nil, fmt.Errorf("resolving Windows automatic proxy: %w", err)
 	}
@@ -143,7 +143,7 @@ func windowsProxyForConfig(target *url.URL, cfg *ieProxyConfig) (*url.URL, error
 	if info.accessType == 1 {
 		return nil, nil
 	}
-	return systemProxyURL(target, proxyString(info.proxy), proxyString(info.bypass))
+	return systemProxyURL(target, utf16PtrString(info.proxy), utf16PtrString(info.bypass))
 }
 
 // wpadFoundNoProxy reports whether a failed lookup leaves no proxy to follow.

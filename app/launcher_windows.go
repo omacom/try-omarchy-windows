@@ -285,12 +285,13 @@ func syncURLSchemesAtStart(dir, target string) {
 // offerLauncherShortcuts runs only after the guest and writable disk are
 // complete. The signed launcher is copied into the app-data folder on every
 // successful launch, so opening a newer downloaded release refreshes the
-// stable target without making existing shortcuts fragile.
-func offerLauncherShortcuts(dir string) {
+// stable target without making existing shortcuts fragile. Return that
+// target for taskbar relaunch after the copy succeeds.
+func offerLauncherShortcuts(dir string) string {
 	installDir, err := filepath.Abs(dir)
 	if err != nil {
 		logf("stable launcher path: %v", err)
-		return
+		return ""
 	}
 	getUI().setStatus("%s", uiText("status.registering_launcher"))
 	phase := startSetupPhase("Windows registration")
@@ -298,7 +299,7 @@ func offerLauncherShortcuts(dir string) {
 	if err != nil {
 		phase.end(err)
 		logf("stable launcher: %v", err)
-		return
+		return ""
 	}
 	if err := ensureSettingsShortcutForExistingInstall(target, installDir); err != nil {
 		logf("settings shortcut: %v", err)
@@ -316,11 +317,11 @@ func offerLauncherShortcuts(dir string) {
 	}
 	phase.end(nil)
 	if shortcutOfferRecorded(installDir) {
-		return
+		return target
 	}
 	startMenu, desktop := getUI().chooseShortcuts()
 	if setupCancelled() {
-		return
+		return target
 	}
 	prefs, err := loadLaunchPreferences(installDir)
 	if err != nil {
@@ -330,7 +331,7 @@ func offerLauncherShortcuts(dir string) {
 	if err != nil {
 		logf("shortcut paths: %v", err)
 		errorBox(uiTextWith("shortcuts.error.locations", map[string]string{"error": err.Error()}))
-		return
+		return target
 	}
 	message, err := finishLauncherShortcutChoice(paths, target, installDir, startMenu, desktop, prefs.StartAutomatically)
 	if err != nil {
@@ -340,4 +341,5 @@ func offerLauncherShortcuts(dir string) {
 		logf("shortcuts: using folder launchers")
 		infoBox(message)
 	}
+	return target
 }

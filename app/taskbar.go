@@ -9,16 +9,14 @@ import (
 	"unsafe"
 )
 
-// The Windows 11 taskbar ignores WM_SETICON: a button's icon comes from the
-// owning process's exe (QEMU's logo, for the VM window). The documented way to
-// rebrand a window you don't own is the window property store: give it our
-// AppUserModelID and Relaunch* properties, and the taskbar shows our icon and
-// name (and pins/relaunches through TryOmarchy.exe).
+// The launcher and QEMU window share a taskbar identity. The window property
+// store tells Explorer to use the launcher icon and launch command for QEMU.
 
 var (
 	ole32                           = syscall.NewLazyDLL("ole32.dll")
 	procSHGetPropertyStoreForWindow = shell32.NewProc("SHGetPropertyStoreForWindow") // shell32: setup.go
 	procCoInitializeEx              = ole32.NewProc("CoInitializeEx")
+	procSetProcessAppID             = shell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
 )
 
 type comGUID struct {
@@ -61,12 +59,44 @@ func comCall(obj uintptr, method int, args ...uintptr) uintptr {
 	return r
 }
 
-// setTaskbarIdentity brands hwnd's taskbar presence as Try Omarchy. Call once
-// per window; failures are logged and harmless (worst case: QEMU's icon).
-func setTaskbarIdentity(hwnd uintptr) {
-	exe, err := os.Executable()
-	if err != nil {
-		return
+const taskbarAppID = "Omacom.TryOmarchy"
+
+func setProcessTaskbarIdentity(appID string) {
+	id, _ := syscall.UTF16PtrFromString(appID)
+	if hr, _, _ := procSetProcessAppID.Call(uintptr(unsafe.Pointer(id))); int32(hr) < 0 {
+		logf("taskbar process identity: HRESULT %#x", uint32(hr))
+	}
+}
+
+type taskbarLaunch struct {
+	target   string
+	dir      string
+	appID    string
+	portable bool
+}
+
+func (launch taskbarLaunch) command(target string) string {
+	command := `"` + target + `"`
+	if launch.portable {
+		return command + " -portable"
+	}
+	if args := shortcutArguments(launch.dir); args != "" {
+		return command + " " + args
+	}
+	return command
+}
+
+// setTaskbarIdentity brands a QEMU window's taskbar presence as Try Omarchy.
+func setTaskbarIdentity(hwnd uintptr, launch taskbarLaunch) {
+	target := launch.target
+	if target == "" {
+		// Portable installs and failed stable copies can still relaunch the
+		// executable running this session.
+		var err error
+		target, err = os.Executable()
+		if err != nil {
+			return
+		}
 	}
 	// COM apartments belong to OS threads. Do not leave an STA on a pooled
 	// Go thread, where it can later prevent camera MTA initialization.
@@ -85,22 +115,27 @@ func setTaskbarIdentity(hwnd uintptr) {
 		logf("taskbar identity: SHGetPropertyStoreForWindow hr=%#x", hr)
 		return
 	}
-	set := func(pid uint32, s string) {
-		u, _ := syscall.UTF16PtrFromString(s)
-		var pv propVariant
-		pv.vt = vtLpwstr
-		*(*uintptr)(unsafe.Pointer(&pv.val[0])) = uintptr(unsafe.Pointer(u))
+	defer comCall(ps, 2) // Release
+	set := func(pid uint32, text string) {
+		u, _ := syscall.UTF16PtrFromString(text)
+		var value propVariant
+		value.vt = vtLpwstr
+		*(*uintptr)(unsafe.Pointer(&value.val[0])) = uintptr(unsafe.Pointer(u))
 		key := propertyKey{appUserModelFmtid, pid}
-		comCall(ps, 6, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&pv))) // SetValue
+		hr := comCall(ps, 6, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&value))) // SetValue
 		runtime.KeepAlive(u)
+		if int32(hr) < 0 {
+			logf("taskbar identity: property %d HRESULT %#x", pid, uint32(hr))
+		}
 	}
-	// This ID predates the Omacom publisher name. Retain it so existing taskbar
-	// pins keep grouping with the branded window after launcher updates.
-	set(pidAppUserModelID, "SouthForge.TryOmarchy")
-	set(pidRelaunchCommand, `"`+exe+`"`)
+	set(pidRelaunchCommand, launch.command(target))
 	set(pidRelaunchDisplayName, appTitle)
-	set(pidRelaunchIcon, exe+",0")
-	comCall(ps, 7) // Commit
-	comCall(ps, 2) // Release
-	logf("taskbar identity set on window %#x", hwnd)
+	// An executable icon uses its negative resource ID. versioninfo.rc
+	// defines the launcher icon as resource 1.
+	set(pidRelaunchIcon, target+",-1")
+	// Setting the ID triggers a taskbar refresh, so set it after the relaunch
+	// properties so Explorer can resolve the icon before displaying the group.
+	set(pidAppUserModelID, launch.appID)
+
+	logf("taskbar identity %s set on window %#x", launch.appID, hwnd)
 }
