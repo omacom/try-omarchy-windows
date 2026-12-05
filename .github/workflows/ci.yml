@@ -166,12 +166,27 @@ jobs:
           popd
           scripts/release/smoke-guest-upgrade.py "$baseline" "$ARTIFACT_DIR" "$RUNNER_TEMP/guest-upgrade"
 
+      - name: Upgrade a published guest that still needs Nautilus
+        run: |
+          rm -- "$RUNNER_TEMP/guest-upgrade/persistent.ext4"
+          scripts/release/smoke-guest-upgrade.py --nautilus-dependent \
+            "$RUNNER_TEMP/omarchy-4.5-baseline" "$ARTIFACT_DIR" "$RUNNER_TEMP/guest-upgrade-nautilus"
+
       - name: Retain upgrade serial logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: guest-upgrade-logs
           path: ${{ runner.temp }}/guest-upgrade/*.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Retain Nautilus upgrade serial logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: guest-upgrade-nautilus-logs
+          path: ${{ runner.temp }}/guest-upgrade-nautilus/*.log
           retention-days: 7
           if-no-files-found: ignore
 

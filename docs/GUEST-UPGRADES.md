@@ -194,14 +194,17 @@ is allowed in Windows Settings. The command works on existing disks from
 their first start with a launcher that carries the revision. The proposed
 `4.5.0-17` runtime and its Nautilus Files integration were never published.
 
-Compatibility revisions 78 through 80 ship runtime `4.6.0-1`. After **Update >
+Compatibility revision 78 introduces runtime `4.6.0-1`. After **Update >
 Omarchy**, the Files migration downloads Folio before removing Nautilus and
 `nautilus-python`. A download failure leaves the old file manager and any
 existing action available for retry. When another package needs Nautilus,
 the migration leaves Nautilus and its dependent packages installed, installs
-the Nautilus **Open in Windows** action, and continues the update. A failed
-action package download leaves the migration pending for the next update. Other disks
-switch to Folio and remove only the unchanged, unowned Try Omarchy Nautilus
+the Nautilus **Open in Windows** action, and continues the update. The action
+needs `nautilus-python`. If the package is listed, the migration retries a
+failed install once. A missing package or a second failure lets the update
+continue with Nautilus and prints `omarchy-pkg-add nautilus-python`, which
+turns the action on later.
+Other disks switch to Folio and remove only the unchanged, unowned Try Omarchy Nautilus
 extension. Both file managers use the file types allowed in Windows Settings.
 
 New users get Chrome. Existing users keep their current browser and editor.
@@ -213,13 +216,17 @@ window supplies the active pixel dimensions. Resize it in Windows to change
 the resolution. The panel hides its resolution picker for these displays and
 still offers refresh rates advertised for the active size. Display sync uses the
 nearest valid scale for those dimensions when Hyprland cannot use the exact
-saved scale. The panel's position and rotation still apply.
+saved scale. The panel's position and rotation still apply. A scale that does
+not fit the current window is saved and applies once the window size allows
+it. After a scale or rotation change the display keeps following the window
+size, even when display sync cannot read the user's monitor config.
 
 Fresh and upgraded disks use Omarchy's signed theme backgrounds and live
 loops. Both paths install the UWSM environment that puts the agent account
 dispatchers on the session PATH. Zram uses half of guest RAM up to 8192 MiB,
-with the guest's `lzo-rle` compression and reclaim settings. Existing
-`/etc/profile.d/omarchy.sh` and `10-faster-shutdown.conf` files are kept.
+with the guest's `lzo-rle` compression and reclaim settings. Upgrades refresh
+shipped copies of `/etc/profile.d/omarchy.sh` and `10-faster-shutdown.conf`
+and preserve local edits.
 
 ### Omarchy 4.6 differences in a Windows-hosted VM
 
