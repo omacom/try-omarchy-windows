@@ -71,6 +71,7 @@ func TestTaskbarIdentityMatchesLegacyPinTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	writeMovedPinDisk(t, dir)
 	if err := hostMoveStore().save(moveState{Version: 1, Redirects: map[string]string{movedFrom: dir}}); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +174,7 @@ func TestPinnedDownloadUsesItsVersionLocationRules(t *testing.T) {
 			t.Errorf("%s selects %q = %t, want %t", tc.version, tc.dir, got, tc.want)
 		}
 	}
+	writeMovedPinDisk(t, alternate)
 	if err := store.save(moveState{Version: 1, Redirects: map[string]string{store.defaultDir: alternate}}); err != nil {
 		t.Fatal(err)
 	}
@@ -182,5 +184,16 @@ func TestPinnedDownloadUsesItsVersionLocationRules(t *testing.T) {
 	}
 	if !pinnedDownloadStartsIn(args, alternate, "v0.0.18-preview") {
 		t.Fatal("a launcher with move support should follow its explicit directory redirect")
+	}
+}
+
+func writeMovedPinDisk(t *testing.T, dir string) {
+	t.Helper()
+	vm := filepath.Join(dir, "vm")
+	if err := os.MkdirAll(vm, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vm, "disk.raw"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
