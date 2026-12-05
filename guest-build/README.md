@@ -10,7 +10,7 @@ scripts/release/build-guest.sh --contract-only
 scripts/release/build-guest.sh --output /path/to/artifacts
 ```
 
-Patches 0193 to 0202 move the guest to Omarchy 4.6.0 (upstream
+Patches 0193 to 0203 move the guest to Omarchy 4.6.0 (upstream
 `v4.6.0`, `1b37ae97`), compatibility revision 79 and runtime `4.6.0-1`.
 Fresh users get Chrome with Wayland IME and machine browser policies. Existing
 users keep their browser and editor choices. The image ships Folio, Omaview,

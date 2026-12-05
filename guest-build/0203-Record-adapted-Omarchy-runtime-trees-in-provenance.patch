@@ -1,0 +1,46 @@
+From eac516c5f6e006418897224d48d3f2601565f762 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 19:00:01 -0500
+Subject: [PATCH] Record adapted Omarchy runtime trees in provenance
+
+---
+ guest/spec.json       | 6 +++---
+ guest/tests/verify.py | 2 +-
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/guest/spec.json b/guest/spec.json
+index 55ac74d..6fd82e9 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -142,15 +142,15 @@
+   "authenticity": {
+     "verbatimRuntimeTrees": [
+       "applications",
+-      "config",
+-      "migrations",
+       "icons"
+     ],
+     "backportedRuntimeTrees": [
+       "shell",
+       "install",
+       "bin",
+-      "default"
++      "default",
++      "config",
++      "migrations"
+     ],
+     "backports": [
+       {
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 0dc2783..2b8db72 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -63,7 +63,7 @@ def main() -> None:
+     backported_trees = authenticity["backportedRuntimeTrees"]
+     check(
+         "shell" not in verbatim_trees
+-        and backported_trees == ["shell", "install", "bin", "default"]
++        and backported_trees == ["shell", "install", "bin", "default", "config", "migrations"]
+         and "default" not in verbatim_trees
+         and "install" not in verbatim_trees
+         and not set(verbatim_trees) & set(backported_trees),
