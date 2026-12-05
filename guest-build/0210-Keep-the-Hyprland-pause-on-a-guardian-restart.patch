@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler South <tsouth2@gmail.com>
+Date: Sat, 5 Dec 2026 11:52:57 -0500
+Subject: [PATCH] Keep the Hyprland pause on a guardian restart
+
+---
+ .../usr/local/lib/try-omarchy/live-update     | 14 ++-----
+ guest/tests/test_live_update.py               | 38 +++++++++++++++++++
+ 2 files changed, 41 insertions(+), 11 deletions(-)
+
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/live-update b/guest/factory-overlay/usr/local/lib/try-omarchy/live-update
+index 04b66c4..cf17df2 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/live-update
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/live-update
+@@ -5,7 +5,6 @@ import json
+ import os
+ from pathlib import Path
+ import pwd
+-import signal
+ import subprocess
+ import sys
+ import time
+@@ -112,21 +111,13 @@ def watch(pid, started, state):
+     saved = []
+     session_log = state / 'sessions.json'
+     ready = state / 'ready'
+-    stopped = False
+-
+-    def stop(*_):
+-        nonlocal stopped
+-        stopped = True
+-
+-    signal.signal(signal.SIGTERM, stop)
+-    signal.signal(signal.SIGINT, stop)
+     try:
+         if session_log.exists():
+             saved = json.loads(session_log.read_text())
+         if not ready.exists():
+             recorded = {tuple(session[:3]) for session in saved}
+             for session in sessions():
+-                if stopped or (state / 'finish').exists():
++                if (state / 'finish').exists():
+                     break
+                 if tuple(session[:3]) not in recorded:
+                     # Preserve starting values across a restart during setup.
+@@ -145,7 +136,7 @@ def watch(pid, started, state):
+     else:
+         # After ready, a restarted guardian uses the recorded sessions. Discovery
+         # can fail mid-upgrade when pacman is replacing Hyprland and its tools.
+-        while not stopped and alive(pid, started) and not (state / 'finish').exists():
++        while alive(pid, started) and not (state / 'finish').exists():
+             time.sleep(.1)
+     try:
+         restore(saved)
+@@ -190,6 +181,7 @@ def main():
+                 f'--property=RuntimeDirectory=omarchy/hyprland-reload-guard/try-omarchy-{pid}-{started}',
+                 '--property=RuntimeDirectoryPreserve=restart',
+                 '--property=Restart=on-failure',
++                '--property=RestartForceExitStatus=SIGTERM SIGINT',
+                 '/usr/bin/python3', '-I', str(Path(__file__).resolve()),
+                 'watch', str(pid), started, str(state))
+             launched = True
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index 11a790e..bf0ef2d 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -3,6 +3,7 @@ import importlib.util
+ import contextlib
+ import io
+ import json
++import signal
+ import subprocess
+ import sys
+ from pathlib import Path
+@@ -144,6 +145,43 @@ class LiveUpdateTests(unittest.TestCase):
+             restore.assert_not_called()
+             self.assertFalse((state / 'done').exists())
+ 
++    def test_sigterm_during_extraction_leaves_frozen_sessions_for_restart(self):
++        with tempfile.TemporaryDirectory() as directory:
++            state = Path(directory)
++            (state / 'sessions.json').write_text(json.dumps([['alice', directory, 'one', False]]))
++            (state / 'ready').touch()
++            source = '''
++from pathlib import Path
++import runpy
++import sys
++
++watch = runpy.run_path(sys.argv[1])['watch']
++state = Path(sys.argv[2])
++
++def alive(*_):
++    print('watching', flush=True)
++    return True
++
++watch.__globals__['alive'] = alive
++watch.__globals__['restore'] = lambda _: (state / 'restored').touch()
++watch(99, 'start', state)
++'''
++            process = subprocess.Popen(
++                [sys.executable, '-c', source, str(HELPER), directory],
++                stdout=subprocess.PIPE, text=True,
++            )
++            try:
++                self.assertEqual(process.stdout.readline().strip(), 'watching')
++                process.terminate()
++                process.communicate(timeout=3)
++            finally:
++                if process.poll() is None:
++                    process.kill()
++                    process.communicate()
++            self.assertEqual(process.returncode, -signal.SIGTERM)
++            self.assertFalse((state / 'restored').exists())
++            self.assertFalse((state / 'done').exists())
++
+     def test_partial_setup_failure_restores(self):
+         saved = [['alice', '/run/user/1000', 'one', 0], ['alice', '/run/user/1000', 'two', 1]]
+         with tempfile.TemporaryDirectory() as directory:
