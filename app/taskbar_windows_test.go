@@ -61,6 +61,7 @@ func TestTaskbarIdentityMatchesLegacyPinTargets(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", root)
 	dir := filepath.Join(root, "Custom install")
 	stable := filepath.Join(dir, stableLauncherName)
+	movedFrom := filepath.Join(root, "Previous location")
 	current := filepath.Join(root, "Downloads", stableLauncherName)
 	foreign := filepath.Join(root, "Another install", stableLauncherName)
 	download := filepath.Join(root, "Downloads", "TryOmarchy (1).exe")
@@ -69,6 +70,9 @@ func TestTaskbarIdentityMatchesLegacyPinTargets(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := hostMoveStore().save(moveState{Version: 1, Redirects: map[string]string{movedFrom: dir}}); err != nil {
+		t.Fatal(err)
 	}
 	// The Windows test binary includes the same version resource as the launcher.
 	self, err := os.Executable()
@@ -114,6 +118,7 @@ func TestTaskbarIdentityMatchesLegacyPinTargets(t *testing.T) {
 		{"current download starts another install", current, `-dir "` + filepath.Dir(foreign) + `"`, legacyTaskbarAppID, dir, false, false},
 		{"current download has an empty explicit dir", current, `--dir=""`, legacyTaskbarAppID, filepath.Join(root, defaultDataDirectoryName), false, false},
 		{"updated stable launcher with download pin", download, `-dir "` + dir + `" -start`, legacyTaskbarAppID, dir, true, true},
+		{"updated stable launcher with pre-move download pin", download, `-dir "` + movedFrom + `" -start`, legacyTaskbarAppID, dir, true, true},
 		{"updated stable launcher with default download pin", download, "", legacyTaskbarAppID, filepath.Join(root, defaultDataDirectoryName), true, true},
 		{"updated stable launcher with other installation pin", download, `-dir "` + filepath.Dir(foreign) + `"`, legacyTaskbarAppID, dir, true, false},
 		{"updated stable launcher with foreign pin", foreign, `-dir "` + dir + `"`, legacyTaskbarAppID, dir, true, false},
@@ -139,5 +144,43 @@ func TestTaskbarIdentityMatchesLegacyPinTargets(t *testing.T) {
 				t.Fatalf("matching legacy pin = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPinnedDownloadUsesItsVersionLocationRules(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("LOCALAPPDATA", root)
+	store := hostMoveStore()
+	alternate := filepath.Join(root, "Remembered install")
+	for _, dir := range []string{store.defaultDir, alternate} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := saveDataLocationPointer(store.defaultDir, alternate); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		version, dir string
+		want         bool
+	}{
+		{"v0.0.11-preview", store.defaultDir, true},
+		{"v0.0.11-preview", alternate, false},
+		{"v0.0.12-preview", alternate, true},
+		{"v0.16.0", alternate, true},
+	} {
+		if got := pinnedDownloadStartsIn("", tc.dir, tc.version); got != tc.want {
+			t.Errorf("%s selects %q = %t, want %t", tc.version, tc.dir, got, tc.want)
+		}
+	}
+	if err := store.save(moveState{Version: 1, Redirects: map[string]string{store.defaultDir: alternate}}); err != nil {
+		t.Fatal(err)
+	}
+	args := `-dir "` + store.defaultDir + `"`
+	if pinnedDownloadStartsIn(args, alternate, "v0.0.14-preview") {
+		t.Fatal("a launcher from before moves should still select its explicit directory")
+	}
+	if !pinnedDownloadStartsIn(args, alternate, "v0.0.18-preview") {
+		t.Fatal("a launcher with move support should follow its explicit directory redirect")
 	}
 }

@@ -85,55 +85,65 @@ func hasLegacyTaskbarPin(folder string, entries []os.DirEntry, dir, stable, curr
 		if !runningTarget && !runningStable {
 			continue
 		}
-		if pinnedDownloadStartsIn(arguments, dir) && (runningTarget || isTryOmarchyLauncher(target)) {
+		version := currentVersion
+		if !runningTarget {
+			version = pinnedLauncherVersion(target)
+			if version == "" {
+				continue
+			}
+		}
+		if pinnedDownloadStartsIn(arguments, dir, version) {
 			return true
 		}
 	}
 	return false
 }
 
-func isTryOmarchyLauncher(path string) bool {
+func pinnedLauncherVersion(path string) string {
 	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".exe") {
-		return false
+		return ""
 	}
 	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		return false
+		return ""
 	}
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
-		return false
+		return ""
 	}
 	var ignored uint32
 	size, _, _ := procFileVersionInfoSize.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&ignored)))
 	if size == 0 || size > 64<<10 {
-		return false
+		return ""
 	}
 	data := make([]byte, size)
 	ok, _, _ := procFileVersionInfo.Call(uintptr(unsafe.Pointer(name)), 0, size, uintptr(unsafe.Pointer(&data[0])))
 	if ok == 0 {
-		return false
+		return ""
 	}
-	// Shipped launchers use this string table in versioninfo.rc. These
-	// strings also identify a download that was renamed after saving it.
-	for _, field := range [...]struct{ key, value string }{
-		{"OriginalFilename", stableLauncherName},
-		{"InternalName", "TryOmarchy"},
-		{"ProductName", "Try Omarchy"},
-	} {
-		query, _ := syscall.UTF16PtrFromString(`\StringFileInfo\040904b0\` + field.key)
+	read := func(key string) string {
+		query, _ := syscall.UTF16PtrFromString(`\StringFileInfo\040904b0\` + key)
 		var value *uint16
 		var length uint32
 		ok, _, _ := procVerQueryValue.Call(uintptr(unsafe.Pointer(&data[0])), uintptr(unsafe.Pointer(query)),
 			uintptr(unsafe.Pointer(&value)), uintptr(unsafe.Pointer(&length)))
-		if ok == 0 || value == nil || length != uint32(len(field.value)+1) ||
-			syscall.UTF16ToString(unsafe.Slice(value, length)) != field.value {
-			return false
+		if ok == 0 || value == nil || length == 0 || length > 64 {
+			return ""
 		}
+		return syscall.UTF16ToString(unsafe.Slice(value, length))
 	}
-	return true
+	// These strings identify the product even when the download was renamed.
+	if read("OriginalFilename") != stableLauncherName || read("InternalName") != "TryOmarchy" ||
+		read("ProductName") != "Try Omarchy" {
+		return ""
+	}
+	version := read("ProductVersion")
+	if _, ok := parseReleaseVersion(version); !ok {
+		return ""
+	}
+	return version
 }
 
-func pinnedDownloadStartsIn(arguments, dir string) bool {
+func pinnedDownloadStartsIn(arguments, dir, version string) bool {
 	command, err := syscall.UTF16PtrFromString(`"TryOmarchy.exe" ` + arguments)
 	if err != nil {
 		return false
@@ -153,15 +163,38 @@ func pinnedDownloadStartsIn(arguments, dir string) bool {
 	}
 	flags := flag.NewFlagSet("taskbar shortcut", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	defaultDir := defaultDataDirectory()
-	selected, _, _ := resolveStandardDataDirectory(defaultDir, defaultDir, false, false, nil)
-	requested := flags.String("dir", selected, "")
+	store := hostMoveStore()
+	requested := flags.String("dir", store.defaultDir, "")
 	flags.Bool("start", false, "")
 	flags.Bool("launcher", false, "")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || !filepath.IsAbs(*requested) {
 		return false
 	}
-	return filepath.IsAbs(*requested) && sameShortcutTarget(*requested, dir)
+	selected := *requested
+	explicit := false
+	flags.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "dir" })
+	// Match the target launcher's startup order. Preview 18 introduced
+	// move redirects, and preview 12 introduced remembered locations.
+	if !updateIsNewer("v0.0.18-preview", version) {
+		state, err := store.load()
+		if err != nil {
+			return false
+		}
+		resolved, err := resolveMovedDirectory(state, selected)
+		if err != nil {
+			return false
+		}
+		explicit = explicit || !pathsEqual(selected, resolved)
+		selected = resolved
+	}
+	if !explicit && !updateIsNewer("v0.0.12-preview", version) {
+		var err error
+		selected, _, err = resolveStandardDataDirectory(store.defaultDir, selected, false, false, nil)
+		if err != nil {
+			return false
+		}
+	}
+	return sameShortcutTarget(selected, dir)
 }
 
 func shortcutAppID(path string) string {
