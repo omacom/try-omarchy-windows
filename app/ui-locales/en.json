@@ -538,6 +538,7 @@
   "fatal.qemu.nested": "Windows refused to start the virtual machine: the hypervisor does not allow nested virtualization on this PC.\n\nThis is a known problem with some Intel Core Ultra laptops and machines running the full Hyper-V feature set. Details are in {folder}\\qemu-stderr.log.",
   "fatal.qemu.port": "A configured port could not be opened. Another application may be using it, or the network adapter changed. Update the forward in Settings and try again.",
   "fatal.qemu.start": "QEMU failed to start: {error}",
+  "fatal.session_record": "Could not write to the Try Omarchy data folder, so Omarchy was not started: {error}",
   "fatal.preferences.audio_reload": "Cannot reload audio preferences for this boot: {error}",
   "fatal.vm_controls": "Cannot prepare private VM controls: {error}",
   "fatal.resources": "Cannot allocate resources: {error}",

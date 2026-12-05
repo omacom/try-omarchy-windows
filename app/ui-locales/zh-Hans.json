@@ -510,6 +510,7 @@
   "fatal.qemu.nested": "Windows 拒绝启动虚拟机：本机 Hypervisor 不允许嵌套虚拟化。\n\n部分 Intel Core Ultra 笔记本及启用完整 Hyper-V 功能的机器有此已知问题。详情见 {folder}\\qemu-stderr.log。",
   "fatal.qemu.port": "无法打开已配置的端口，可能被其他应用占用，或网卡发生了变化。请在设置中更新转发后重试。",
   "fatal.qemu.start": "QEMU 启动失败：{error}",
+  "fatal.session_record": "无法写入 Try Omarchy 数据文件夹，因此未启动 Omarchy：{error}",
   "fatal.preferences.audio_reload": "本次启动无法重新加载音频首选项：{error}",
   "fatal.vm_controls": "无法准备虚拟机专用控件：{error}",
   "fatal.resources": "无法分配资源：{error}",

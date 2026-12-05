@@ -20,6 +20,9 @@ The existing-disk migration caches Folio before removing Nautilus, preserves
 packages that depend on Nautilus, and removes the original Try Omarchy extension
 only after a successful switch. The guest uses SDDM and direct kernel boot.
 
+Patch 0205 keeps the desktop wallpaper visible while the window resizes, with
+compatibility revision 81 and runtime `4.6.0-2`. The lock screen is unchanged.
+
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching
 review. The review distinguishes physical hardware and firmware, persistent

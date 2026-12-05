@@ -1229,7 +1229,7 @@ func supervise(cfg *config, cmdline string) bool {
 		// log cannot confirm the exit of a later attempt.
 		runID := rand.Text()
 		if err := writeGuestExit(cfg.dir, guestExitRecord{Reason: guestExitStarting, RunID: runID}); err != nil {
-			fatal(uiTextWith("fatal.qemu.start", map[string]string{"error": err.Error()}))
+			fatal(uiTextWith("fatal.session_record", map[string]string{"error": err.Error()}))
 		}
 		proc.Env = append(proc.Env, "TRYOMARCHY_GUEST_RUN_ID="+runID)
 		if windowsSessionEnding.Load() {
