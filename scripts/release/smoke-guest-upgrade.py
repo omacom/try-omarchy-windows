@@ -11,11 +11,14 @@ import time
 
 
 FIXTURES = Path(__file__).resolve().parent / 'guest-upgrade'
-# Omarchy 4.5 packages the guest ships, which its migrations or the runtime's
-# dependencies bring to existing disks, and the ones the image leaves out.
-ADDED_PACKAGES = ('omasnap', 'disktree-bin', 'vi', 'xorg-xsetroot', 'qt6-imageformats')
-OMITTED_PACKAGES = ('owe', 'owe-lockfeed', 'monologue', 'hype', 'gliff', 'signed',
-                    'omarchy-hyprland-titlebars', 'fcitx5-mozc', 'fcitx5-chinese-addons',
+# The 4.6 package transaction intentionally keeps Chromium on existing
+# disks. The remaining app defaults should match a factory image.
+ADDED_PACKAGES_45 = ('omasnap', 'disktree-bin', 'vi', 'xorg-xsetroot', 'qt6-imageformats')
+ADDED_PACKAGES_46 = ('folio', 'ghostscript', 'kimageformats', 'nodejs', 'omarchy-hyprland-titlebars',
+                     'omarchy-screensaver', 'omarchy-themes-backgrounds', 'omarchy-themes-loops',
+                     'omaview', 'omawrite', 'owe', 'owe-lockfeed', 'papers', 'pi-coding-agent', 'plain',
+                     'playwright-cli', 'qtengine', 'udisks2', 'upower', 'uv', 'xorg-xrandr')
+OMITTED_PACKAGES = ('monologue', 'hype', 'gliff', 'signed', 'fcitx5-mozc', 'fcitx5-chinese-addons',
                     'fcitx5-table-extra', 'superwhisper-bin', 'omarchy-power-profiles-daemon')
 
 
@@ -41,7 +44,6 @@ def boot(artifacts, disk, phase, log, environment, timeout):
     transcript = bytearray()
     login = password = -1
     sent = False
-    password_at = None
     deadline = time.monotonic() + timeout
     try:
         with log.open('wb') as output:
@@ -53,18 +55,20 @@ def boot(artifacts, disk, phase, log, environment, timeout):
                     output.write(data)
                     output.flush()
                     transcript.extend(data)
-                    pos = transcript.rfind(b'login:')
+                    # The serial getty can print the factory hostname before
+                    # instant provisioning renames it and creates the account.
+                    pos = max(transcript.rfind(prompt) for prompt in
+                              (b'try-omarchy login:', b'omarchy-factory login:'))
                     if not sent and pos > login:
                         process.stdin.write(b'omarchy\n')
                         process.stdin.flush()
                         login = pos
                     pos = transcript.rfind(b'Password:')
-                    if not sent and pos > password:
+                    if not sent and pos > password and login >= 0:
                         process.stdin.write(b'omarchy\n')
                         process.stdin.flush()
                         password = pos
-                        password_at = time.monotonic()
-                if password_at is not None and not sent and time.monotonic() - password_at > 3:
+                if not sent and b'type=shell;' in transcript:
                     # One short command avoids terminal input limits and sudo
                     # discarding queued lines. Test scripts mount read-only.
                     assignments = ' '.join(shlex.quote(f'{k}={v}') for k, v in environment.items())
@@ -104,6 +108,8 @@ def main():
     parser.add_argument('candidate', type=Path, help='newly built candidate artifacts')
     parser.add_argument('work', type=Path, help='new directory for the disposable disk and logs; must not exist')
     parser.add_argument('--timeout', type=int, default=1800, help='seconds per boot')
+    parser.add_argument('--nautilus-dependent', action='store_true',
+                        help='seed a package requiring Nautilus and exercise the file manager fallback')
     args = parser.parse_args()
     if not os.access('/dev/kvm', os.R_OK | os.W_OK):
         parser.error('accessible /dev/kvm is required')
@@ -121,10 +127,26 @@ def main():
     if ',' in str(work) or ',' in str(FIXTURES):
         parser.error('QEMU paths must not contain commas')
     specs = [json.loads((p / 'build-spec.json').read_text()) for p in (baseline, candidate)]
+    candidate_version = tuple(map(int, specs[1]['upstream']['version'].split('.')))
+    if candidate_version >= (4, 6, 0):
+        added = ADDED_PACKAGES_45 + ADDED_PACKAGES_46
+        omitted = OMITTED_PACKAGES + ('nautilus', 'nautilus-python', 'intel-lpmd', 'rtkit',
+                                     'greetd', 'omarchy-local-ai', 'fantasi', 'flowtunes')
+    else:
+        added = ADDED_PACKAGES_45
+        omitted = OMITTED_PACKAGES + ('owe', 'owe-lockfeed', 'omarchy-hyprland-titlebars')
     environment = {'BASELINE_RUNTIME': runtime(specs[0]), 'CANDIDATE_RUNTIME': runtime(specs[1]),
                    'CANDIDATE_VERSION': specs[1]['upstream']['version'],
-                   'CANDIDATE_ADDED_PACKAGES': ' '.join(ADDED_PACKAGES),
-                   'CANDIDATE_OMITTED_PACKAGES': ' '.join(OMITTED_PACKAGES)}
+                   'CANDIDATE_ADDED_PACKAGES': ' '.join(added),
+                   'CANDIDATE_OMITTED_PACKAGES': ' '.join(omitted)}
+    if args.nautilus_dependent:
+        if candidate_version < (4, 6, 0):
+            parser.error('--nautilus-dependent requires a 4.6 or newer candidate')
+        environment['NAUTILUS_DEPENDENT'] = '1'
+        environment['CANDIDATE_ADDED_PACKAGES'] = ' '.join(package for package in added if package != 'folio')
+        environment['CANDIDATE_OMITTED_PACKAGES'] = ' '.join(
+            package for package in omitted if package not in ('nautilus', 'nautilus-python')
+        )
     supply_chain = specs[1].get('supplyChain', {})
     if 'mise' in supply_chain:
         environment['CANDIDATE_MISE'] = supply_chain['mise']['version']

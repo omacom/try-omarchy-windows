@@ -1,0 +1,2975 @@
+From 4e5fbe627f42376e277fe4068422492a076f7798 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 16:51:52 -0500
+Subject: [PATCH] Adapt the Windows guest to Omarchy 4.6.0
+
+---
+ .../try-omarchy-open-in-windows/manifest.json |  21 +
+ .../refresh-pacman/omarchy-refresh-pacman     |  80 +++
+ .../refresh-pacman/omarchy-reinstall-pkgs     |  27 +
+ guest/packages.txt                            |  14 +-
+ guest/patches/aquamarine/cursor-hotspot.patch | 490 ++++++++++++++++++
+ .../omarchy/clock-timezone-refresh.patch      |   9 +-
+ .../omarchy/cpu-animations-toggle.patch       |  95 ++--
+ .../first-run-update-notification.patch       |  10 -
+ .../patches/omarchy/mute-terminal-bell.patch  |  15 -
+ .../omarchy/notification-screen-privacy.patch | 237 +++------
+ .../omarchy/refresh-pacman-guest-layer.patch  |  20 +-
+ .../omarchy/screensaver-terminal-fit.patch    |  40 --
+ .../patches/omarchy/setup-host-timezone.patch |   9 +-
+ .../omarchy/update-free-space-message.patch   |   9 +-
+ guest/patches/omarchy/virtio-nightlight.patch |  31 +-
+ .../omarchy/windows-power-profile.patch       |  56 +-
+ guest/scripts/finalize-rootfs.sh              |  13 +-
+ guest/scripts/materialize-omarchy.sh          |  53 +-
+ guest/scripts/register-omarchy-runtime.sh     |   6 +
+ guest/scripts/sync-omarchy-system-files       |   1 +
+ guest/spec.json                               | 143 ++---
+ .../try-omarchy-open-in-windows.py            |   0
+ .../bin/omarchy-hyprland-animations-off       |  14 +
+ .../omarchy-4.6.0/bin/omarchy-refresh-pacman  |  68 +++
+ .../omarchy-4.6.0/bin/omarchy-reinstall-pkgs  |  30 ++
+ .../bin/omarchy-toggle-animations             |  43 ++
+ .../omarchy-4.6.0/default/hypr/looknfeel.lua  | 162 ++++++
+ .../user/first-run/enable-user-units.sh       |  49 ++
+ guest/tests/test_aquamarine_contract.py       |   2 +-
+ guest/tests/test_battery_details.py           |   2 +-
+ guest/tests/test_clipboard_pull.py            |   2 +-
+ guest/tests/test_compositor_health.py         |   2 +-
+ guest/tests/test_cpu_animations.py            |  46 +-
+ guest/tests/test_desktop_drawn.py             |   2 +-
+ guest/tests/test_ghostty_gl.py                |   2 +-
+ guest/tests/test_guest_qol.py                 |   2 +-
+ guest/tests/test_kernel_headers_hold.py       |   2 +-
+ guest/tests/test_live_update.py               |   2 +-
+ guest/tests/test_native_nightlight.py         |   2 +-
+ guest/tests/test_notification_privacy.py      |   4 +-
+ guest/tests/test_omarchy_migrations.py        |  16 +-
+ guest/tests/test_open_in_windows.py           |   2 +-
+ guest/tests/test_qt612_palette.py             |   4 +-
+ guest/tests/test_refresh_pacman.py            |  33 +-
+ guest/tests/test_snapper_guest.py             |   4 +-
+ guest/tests/test_sync_omarchy_system_files.py |   2 +-
+ guest/tests/test_terminal_bell.py             |  26 +-
+ guest/tests/test_url_schemes.py               |   2 +-
+ guest/tests/test_windows_volume_sync.py       |   2 +-
+ guest/tests/verify.py                         |   8 +-
+ 50 files changed, 1357 insertions(+), 557 deletions(-)
+ create mode 100644 guest/factory-overlay/usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json
+ create mode 100644 guest/factory-overlay/usr/share/try-omarchy/refresh-pacman/omarchy-refresh-pacman
+ create mode 100644 guest/factory-overlay/usr/share/try-omarchy/refresh-pacman/omarchy-reinstall-pkgs
+ delete mode 100644 guest/patches/omarchy/first-run-update-notification.patch
+ delete mode 100644 guest/patches/omarchy/mute-terminal-bell.patch
+ delete mode 100644 guest/patches/omarchy/screensaver-terminal-fit.patch
+ rename guest/{factory-overlay/usr/share/nautilus-python/extensions => tests/fixtures/omarchy-4.5.0}/try-omarchy-open-in-windows.py (100%)
+ create mode 100755 guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-hyprland-animations-off
+ create mode 100755 guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-refresh-pacman
+ create mode 100755 guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-reinstall-pkgs
+ create mode 100755 guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-toggle-animations
+ create mode 100644 guest/tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua
+ create mode 100755 guest/tests/fixtures/omarchy-4.6.0/install/user/first-run/enable-user-units.sh
+
+diff --git a/guest/factory-overlay/usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json b/guest/factory-overlay/usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json
+new file mode 100644
+index 0000000..aa09d5c
+--- /dev/null
++++ b/guest/factory-overlay/usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json
+@@ -0,0 +1,21 @@
++{
++  "folio": 1,
++  "requires": [
++    "open-in-windows"
++  ],
++  "actions": [
++    {
++      "id": "open-in-windows",
++      "label": "Open in Windows",
++      "command": [
++        "open-in-windows"
++      ],
++      "under": [
++        "/mnt/host/"
++      ],
++      "files": true,
++      "single": true,
++      "detach": true
++    }
++  ]
++}
+diff --git a/guest/factory-overlay/usr/share/try-omarchy/refresh-pacman/omarchy-refresh-pacman b/guest/factory-overlay/usr/share/try-omarchy/refresh-pacman/omarchy-refresh-pacman
+new file mode 100644
+index 0000000..b491468
+--- /dev/null
++++ b/guest/factory-overlay/usr/share/try-omarchy/refresh-pacman/omarchy-refresh-pacman
+@@ -0,0 +1,80 @@
++#!/bin/bash
++
++# omarchy:summary=Overwrite the package configuration for /etc/pacman with the Omarchy default of using its dedicated mirrors and repositories, then update all packages.
++# omarchy:requires-sudo=true
++
++set -e
++
++channel="${1:-}"
++if [[ -n $channel && $channel != "stable" && $channel != "rc" && $channel != "edge" ]]; then
++  echo "Invalid channel: $channel" >&2
++  exit 2
++fi
++
++source "$OMARCHY_PATH/install/helpers/pacman.sh"
++if ! platform=$(omarchy-hw-platform); then
++  echo "Cannot tell this machine's platform. No repository configuration changed." >&2
++  exit 1
++fi
++templates=$(omarchy_pacman_templates "$platform") || exit 1
++if [[ -z $channel ]]; then
++  channel=$(omarchy-channel-current) || exit 1
++  case "$channel" in
++    stable | rc | edge) ;;
++    # A linked checkout uses the edge packages, just like channel-set dev.
++    dev) channel=edge ;;
++    unknown) channel=$(omarchy_pacman_default_channel "$platform") || exit 1 ;;
++    *)
++      echo "Cannot tell this machine's channel. No repository configuration changed." >&2
++      exit 1
++      ;;
++  esac
++fi
++if [[ ! -f $templates/pacman-$channel.conf || ! -f $templates/mirrorlist-$channel ]]; then
++  echo "Omarchy has no $channel channel for $platform. No repository configuration changed." >&2
++  exit 1
++fi
++
++# Render the channel templates plus this machine's regional additions as the
++# caller, so root only copies finished files. The scratch directory goes on
++# every exit, including a failed render, a refused sudo prompt, or a signal.
++rendered=$(mktemp -d)
++trap 'rm -rf "$rendered"' EXIT
++"$OMARCHY_PATH/bin/omarchy-apply-pacman" --render "$channel" "$rendered"
++
++sudo cp -f /etc/pacman.conf /etc/pacman.conf.bak
++sudo cp -f /etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist.bak
++echo "Setting channel to $channel"
++sudo cp -f "$rendered/pacman.conf" /etc/pacman.conf
++sudo cp -f "$rendered/mirrorlist" /etc/pacman.d/mirrorlist
++rm -rf "$rendered"
++
++# Try Omarchy: the templates leave out the guest's local package repository,
++# the hold on the kernel the launcher boots and the guest's Arch mirrors. Put
++# them back before anything else shapes the transaction below.
++sudo /usr/local/lib/try-omarchy/pacman-layer refresh
++
++# Allow user customization of /etc/pacman.conf before the upgrade runs, so
++# custom repositories and IgnorePkg entries shape the downgrade-capable
++# transaction below.
++omarchy-hook pre-refresh-pacman
++
++# Stable and rc publish omarchy and omarchy-settings; the -dev pair is edge's.
++# A stable or rc repository can still list an old -dev build (stable's listed
++# 4.0.0.r1832 from August to October 2026), and -uu would move an edge machine
++# onto it here, before omarchy-channel-set swaps the pair, and leave the
++# machine on that old build. The -dev pair is left to the swap.
++ignore=()
++if [[ $channel == "stable" || $channel == "rc" ]]; then
++  ignore=(--ignore omarchy-dev,omarchy-settings-dev)
++fi
++# Try Omarchy: the local repository comes after Arch, so -uu would replace an
++# installed rebuild such as the patched aquamarine with Arch's build of the
++# same version. Leave the rebuilds to the ordinary update. Sync first, after
++# the hook, so the list compares against the configuration that will be used.
++sudo /usr/local/lib/try-omarchy/pacman-layer sync
++guest_ignore=$(/usr/local/lib/try-omarchy/pacman-layer ignore)
++[[ -z $guest_ignore ]] || ignore+=(--ignore "$guest_ignore")
++
++# Reset all package DBs and then update
++omarchy-update-pacman -Syyuu --noconfirm "${ignore[@]}"
+diff --git a/guest/factory-overlay/usr/share/try-omarchy/refresh-pacman/omarchy-reinstall-pkgs b/guest/factory-overlay/usr/share/try-omarchy/refresh-pacman/omarchy-reinstall-pkgs
+new file mode 100644
+index 0000000..d71f5d3
+--- /dev/null
++++ b/guest/factory-overlay/usr/share/try-omarchy/refresh-pacman/omarchy-reinstall-pkgs
+@@ -0,0 +1,27 @@
++#!/bin/bash
++
++# omarchy:summary=Reinstall all default Omarchy packages from the stable channel, or on Apple Silicon the edge channel
++# omarchy:requires-sudo=true
++
++set -e
++
++# Reinstall all default Omarchy packages from the platform's default channel
++# (stable, or edge on Apple Silicon) and downgrade any packages that are too new.
++
++# Set the package repository to the platform's default channel
++source "$OMARCHY_PATH/install/helpers/pacman.sh"
++platform=$(omarchy-hw-platform)
++channel=$(omarchy_pacman_default_channel "$platform")
++omarchy-refresh-pacman "$channel"
++
++# Downgrade any packages to that channel's setup
++# Try Omarchy: except the managed rebuilds, as in omarchy-refresh-pacman.
++guest_ignore=$(/usr/local/lib/try-omarchy/pacman-layer ignore)
++omarchy-update-pacman -Suu --noconfirm ${guest_ignore:+--ignore "$guest_ignore"}
++
++# Ensure this platform's default packages are installed
++default_packages=$(omarchy-pkg-defaults)
++mapfile -t packages <<<"$default_packages"
++# --ask 4 accepts removing a stock package a default replaces, such as
++# power-profiles-daemon for omarchy-power-profiles-daemon.
++omarchy-update-pacman -Syu --noconfirm --ask 4 --needed "${packages[@]}"
+diff --git a/guest/packages.txt b/guest/packages.txt
+index 4be181d..ab2fc2c 100644
+--- a/guest/packages.txt
++++ b/guest/packages.txt
+@@ -1,4 +1,5 @@
+ # x86_64 transaction for the real Quattro first-boot owner-provisioning flow.
++adwaita-cursors
+ archlinux-keyring
+ base
+ base-devel
+@@ -19,8 +20,10 @@ fcitx5-chewing
+ fcitx5-gtk
+ fcitx5-hangul
+ fcitx5-qt
++ffmpegthumbnailer
+ fd
+ ffmpeg
++folio
+ fontconfig
+ foot
+ fzf
+@@ -38,7 +41,6 @@ hyprland-preview-share-picker
+ hyprpicker
+ hyprsunset
+ imagemagick
+-imv
+ inotify-tools
+ jq
+ less
+@@ -49,9 +51,6 @@ linux-headers
+ man-db
+ mesa
+ mkinitcpio
+-mpv
+-nautilus
+-nautilus-python
+ neovim
+ networkmanager
+ noto-fonts
+@@ -59,8 +58,11 @@ noto-fonts-cjk
+ noto-fonts-emoji
+ omacalc
+ omacut
++omaview
+ omarchy-keyring
+ omarchy-nvim
++omarchy-screensaver
++omarchy-themes-backgrounds
+ omasnap
+ omawrite
+ pacman-contrib
+@@ -68,6 +70,8 @@ pamixer
+ pipewire
+ pipewire-alsa
+ pipewire-pulse
++pi-coding-agent
++plain
+ playerctl
+ plocate
+ polkit
+@@ -80,6 +84,7 @@ qt6-imageformats
+ qt6-multimedia
+ qt6-svg
+ qt6-wayland
++qtengine
+ quickshell
+ ripgrep
+ sddm
+@@ -97,6 +102,7 @@ tmux
+ ttf-jetbrains-mono-nerd
+ ttfx
+ udiskie
++udisks2
+ unzip
+ uwsm
+ v4l2loopback-dkms
+diff --git a/guest/patches/aquamarine/cursor-hotspot.patch b/guest/patches/aquamarine/cursor-hotspot.patch
+index bab2a5e..7d48db4 100644
+--- a/guest/patches/aquamarine/cursor-hotspot.patch
++++ b/guest/patches/aquamarine/cursor-hotspot.patch
+@@ -1,3 +1,493 @@
++
++From 375e80ec3826b54618fdd5f2db708c0f2bb936ae Mon Sep 17 00:00:00 2001
++From: Marcelo Alcantara <maralc@gmail.com>
++Date: Wed, 16 Sep 2026 00:39:04 +1000
++Subject: [PATCH] drm: re-read possible CRTCs when rescanning connectors
++
++A driver can change a connector's possible CRTCs at runtime. Apple's DCP
++driver narrows a Type-C port's encoder to the display pipeline the fabric
++routed it to and relies on the following hotplug for userspace to re-read
++it. possibleCrtcs was only read when the connector was first created, so a
++rerouted port kept a stale mask and was never assigned its now-free CRTC
++until the compositor restarted.
++---
++ src/backend/drm/DRM.cpp | 7 +++++++
++ 1 file changed, 7 insertions(+)
++
++diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
++index 6618a26..b492dac 100644
++--- a/src/backend/drm/DRM.cpp
+++++ b/src/backend/drm/DRM.cpp
++@@ -1287,6 +1287,13 @@ void Aquamarine::CDRMBackend::scanConnectors() {
++         } else {
++             backend->log(AQ_LOG_DEBUG, std::format("drm: Connector id {} already initialized", connectorID));
++             conn = *it;
+++
+++            // drivers may narrow or widen these on hotplug, e.g. when a Type-C port is rerouted to another pipeline
+++            const auto possibleCrtcs = drmModeConnectorGetPossibleCrtcs(gpu->fd, drmConn);
+++            if (possibleCrtcs && possibleCrtcs != conn->possibleCrtcs) {
+++                backend->log(AQ_LOG_DEBUG, std::format("drm: Connector {} possible CRTCs changed {:#x} -> {:#x}", conn->szName, conn->possibleCrtcs, possibleCrtcs));
+++                conn->possibleCrtcs = possibleCrtcs;
+++            }
++         }
++ 
++         conn->status = drmConn->connection;
++-- 
++2.50.1 (Apple Git-155)
++
++
++
++From a8a55c7343babcfcc27a8b312f0eb6c153b6f81f Mon Sep 17 00:00:00 2001
++From: Ryan Hughes <ryan@heyoodle.com>
++Date: Wed, 14 Oct 2026 00:27:07 -0400
++Subject: [PATCH] drm: reconnect an output whose connector gained modes
++
++A driver can report a connector as connected before it can read the
++sink's modes and report the modes on a later hotplug, with the connector
++connected throughout. On the NVIDIA N1x a monitor behind a USB4 dock
++does this when it wakes from deep sleep: its first AUX transactions fail,
++the driver offers no modes, and a second or two later it detects the sink
++again and offers them all.
++
++Outputs were only created and destroyed on a change of connection state,
++so such an output kept the empty mode list it was created with. The
++compositor had no mode to set and the monitor stayed black until the
++connector was disconnected.
++
++When a connected output has no modes and the connector now reports some,
++disconnect it and connect it again so it picks them up.
++---
++ src/backend/drm/DRM.cpp | 9 +++++++++
++ 1 file changed, 9 insertions(+)
++
++diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
++index 0a6e76d..0a9b765 100644
++--- a/src/backend/drm/DRM.cpp
+++++ b/src/backend/drm/DRM.cpp
++@@ -1214,6 +1214,15 @@ void Aquamarine::CDRMBackend::recheckOutputs() {
++             conn->disconnect();
++         }
++ 
+++        // a driver may report a sink before it can read its modes, e.g. a monitor behind a USB4 dock that is still
+++        // waking up, and report the modes on a later hotplug while the connector stays connected. reconnect the
+++        // output so it picks them up, it would otherwise be left without a mode to set.
+++        if (conn->status == DRM_MODE_CONNECTED && conn->output && conn->output->modes.empty() && conn->maxMode.x > 0) {
+++            backend->log(AQ_LOG_DEBUG, std::format("drm: Connector {} gained modes, reconnecting", conn->szName));
+++            conn->disconnect();
+++            conn->status = DRM_MODE_CONNECTED;
+++        }
+++
++         // also disconnect redundant tiled connectors that may have been previously connected
++         if (conn->tilingRedundant && conn->output) {
++             backend->log(AQ_LOG_DEBUG, std::format("drm: Disconnecting tiling-redundant connector {}", conn->szName));
++-- 
++2.56.0
++
++
++
++From 3ecbaaaf19a331e4cd318f6bcfa242847425cc3a Mon Sep 17 00:00:00 2001
++From: outfoxxed <outfoxxed@outfoxxed.me>
++Date: Tue, 24 Nov 2026 17:54:43 -0700
++Subject: [PATCH] drm: take a CRTC without a CTM as the identity
++
++Before its first CTM commit, a modeset sends an identity CTM blob to clear
++whatever CTM the kernel may hold from before us. A CRTC without one applies
++none, so the blob changes nothing on screen, but some drivers modeset for a
++CTM appearing: msm sets mode_changed and allow_modeset for it
++(msm_atomic.c), blanking what the CRTC showed, e.g. a boot splash's last
++frame.
++
++Read the CRTC's CTM property first, and skip the blob when the kernel has
++none.
++---
++ src/backend/drm/DRM.cpp | 11 ++++++++++-
++ 1 file changed, 10 insertions(+), 1 deletion(-)
++
++diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
++index 754e9c4..d798b58 100644
++--- a/src/backend/drm/DRM.cpp
+++++ b/src/backend/drm/DRM.cpp
++@@ -59,7 +59,16 @@ static bool shouldSubmitCTM(SP<SDRMConnector> connector, const COutputState::SIn
++     if (!(state.ctm == Mat3x3::identity()))
++         return true;
++ 
++-    return connector->crtc->props.values.ctm && !connector->crtc->atomic.ctmStateKnown;
+++    if (!connector->crtc->props.values.ctm || connector->crtc->atomic.ctmStateKnown)
+++        return false;
+++
+++    // No CTM in the kernel is the identity already. A blob would change nothing on screen,
+++    // but some drivers modeset for a CTM appearing (msm), blanking what the CRTC shows.
+++    uint64_t blob = 0;
+++    if (getDRMProp(connector->backend->drmFD(), connector->crtc->id, connector->crtc->props.values.ctm, &blob) && !blob)
+++        connector->crtc->atomic.ctmStateKnown = true;
+++
+++    return !connector->crtc->atomic.ctmStateKnown;
++ }
++ 
++ Aquamarine::CDRMBackend::CDRMBackend(SP<CBackend> backend_) : backend(backend_) {
++-- 
++2.56.0
++
++
++
++From 8a04546f1d38d9130f6e3cf36c353276ca3ffc05 Mon Sep 17 00:00:00 2001
++From: outfoxxed <outfoxxed@outfoxxed.me>
++Date: Tue, 24 Nov 2026 17:54:43 -0700
++Subject: [PATCH] drm: keep the picture an output shows at startup
++ (AQ_SPLASH_ADOPT)
++
++A boot splash that hands the display over to the compositor leaves its
++last frame on screen. Taking the output over replaced that frame at once
++with our first, unrendered one.
++
++With AQ_SPLASH_ADOPT=1:
++- a connector found while the backend starts, whose CRTC is active with
++  its primary plane scanning out on it, adopts that picture and the mode
++  it is shown in;
++- commits in that mode leave the primary plane alone until one brings a
++  rendered frame, so the configuration needs no modeset if nothing else
++  changes. A commit in another mode, a disable, a CRTC change or a session
++  deactivation ends the adoption, and the output commits as before;
++- such a commit is not the one a test of the same state checks, which
++  carries the primary plane. If the kernel refuses it, the adoption ends
++  and the commit goes again as a modeset with the plane, as without one;
++- IOutput::showsAdoptedPicture() says which outputs still show such a
++  picture, e.g. for the compositor to hold its frames back until its own
++  cover is up.
++
++Setting the variable vouches that whatever is lit at startup may stay on
++screen: a console that a lastclose restored would be adopted too.
++---
++ docs/env.md                          |  1 +
++ include/aquamarine/backend/DRM.hpp   |  6 ++++
++ include/aquamarine/output/Output.hpp |  1 +
++ src/backend/drm/DRM.cpp              | 45 ++++++++++++++++++++++++++++
++ src/backend/drm/impl/Atomic.cpp      | 31 ++++++++++++++-----
++ src/output/Output.cpp                |  4 +++
++ 6 files changed, 80 insertions(+), 8 deletions(-)
++
++diff --git a/docs/env.md b/docs/env.md
++index b496edb..b045bb0 100644
++--- a/docs/env.md
+++++ b/docs/env.md
++@@ -8,6 +8,7 @@ Unless specified otherwise, a variable is enabled if and only if it's set to `1`
++ `AQ_NO_ATOMIC` -> Disables drm atomic modesetting
++ `AQ_MGPU_NO_EXPLICIT` -> Disables explicit syncing on mgpu buffers
++ `AQ_NO_MODIFIERS` -> Disables modifiers for DRM buffers
+++`AQ_SPLASH_ADOPT` -> An output found lit at startup, e.g. by a boot splash, keeps its picture until the first rendered frame if configured in the mode it was found in. Setting it vouches that whatever is lit at startup may stay on screen, a console included. Atomic modesetting only
++ 
++ ### Input
++ 
++diff --git a/include/aquamarine/backend/DRM.hpp b/include/aquamarine/backend/DRM.hpp
++index 25e27da..55a441f 100644
++--- a/include/aquamarine/backend/DRM.hpp
+++++ b/include/aquamarine/backend/DRM.hpp
++@@ -250,6 +250,7 @@ namespace Aquamarine {
++         virtual bool                                                      pendingIdleFrame();
++         virtual uint32_t                                                  commitCapabilities() const;
++         virtual SCommitSubmission                                         commitAsync(const SCommitOptions& options);
+++        virtual bool                                                      showsAdoptedPicture() const;
++         void                                                              releaseMgpuResources();
++ 
++         int                                                               getConnectorID();
++@@ -367,6 +368,7 @@ namespace Aquamarine {
++         void                                           releaseFBReferences(DRMFBList* retired = nullptr);
++         void                                           invalidateFrame();
++         void                                           setCRTC(Hyprutils::Memory::CSharedPointer<SDRMCRTC> newCRTC);
+++        void                                           adoptPicture();
++ 
++         Hyprutils::Memory::CSharedPointer<CDRMOutput>  output;
++         Hyprutils::Memory::CWeakPointer<CDRMBackend>   backend;
++@@ -399,6 +401,10 @@ namespace Aquamarine {
++ 
++         Hyprutils::Memory::CSharedPointer<SOutputMode> fallbackMode;
++ 
+++        // AQ_SPLASH_ADOPT: the mode our CRTC was found showing a picture in, e.g. a boot splash's.
+++        // Commits in that mode keep the picture until one brings a rendered frame; any other ends it.
+++        std::optional<drmModeModeInfo> adoptedMode;
+++
++         struct {
++             bool vrrEnabled = false;
++ 
++diff --git a/include/aquamarine/output/Output.hpp b/include/aquamarine/output/Output.hpp
++index 5ab263a..fc83283 100644
++--- a/include/aquamarine/output/Output.hpp
+++++ b/include/aquamarine/output/Output.hpp
++@@ -257,6 +257,7 @@ namespace Aquamarine {
++         virtual bool                                                      pendingIdleFrame() = 0;
++         virtual uint32_t                                                  commitCapabilities() const;
++         virtual SCommitSubmission                                         commitAsync(const SCommitOptions& options);
+++        virtual bool                                                      showsAdoptedPicture() const; // still shows a picture from before us (AQ_SPLASH_ADOPT)
++ 
++         std::string                                                       name, description, make, model, serial;
++         SParsedEDID                                                       parsedEDID;
++diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
++index d798b58..06cba44 100644
++--- a/src/backend/drm/DRM.cpp
+++++ b/src/backend/drm/DRM.cpp
++@@ -81,6 +81,7 @@ Aquamarine::CDRMBackend::CDRMBackend(SP<CBackend> backend_) : backend(backend_)
++                 if (connector->output)
++                     cancelAsyncOutput(connector->output.get(), true);
++                 connector->invalidateFrame();
+++                connector->adoptedMode.reset();
++             }
++     });
++ }
++@@ -1807,6 +1808,7 @@ bool Aquamarine::SDRMConnector::init(drmModeConnector* connector) {
++         backend->backend->log(AQ_LOG_ERROR, "drm: No CRTCs possible");
++ 
++     setCRTC(getCurrentCRTC(connector));
+++    adoptPicture();
++ 
++     return true;
++ }
++@@ -1934,6 +1936,32 @@ drmModeModeInfo* Aquamarine::SDRMConnector::getCurrentMode() {
++     return modeInfo;
++ }
++ 
+++// With AQ_SPLASH_ADOPT=1, keep the picture our CRTC shows when we start, e.g. a boot splash's last
+++// frame, until our first rendered frame. That the picture is ours to keep is the caller's promise:
+++// the console after a lastclose would be adopted too. Only connectors found while the backend starts
+++// adopt. Atomic only: legacy clients see no ACTIVE, FB_ID or plane CRTC_ID.
+++void Aquamarine::SDRMConnector::adoptPicture() {
+++    static const bool ADOPT = envEnabled("AQ_SPLASH_ADOPT");
+++    if (!ADOPT || backend->backend->ready || !crtc || !backend->sessionActive())
+++        return;
+++
+++    const int FD     = backend->drmFD();
+++    uint64_t  active = 0, fb = 0, planeCRTC = 0;
+++    getDRMProp(FD, crtc->id, crtc->props.values.active, &active);
+++    getDRMProp(FD, crtc->primary->id, crtc->primary->props.values.fb_id, &fb);
+++    getDRMProp(FD, crtc->primary->id, crtc->primary->props.values.crtc_id, &planeCRTC);
+++    if (!active || !fb || planeCRTC != crtc->id)
+++        return;
+++
+++    auto mode = getCurrentMode();
+++    if (!mode)
+++        return;
+++
+++    adoptedMode = *mode;
+++    free(mode);
+++    backend->backend->log(AQ_LOG_DEBUG, std::format("drm: {} adopts the picture on crtc {} ({}x{})", szName, crtc->id, adoptedMode->hdisplay, adoptedMode->vdisplay));
+++}
+++
++ IOutput::SParsedEDID Aquamarine::SDRMConnector::parseEDID(std::vector<uint8_t> data) {
++     auto                 info   = di_info_parse_edid(data.data(), data.size());
++     IOutput::SParsedEDID parsed = {};
++@@ -2327,6 +2355,7 @@ void Aquamarine::SDRMConnector::setCRTC(SP<SDRMCRTC> newCRTC) {
++     invalidateFrame();
++ 
++     crtc = newCRTC;
+++    adoptedMode.reset();
++ }
++ 
++ void Aquamarine::SDRMConnector::onPresent(bool primary, bool cursor, DRMFBList* deferred) {
++@@ -2861,6 +2890,18 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
++ 
++     bool ok = connector->commitState(data);
++ 
+++    // A commit that keeps an adopted picture leaves out the primary plane, which a test of the same
+++    // state carries. If the kernel refuses it, the adoption ends, and the commit goes again as it would
+++    // without one, as a modeset.
+++    if (!ok && !onlyTest && connector->adoptedMode) {
+++        backend->backend->log(AQ_LOG_DEBUG, std::format("drm: {} could not keep its adopted picture, committing without it", name));
+++        connector->adoptedMode.reset();
+++        data.modeset  = true;
+++        data.blocking = true;
+++        data.flags &= ~DRM_MODE_PAGE_FLIP_ASYNC;
+++        ok = connector->commitState(data);
+++    }
+++
++     // a buffer acquired only to validate/attempt the modeset isn't consumed by the
++     // consumer: rewind the swapchain so the acquire cursor stays in sync with it.
++     if (acquiredModesetBuffer && (onlyTest || !ok))
++@@ -3129,6 +3170,10 @@ std::optional<std::chrono::steady_clock::time_point> Aquamarine::CDRMOutput::nex
++     return std::nullopt;
++ }
++ 
+++bool Aquamarine::CDRMOutput::showsAdoptedPicture() const {
+++    return connector->adoptedMode.has_value();
+++}
+++
++ uint32_t Aquamarine::CDRMOutput::commitCapabilities() const {
++     if (!backend || !backend->commitThread || !backend->atomic)
++         return 0;
++diff --git a/src/backend/drm/impl/Atomic.cpp b/src/backend/drm/impl/Atomic.cpp
++index 350dd95..d7182f0 100644
++--- a/src/backend/drm/impl/Atomic.cpp
+++++ b/src/backend/drm/impl/Atomic.cpp
++@@ -78,9 +78,10 @@ bool Aquamarine::CDRMAtomicRequest::restateConnectors(SP<SDRMConnector> self) {
++         add(c->crtc->id, c->crtc->props.values.active, 1);
++         add(c->id, c->props.values.crtc_id, c->crtc->id);
++ 
++-        // A head that has not scanned out yet has no buffer to restate; its
++-        // existing plane state carries over untouched, which is what we want.
++-        if (c->crtc->primary && c->crtc->primary->front) {
+++        // A head that has not scanned out yet, or still shows an adopted picture,
+++        // has no buffer to restate; its existing plane state carries over untouched,
+++        // which is what we want.
+++        if (c->crtc->primary && c->crtc->primary->front && !c->adoptedMode) {
++             // planeProps reads per-connector state off `conn`, so point it at the
++             // head we are restating rather than ours.
++             const auto saved = conn;
++@@ -271,6 +272,18 @@ void Aquamarine::CDRMAtomicRequest::addConnector(Hyprutils::Memory::CSharedPoint
++ 
++     add(connector->crtc->id, connector->crtc->props.values.active, enable);
++ 
+++    // an adopted picture stays while commits keep its mode and bring no rendered frame
+++    bool keepPicture = false;
+++    if (connector->adoptedMode && !data.test) {
+++        const bool RENDERED = (data.committed & COutputState::AQ_OUTPUT_STATE_BUFFER) && !data.modeset;
+++        keepPicture         = enable && !RENDERED && !memcmp(&data.modeInfo, &*connector->adoptedMode, sizeof(drmModeModeInfo));
+++        if (!keepPicture) {
+++            connector->adoptedMode.reset();
+++            const auto WHY = !enable ? "disabled" : (RENDERED ? "a rendered frame" : "another mode");
+++            backend->log(AQ_LOG_DEBUG, std::format("atomic drm: {} replaces its adopted picture: {}", connector->szName, WHY));
+++        }
+++    }
+++
++     if (enable) {
++         if (connector->output->supportsExplicit && data.committed & COutputState::AQ_OUTPUT_STATE_EXPLICIT_OUT_FENCE)
++             add(connector->crtc->id, connector->crtc->props.values.out_fence_ptr, (uintptr_t)&data.outputState.explicitOutFence);
++@@ -287,13 +300,15 @@ void Aquamarine::CDRMAtomicRequest::addConnector(Hyprutils::Memory::CSharedPoint
++         if (connector->crtc->props.values.vrr_enabled)
++             add(connector->crtc->id, connector->crtc->props.values.vrr_enabled, (uint64_t)STATE.adaptiveSync);
++ 
++-        planeProps(connector->crtc->primary, data.mainFB, connector->crtc->id, {}, STATE.colorRange);
+++        if (!keepPicture) {
+++            planeProps(connector->crtc->primary, data.mainFB, connector->crtc->id, {}, STATE.colorRange);
++ 
++-        if (connector->output->supportsExplicit && (data.committed & COutputState::AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE) && STATE.explicitInFence >= 0)
++-            add(connector->crtc->primary->id, connector->crtc->primary->props.values.in_fence_fd, STATE.explicitInFence);
+++            if (connector->output->supportsExplicit && (data.committed & COutputState::AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE) && STATE.explicitInFence >= 0)
+++                add(connector->crtc->primary->id, connector->crtc->primary->props.values.in_fence_fd, STATE.explicitInFence);
++ 
++-        if (connector->crtc->primary->props.values.fb_damage_clips)
++-            add(connector->crtc->primary->id, connector->crtc->primary->props.values.fb_damage_clips, data.atomic.fbDamage);
+++            if (connector->crtc->primary->props.values.fb_damage_clips)
+++                add(connector->crtc->primary->id, connector->crtc->primary->props.values.fb_damage_clips, data.atomic.fbDamage);
+++        }
++     } else {
++         planeProps(connector->crtc->primary, nullptr, 0, {});
++     }
++diff --git a/src/output/Output.cpp b/src/output/Output.cpp
++index 649f27d..30056f6 100644
++--- a/src/output/Output.cpp
+++++ b/src/output/Output.cpp
++@@ -24,6 +24,10 @@ uint32_t Aquamarine::IOutput::commitCapabilities() const {
++     return 0;
++ }
++ 
+++bool Aquamarine::IOutput::showsAdoptedPicture() const {
+++    return false;
+++}
+++
++ Aquamarine::IOutput::SCommitSubmission Aquamarine::IOutput::commitAsync(const SCommitOptions& options) {
++     return {
++         .error = ENOTSUP,
++-- 
++2.56.0
++
++
++
++drm: send no SDR metadata to a connector without HDR metadata
++
++Compositors commit all-zero HDR metadata for SDR, Hyprland on every output
++that supports HDR, to clear whatever metadata the kernel may hold from
++before. As a blob, it makes the kernel send an HDR infoframe where it sent
++none. That changes nothing on screen, but drivers modeset for it: amdgpu
++whenever metadata appears or goes (amdgpu_dm_connector_atomic_check), and
++i915 because its fastset check compares which infoframes are enabled
++(intel_crtc_check_fastset). The modeset blanks what the CRTC showed, e.g. a
++boot splash's last frame.
++
++Read the connector's HDR_OUTPUT_METADATA property first, and when the kernel
++has none, send no blob for all-zero metadata, and don't count it as a reason
++to reconfigure: that commit is a plain page flip, not a blocking modeset.
++Metadata left from before is still cleared with it.
++
++Not yet upstream.
++
++diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
++index ec0e345..432f4ac 100644
++--- a/src/backend/drm/DRM.cpp
+++++ b/src/backend/drm/DRM.cpp
++@@ -2566,6 +2566,17 @@ bool Aquamarine::CDRMOutput::prepareAsyncCommitData(const COutputState::CSnapsho
++     return true;
++ }
++ 
+++// All-zero metadata, which compositors commit for SDR, is what a connector without any holds already.
+++// Sending it would still turn an HDR infoframe on, which i915 and amdgpu modeset for.
+++static bool keepsNoHDRMetadata(SP<SDRMConnector> connector, const hdr_output_metadata& metadata) {
+++    static constexpr hdr_metadata_infoframe NONE = {};
+++    if (metadata.metadata_type || memcmp(&metadata.hdmi_metadata_type1, &NONE, sizeof(NONE)))
+++        return false;
+++
+++    uint64_t blob = 0;
+++    return getDRMProp(connector->backend->drmFD(), connector->id, connector->props.values.hdr_output_metadata, &blob) && !blob;
+++}
+++
++ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
++     if (!backend->backend->session->active) {
++         backend->backend->log(AQ_LOG_ERROR, "drm: Session inactive");
++@@ -2640,9 +2651,15 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
++         return false;
++     }
++ 
+++    // HDR metadata the connector keeps isn't sent, so it needs no modeset either
+++    const bool SENDS_HDR = (COMMITTED & COutputState::eOutputStateProperties::AQ_OUTPUT_STATE_HDR) && !keepsNoHDRMetadata(connector, STATE.hdrMetadata);
+++
++     // If we are changing the rendering format, we may need to reconfigure the output (aka modeset)
++-    // which may result in some glitches
++-    const bool NEEDS_RECONFIG = SNAPSHOT.needsReconfig();
+++    // which may result in some glitches. needsReconfig() without HDR, which SENDS_HDR covers.
+++    const bool NEEDS_RECONFIG = SENDS_HDR ||
+++        (COMMITTED &
+++         (COutputState::AQ_OUTPUT_STATE_ENABLED | COutputState::AQ_OUTPUT_STATE_FORMAT | COutputState::AQ_OUTPUT_STATE_MODE | COutputState::AQ_OUTPUT_STATE_WCG |
+++          COutputState::AQ_OUTPUT_STATE_MAX_BPC));
++ 
++     const bool BLOCKING = NEEDS_RECONFIG || !(COMMITTED & COutputState::eOutputStateProperties::AQ_OUTPUT_STATE_BUFFER);
++ 
++@@ -2850,7 +2867,7 @@ bool Aquamarine::CDRMOutput::commitState(bool onlyTest) {
++         }
++     }
++ 
++-    if (COMMITTED & COutputState::eOutputStateProperties::AQ_OUTPUT_STATE_HDR)
+++    if (SENDS_HDR)
++         data.hdrMetadata = STATE.hdrMetadata;
++ 
++     data.blocking  = BLOCKING || formatMismatch;
++
++
++From d2aca076f2b1938347bb42ed972b01e3e24ce5d3 Mon Sep 17 00:00:00 2001
++From: dar1k-ness <dar1knessx@gmail.com>
++Date: Sat, 14 Nov 2026 20:58:41 +0300
++Subject: [PATCH] drm: skip modifiers already in the plane format list
++
++Since 7.3 amdgpu exposes IN_FORMATS on the cursor plane for older
++cards too (hit this on an RX 580), so LINEAR ends up in the list
++twice. The gbm fallback only handles the list being exactly LINEAR,
++so with the dup the cursor bo gets allocated with
++DRM_FORMAT_MOD_INVALID, which can't go on the cursor plane and the
++cursor is just gone.
++---
++ src/backend/drm/DRM.cpp | 2 +-
++ 1 file changed, 1 insertion(+), 1 deletion(-)
++
++diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
++index dc3e0a93..3dc02c4b 100644
++--- a/src/backend/drm/DRM.cpp
+++++ b/src/backend/drm/DRM.cpp
++@@ -1696,7 +1696,7 @@ bool Aquamarine::SDRMPlane::init(drmModePlane* plane) {
++ 
++             if (it == formats.end())
++                 formats.emplace_back(SDRMFormat{.drmFormat = iter.fmt, .modifiers = {iter.mod}});
++-            else
+++            else if (std::ranges::find(it->modifiers, iter.mod) == it->modifiers.end())
++                 it->modifiers.emplace_back(iter.mod);
++         }
++ 
++
+ diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
+ index 688ed97..6468e6a 100644
+ --- a/src/backend/drm/DRM.cpp
+diff --git a/guest/patches/omarchy/clock-timezone-refresh.patch b/guest/patches/omarchy/clock-timezone-refresh.patch
+index c6cb167..e0bc3fe 100644
+--- a/guest/patches/omarchy/clock-timezone-refresh.patch
++++ b/guest/patches/omarchy/clock-timezone-refresh.patch
+@@ -1,7 +1,8 @@
+-diff --git a/shell/plugins/panels/clock/BarWidget.qml b/shell/plugins/panels/clock/BarWidget.qml
+---- a/shell/plugins/panels/clock/BarWidget.qml
+-+++ b/shell/plugins/panels/clock/BarWidget.qml
+-@@ -36,6 +36,7 @@ BarWidget {
++diff --git i/shell/plugins/panels/clock/BarWidget.qml w/shell/plugins/panels/clock/BarWidget.qml
++index 65a2bda..148c8ab 100644
++--- i/shell/plugins/panels/clock/BarWidget.qml
+++++ w/shell/plugins/panels/clock/BarWidget.qml
++@@ -34,6 +34,7 @@ BarWidget {
+    readonly property var verticalLines: displayText.split("\n")
+  
+    function refresh() {
+diff --git a/guest/patches/omarchy/cpu-animations-toggle.patch b/guest/patches/omarchy/cpu-animations-toggle.patch
+index ddcb88e..d2d16a7 100644
+--- a/guest/patches/omarchy/cpu-animations-toggle.patch
++++ b/guest/patches/omarchy/cpu-animations-toggle.patch
+@@ -1,69 +1,34 @@
++diff --git a/bin/omarchy-hyprland-animations-off b/bin/omarchy-hyprland-animations-off
++index 0d0c375..6aafc2b 100755
++--- a/bin/omarchy-hyprland-animations-off
+++++ b/bin/omarchy-hyprland-animations-off
++@@ -3,12 +3,7 @@
++ # omarchy:summary=Check whether Hyprland's animations are off, by the toggle or because the session renders on the CPU
++ # omarchy:hidden=true
++ 
++-# A session that renders on the CPU turns them off by itself
++-# (default/hypr/software-rendering.lua) until Appearance turns them back on,
++-# unless the user's own looknfeel.lua already did, so ask Hyprland there.
+++# Query the running compositor so both a CPU default and an explicit
+++# looknfeel.lua choice show the right state in Appearance.
++ omarchy-hyprland-toggle-enabled no-animations ||
++-  {
++-    [[ -e $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/omarchy-software-rendering ]] &&
++-      ! omarchy-toggle-enabled animations-without-gpu &&
++-      [[ $(hyprctl -j getoption animations:enabled 2>/dev/null | jq -r '.bool' 2>/dev/null) != "true" ]]
++-  }
+++  [[ $(hyprctl -j getoption animations:enabled 2>/dev/null | jq -r '.bool' 2>/dev/null) == "false" ]]
+ diff --git a/bin/omarchy-toggle-animations b/bin/omarchy-toggle-animations
++index 75fa3b5..0bccbbf 100755
+ --- a/bin/omarchy-toggle-animations
+ +++ b/bin/omarchy-toggle-animations
+-@@ -4,18 +4,46 @@
+- # omarchy:args=[toggle|on|off]
+- # omarchy:examples=omarchy toggle animations | omarchy toggle animations off | omarchy toggle animations on
++@@ -26,7 +26,8 @@ without_gpu="$HOME/.local/state/omarchy/toggles/animations-without-gpu"
+  
+--# The flag records animations being off, so on and off swap on the way through.
+-+# Try Omarchy starts a session that renders on the CPU (tryomarchy.render=cpu)
+-+# with animations off, from the QEMU profile in ~/.config/hypr/monitors.lua.
+-+# Turning them on there is remembered for later sessions too, with the flag
+-+# Omarchy uses upstream, and has to be in place before the toggle reloads.
+-+without_gpu="$HOME/.local/state/omarchy/toggles/animations-without-gpu"
+-+
+-+# Off by the toggle, or by that profile or the user's own looknfeel.lua.
+-+animations_off() {
+-+  omarchy-hyprland-toggle-enabled no-animations ||
+-+    [[ $(hyprctl -j getoption animations:enabled 2>/dev/null | jq -r '.bool' 2>/dev/null) == "false" ]]
+-+}
+-+
+- case ${1:-toggle} in
+--toggle) omarchy-hyprland-toggle no-animations toggle ;;
+--on) omarchy-hyprland-toggle no-animations off ;;
+--off) omarchy-hyprland-toggle no-animations on ;;
+-+toggle)
+-+  if animations_off; then
+-+    animations=on
+-+  else
+-+    animations=off
+-+  fi
+-+  ;;
+-+on | off) animations=$1 ;;
+- *)
+-   echo "Usage: omarchy-toggle-animations [toggle|on|off]" >&2
+-   exit 1
+-   ;;
+- esac
+- 
+--if omarchy-hyprland-toggle-enabled no-animations; then
+-+# The flag records animations being off, so on and off swap on the way through.
+-+if [[ $animations == "on" ]]; then
+-+  if [[ " $(</proc/cmdline) " == *" tryomarchy.render=cpu "* ]]; then
+-+    mkdir -p "${without_gpu%/*}"
+-+    touch "$without_gpu"
+-+  fi
+-+  omarchy-hyprland-toggle no-animations off
+-+else
+-+  rm -f "$without_gpu"
+-+  omarchy-hyprland-toggle no-animations on
+-+fi
+-+
+-+if animations_off; then
+-   omarchy-notification-send -g 󰗘 "$(omarchy-i18n animations.disabled)"
+- else
+-   omarchy-notification-send -g 󰗘 "$(omarchy-i18n animations.enabled)"
+-diff --git a/default/omarchy/omarchy-menu.jsonc b/default/omarchy/omarchy-menu.jsonc
+---- a/default/omarchy/omarchy-menu.jsonc
+-+++ b/default/omarchy/omarchy-menu.jsonc
+-@@ -120,8 +120,8 @@
+-   "appearance.workspace-layout.dwindle": {"icon":"󱓻","label":"Tiling","checked":"[[ $(omarchy-hyprland-workspace-layout-default) == \"dwindle\" ]]","action":"omarchy-hyprland-workspace-layout-default dwindle"},
+-   "appearance.workspace-layout.scrolling": {"icon":"󰝥","label":"Scrolling","checked":"[[ $(omarchy-hyprland-workspace-layout-default) == \"scrolling\" ]]","action":"omarchy-hyprland-workspace-layout-default scrolling"},
+-   "appearance.workspace-layout.floating": {"icon":"󰔶","label":"Floating","checked":"[[ $(omarchy-hyprland-workspace-layout-default) == \"floating\" ]]","action":"omarchy-hyprland-workspace-layout-default floating"},
+--  "appearance.animations-on": {"icon":"󰗘","label":"Animations On","when":"omarchy-hyprland-toggle-enabled no-animations","action":"omarchy-toggle-animations"},
+--  "appearance.animations-off": {"icon":"󰗘","label":"Animations Off","when":"! omarchy-hyprland-toggle-enabled no-animations","action":"omarchy-toggle-animations"},
+-+  "appearance.animations-on": {"icon":"󰗘","label":"Animations On","when":"omarchy-hyprland-toggle-enabled no-animations || [[ $(hyprctl -j getoption animations:enabled 2>/dev/null | jq -r .bool 2>/dev/null) == false ]]","action":"omarchy-toggle-animations"},
+-+  "appearance.animations-off": {"icon":"󰗘","label":"Animations Off","when":"! { omarchy-hyprland-toggle-enabled no-animations || [[ $(hyprctl -j getoption animations:enabled 2>/dev/null | jq -r .bool 2>/dev/null) == false ]]; }","action":"omarchy-toggle-animations"},
+-   "appearance.unlock": {"icon":"󰟵","label":"Unlock","aliases":["unlock"],"action":"unlock=$(omarchy-plymouth-switcher); if [[ $unlock == default ]]; then omarchy-launch-floating-terminal-with-presentation omarchy-plymouth-reset; elif [[ -n $unlock ]]; then omarchy-launch-floating-terminal-with-presentation \"omarchy-plymouth-set-by-theme $(printf %q \"$unlock\")\"; fi"},
+- 
+-   // Trigger
++ # The flag records animations being off, so on and off swap on the way through.
++ if [[ $animations == "on" ]]; then
++-  if [[ -e $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/omarchy-software-rendering ]]; then
+++  if [[ -e $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/omarchy-software-rendering ||
+++        " $(</proc/cmdline) " == *" tryomarchy.render=cpu "* ]]; then
++     mkdir -p "${without_gpu%/*}"
++     touch "$without_gpu"
++   fi
+diff --git a/guest/patches/omarchy/first-run-update-notification.patch b/guest/patches/omarchy/first-run-update-notification.patch
+deleted file mode 100644
+index 875d513..0000000
+--- a/guest/patches/omarchy/first-run-update-notification.patch
++++ /dev/null
+@@ -1,10 +0,0 @@
+-diff --git a/install/user/first-run/wifi.sh b/install/user/first-run/wifi.sh
+---- a/install/user/first-run/wifi.sh
+-+++ b/install/user/first-run/wifi.sh
+-@@ -1,5 +1,5 @@
+- notify_update() {
+--  omarchy-notification-send -u critical -g  "$(omarchy-i18n firstRun.updateTitle)" "$(omarchy-i18n firstRun.updateBody)" \
+-+  omarchy-notification-send -u normal -g  "$(omarchy-i18n firstRun.updateTitle)" "$(omarchy-i18n firstRun.updateBody)" \
+-     --exec omarchy-launch-floating-terminal-with-presentation omarchy-update
+- }
+- 
+diff --git a/guest/patches/omarchy/mute-terminal-bell.patch b/guest/patches/omarchy/mute-terminal-bell.patch
+deleted file mode 100644
+index 16cc68f..0000000
+--- a/guest/patches/omarchy/mute-terminal-bell.patch
++++ /dev/null
+@@ -1,15 +0,0 @@
+-diff --git a/default/hypr/looknfeel.lua b/default/hypr/looknfeel.lua
+---- a/default/hypr/looknfeel.lua
+-+++ b/default/hypr/looknfeel.lua
+-@@ -132,3 +132,11 @@ hl.config({
+-     hide_special_on_workspace_change = true,
+-   },
+- })
+-+
+-+-- Hyprland 0.57 plays a sound for every terminal bell (tab-completion misses,
+-+-- TUI alerts). Mute it, as Omarchy does upstream; older Hyprland releases
+-+-- reject the unknown option, so only set it where it exists.
+-+local hyprland_major, hyprland_minor = hl.version():match("^(%d+)%.(%d+)")
+-+if hyprland_major and (tonumber(hyprland_major) > 0 or tonumber(hyprland_minor) >= 57) then
+-+  hl.config({ misc = { bell_sound = "none" } })
+-+end
+diff --git a/guest/patches/omarchy/notification-screen-privacy.patch b/guest/patches/omarchy/notification-screen-privacy.patch
+index e790de9..130ee86 100644
+--- a/guest/patches/omarchy/notification-screen-privacy.patch
++++ b/guest/patches/omarchy/notification-screen-privacy.patch
+@@ -1,30 +1,75 @@
+-diff --git a/shell/plugins/notifications/Service.qml b/shell/plugins/notifications/Service.qml
+---- a/shell/plugins/notifications/Service.qml
+-+++ b/shell/plugins/notifications/Service.qml
+-@@ -48,6 +48,21 @@ Item {
++diff --git i/shell/plugins/notifications/Service.qml w/shell/plugins/notifications/Service.qml
++index 26566c9..b701fcc 100644
++--- i/shell/plugins/notifications/Service.qml
+++++ w/shell/plugins/notifications/Service.qml
++@@ -46,6 +46,16 @@ Item {
+      return name === targetDisplayName
+    }
+  
+ +  // ------------------------------------------------------------- privacy
+ +  //
+ +  // Notification surfaces live on the overlay layer, above the ordinary
+-+  // fullscreen terminal used by the screensaver. Hide them while either the
+-+  // screensaver or secure lock covers the session, and resume their remaining
+-+  // lifetime only once the user can see them again. Startup remains private
+-+  // until the idle service reconciles windows that predate a shell reload.
+-+  readonly property var idleService: shell ? shell.firstPartyServiceFor("omarchy.idle") : null
+++  // Hide and pause popups while the native screensaver or secure lock covers
+++  // the session, including when Shell starts with a screensaver already mapped.
+++  property bool screensaverObscured: true
+++  property bool screensaverProbePending: false
+ +  readonly property bool screenObscured:
+-+    !idleService
+-+    || !idleService.screensaverStateKnown
+-+    || idleService.screensaverWindowCount > 0
+-+    || !shell
+-+    || shell.lockScreenObscured !== false
+++    screensaverObscured || !shell || shell.lockScreenObscured !== false
+ +
+    // ------------------------------------------------------------- quiet
+    //
+    property bool doNotDisturb: false
+-@@ -1509,7 +1524,7 @@ Item {
+-       readonly property var margins: service.marginsFor(String(modelData.name))
++@@ -131,10 +141,48 @@ Item {
++     return false
++   }
++ 
+++  function checkScreensaverLayers() {
+++    screensaverObscured = true
+++    if (screensaverProbe.running) screensaverProbePending = true
+++    else screensaverProbe.running = true
+++  }
+++
+++  Process {
+++    id: screensaverProbe
+++    running: true
+++    command: ["bash", "-o", "pipefail", "-c",
+++      "hyprctl -j layers | jq -r 'if type != \"object\" then error(\"invalid layer state\") else [.[].levels[][] | select(.namespace == \"org.omarchy.screensaver\")] | length end'"]
+++    property bool clear: false
+++    onStarted: clear = false
+++    stdout: StdioCollector {
+++      onStreamFinished: screensaverProbe.clear = text.trim() === "0"
+++    }
+++    onExited: function(code) {
+++      if (service.screensaverProbePending) {
+++        service.screensaverProbePending = false
+++        Qt.callLater(service.checkScreensaverLayers)
+++      } else if (code === 0) {
+++        service.screensaverObscured = !clear
+++      } else {
+++        screensaverRetry.restart()
+++      }
+++    }
+++  }
+++
+++  Timer {
+++    id: screensaverRetry
+++    interval: 2000
+++    onTriggered: service.checkScreensaverLayers()
+++  }
+++
++   Connections {
++     target: Hyprland
++     function onRawEvent(event) {
++       switch (event.name) {
+++      case "openlayer": case "closelayer":
+++        if (String(event.data || "") === "org.omarchy.screensaver")
+++          service.checkScreensaverLayers()
+++        break
++       case "urgent":
++         service.raiseUrgent(String(event.data || ""))
++         break
++@@ -1606,7 +1654,7 @@ Item {
++           Math.max(service.notificationWidth, Math.round(screen.width * 0.6)))
+        readonly property bool stepAside: service.fullscreenOn(String(modelData.name))
+        readonly property bool hasSomethingToShow: showingNotifications && toasts.count > 0
+ -      visible: !stepAside || hasSomethingToShow
+@@ -32,144 +77,19 @@ diff --git a/shell/plugins/notifications/Service.qml b/shell/plugins/notificatio
+        color: "transparent"
+  
+        WlrLayershell.namespace: "omarchy-notifications"
+-@@ -1644,7 +1659,7 @@ Item {
++@@ -1753,7 +1801,7 @@ Item {
+                          && service.openDeck === Layout.groupKeyFor(model)
+                // Hover opens the body only when there is nothing else to open.
+                sole: toasts.count === 1
+ -              paused: service.expanded
+ +              paused: service.expanded || service.screenObscured
+  
++               drawnWidth: service.at(model.key, "width") || targetWidth
+                drawnHeight: service.at(model.key, "height")
+-               // A hidden output collapses child visibility; its measurements
+-diff --git a/shell/plugins/services/idle/Service.qml b/shell/plugins/services/idle/Service.qml
+---- a/shell/plugins/services/idle/Service.qml
+-+++ b/shell/plugins/services/idle/Service.qml
+-@@ -40,6 +40,8 @@ Item {
+-   property string lastEventAt: ""
+-   property var screensaverWindows: ({})
+-   property int screensaverWindowCount: 0
+-+  property bool screensaverStateKnown: false
+-+  property var screensaverWindowsClosedDuringProbe: ({})
+- 
+-   function secondsFromConfig(value, fallback) {
+-     return IdleModel.secondsFromConfig(value, fallback)
+-@@ -132,15 +134,57 @@ Item {
+-     root.screensaverWindowCount = 0
+-   }
+- 
+-+  function normalizeWindowAddress(address) {
+-+    var normalized = String(address || "").toLowerCase()
+-+    return normalized.indexOf("0x") === 0 ? normalized.slice(2) : normalized
+-+  }
+-   function setScreensaverWindow(address, visible) {
+--    var next = IdleModel.screensaverWindowsAfter(root.screensaverWindows, address, visible)
+-+    var next = IdleModel.screensaverWindowsAfter(root.screensaverWindows, normalizeWindowAddress(address), visible)
+-     root.screensaverWindows = next.windows
+-     root.screensaverWindowCount = next.count
+-   }
+- 
+-+  function setScreensaverProbeClosed(address, closed) {
+-+    var normalized = normalizeWindowAddress(address)
+-+    if (!normalized) return
+-+
+-+    var next = ({})
+-+    for (var existing in root.screensaverWindowsClosedDuringProbe) {
+-+      if (existing !== normalized && root.screensaverWindowsClosedDuringProbe[existing]) next[existing] = true
+-+    }
+-+    if (closed) next[normalized] = true
+-+    root.screensaverWindowsClosedDuringProbe = next
+-+  }
+-+  function reconcileScreensaverWindows(payload) {
+-+    var clients
+-+    try {
+-+      clients = JSON.parse(String(payload || ""))
+-+    } catch (error) {
+-+      logEvent("screensaver-state-probe-invalid", error)
+-+      screensaverStateProbeRetry.restart()
+-+      return
+-+    }
+-+    if (!Array.isArray(clients)) {
+-+      logEvent("screensaver-state-probe-invalid", "expected client array")
+-+      screensaverStateProbeRetry.restart()
+-+      return
+-+    }
+-+
+-+    for (var index = 0; index < clients.length; index++) {
+-+      var client = clients[index] || ({})
+-+      if (String(client.class || "") !== root.screensaverClass) continue
+-+      var address = normalizeWindowAddress(client.address)
+-+      if (address && !root.screensaverWindowsClosedDuringProbe[address]) setScreensaverWindow(address, true)
+-+    }
+-+    root.screensaverWindowsClosedDuringProbe = ({})
+-+    root.screensaverStateKnown = true
+-+    logEvent("screensaver-state-ready", root.screensaverWindowCount + " window(s)")
+-+  }
+-+
+-   function handleScreensaverWindowOpened(address) {
+-     setScreensaverWindow(address, true)
+-     screensaverLaunchGraceTimer.stop()
+-+    if (!root.screensaverStateKnown) setScreensaverProbeClosed(address, false)
+-   }
+- 
+-   function handleScreensaverWindowClosed(address) {
+-@@ -166,7 +210,8 @@ Item {
+-       if (String(open[2] || "") === root.screensaverClass) root.handleScreensaverWindowOpened(open[0])
+-     } else if (name === "closewindow") {
+-       var close = eventParts(event, 1)
+--      var address = String(close[0] || "")
+-+      var address = normalizeWindowAddress(close[0])
+-+      if (!root.screensaverStateKnown) setScreensaverProbeClosed(address, true)
+-       if (root.screensaverWindows[address]) root.handleScreensaverWindowClosed(address)
+-     }
+-   }
+-@@ -298,6 +343,12 @@ Item {
+-     }
+-   }
+- 
+-+  Timer {
+-+    id: screensaverStateProbeRetry
+-+    interval: 2000
+-+    repeat: false
+-+    onTriggered: if (!root.screensaverStateKnown && !screensaverStateProbe.running) screensaverStateProbe.running = true
+-+  }
+-   Connections {
+-     target: Hyprland
+-     function onRawEvent(event) { root.handleHyprlandEvent(event) }
+-@@ -311,6 +362,21 @@ Item {
+-     id: lockProcess
+-     onExited: function(exitCode, exitStatus) { root.logEvent("process-exit", "lock exitCode=" + exitCode + " status=" + exitStatus) }
+-   }
+-+
+-+  Process {
+-+    id: screensaverStateProbe
+-+    command: ["hyprctl", "-j", "clients"]
+-+    stdout: StdioCollector {
+-+      waitForEnd: true
+-+      onStreamFinished: root.reconcileScreensaverWindows(text)
+-+    }
+-+    onExited: function(exitCode, exitStatus) {
+-+      if (!root.screensaverStateKnown) {
+-+        root.logEvent("screensaver-state-probe-failed", "exitCode=" + exitCode + " status=" + exitStatus)
+-+        screensaverStateProbeRetry.restart()
+-+      }
+-+    }
+-+  }
+-   Process {
+-     id: wakeProcess
+-     onExited: function(exitCode, exitStatus) { root.logEvent("process-exit", "wake exitCode=" + exitCode + " status=" + exitStatus) }
+-@@ -350,8 +416,8 @@ Item {
+-   Component.onCompleted: {
+-     logEvent("service-ready")
+-     refreshStayAwakeState()
+-+    screensaverStateProbe.running = true
+-   }
+--
+-   ShellIpc {
+-     target: "idle"
+- 
+-diff --git a/shell/services/AuthServiceStore.js b/shell/services/AuthServiceStore.js
+---- a/shell/services/AuthServiceStore.js
+-+++ b/shell/services/AuthServiceStore.js
++diff --git i/shell/services/AuthServiceStore.js w/shell/services/AuthServiceStore.js
++index d3eb5a6..828115f 100644
++--- i/shell/services/AuthServiceStore.js
+++++ w/shell/services/AuthServiceStore.js
+ @@ -43,3 +43,11 @@ function destroyAll() {
+    var keys = ids()
+    for (var i = 0; i < keys.length; i++) destroy(keys[i])
+@@ -182,10 +102,11 @@ diff --git a/shell/services/AuthServiceStore.js b/shell/services/AuthServiceStor
+ +  return !service || typeof service.locked !== "boolean"
+ +    || service.locked || service.previewVisible === true
+ +}
+-diff --git a/shell/shell.qml b/shell/shell.qml
+---- a/shell/shell.qml
+-+++ b/shell/shell.qml
+-@@ -916,6 +916,14 @@ ShellRoot {
++diff --git i/shell/shell.qml w/shell/shell.qml
++index ebab24c..f2ff5c7 100644
++--- i/shell/shell.qml
+++++ w/shell/shell.qml
++@@ -936,6 +936,14 @@ ShellRoot {
+      return _services[String(pluginId)] || null
+    }
+  
+@@ -200,7 +121,7 @@ diff --git a/shell/shell.qml b/shell/shell.qml
+    function firstPartyServiceFor(pluginId) {
+      return serviceFor(shell.pluginRegistry.resolveEnabledId(pluginId))
+    }
+-@@ -964,6 +972,7 @@ ShellRoot {
++@@ -1030,6 +1038,7 @@ ShellRoot {
+          // import retains their lifetime without adding a traversable property
+          // or QObject parent back to the host shell.
+          AuthServiceStore.put(key, inst)
+@@ -208,7 +129,7 @@ diff --git a/shell/shell.qml b/shell/shell.qml
+        } else {
+          var snext = ({})
+          for (var sk in _services) snext[sk] = _services[sk]
+-@@ -1015,6 +1024,7 @@ ShellRoot {
++@@ -1081,6 +1090,7 @@ ShellRoot {
+          // A service that loses its trusted authentication capability can move
+          // back to the ordinary service map only after the isolated copy dies.
+          AuthServiceStore.destroy(id)
+@@ -216,15 +137,15 @@ diff --git a/shell/shell.qml b/shell/shell.qml
+        }
+        ensureService(id)
+      }
+-@@ -1047,6 +1057,7 @@ ShellRoot {
+-       if (stillAuthenticationService && pluginRegistry.isEnabled(authenticationId)
+-           && shell.isAuthenticationService(authenticationManifest, authenticationId)) continue
+-       AuthServiceStore.destroy(authenticationId)
++@@ -1131,6 +1141,7 @@ ShellRoot {
++         shell._sessionLockPublisherId = ""
++         shell.sessionLocked = false
++       }
+ +      shell._authenticationServiceRevision += 1
+      }
+    }
+  
+-@@ -1073,8 +1084,10 @@ ShellRoot {
++@@ -1158,8 +1169,10 @@ ShellRoot {
+      var authenticationIds = AuthServiceStore.ids()
+      for (var ai = 0; ai < authenticationIds.length; ai++) {
+        var authenticationId = authenticationIds[ai]
+diff --git a/guest/patches/omarchy/refresh-pacman-guest-layer.patch b/guest/patches/omarchy/refresh-pacman-guest-layer.patch
+index 2f9c24f..2aa5fbf 100644
+--- a/guest/patches/omarchy/refresh-pacman-guest-layer.patch
++++ b/guest/patches/omarchy/refresh-pacman-guest-layer.patch
+@@ -1,7 +1,8 @@
+-diff --git a/bin/omarchy-refresh-pacman b/bin/omarchy-refresh-pacman
+---- a/bin/omarchy-refresh-pacman
+-+++ b/bin/omarchy-refresh-pacman
+-@@ -49,6 +49,11 @@
++diff --git i/bin/omarchy-refresh-pacman w/bin/omarchy-refresh-pacman
++index 3146e40..82fe44d 100755
++--- i/bin/omarchy-refresh-pacman
+++++ w/bin/omarchy-refresh-pacman
++@@ -49,6 +49,11 @@ sudo cp -f "$rendered/pacman.conf" /etc/pacman.conf
+  sudo cp -f "$rendered/mirrorlist" /etc/pacman.d/mirrorlist
+  rm -rf "$rendered"
+  
+@@ -13,7 +14,7 @@ diff --git a/bin/omarchy-refresh-pacman b/bin/omarchy-refresh-pacman
+  # Allow user customization of /etc/pacman.conf before the upgrade runs, so
+  # custom repositories and IgnorePkg entries shape the downgrade-capable
+  # transaction below.
+-@@ -63,6 +68,13 @@
++@@ -63,6 +68,13 @@ ignore=()
+  if [[ $channel == "stable" || $channel == "rc" ]]; then
+    ignore=(--ignore omarchy-dev,omarchy-settings-dev)
+  fi
+@@ -27,10 +28,11 @@ diff --git a/bin/omarchy-refresh-pacman b/bin/omarchy-refresh-pacman
+  
+  # Reset all package DBs and then update
+  omarchy-update-pacman -Syyuu --noconfirm "${ignore[@]}"
+-diff --git a/bin/omarchy-reinstall-pkgs b/bin/omarchy-reinstall-pkgs
+---- a/bin/omarchy-reinstall-pkgs
+-+++ b/bin/omarchy-reinstall-pkgs
+-@@ -15,7 +15,9 @@
++diff --git i/bin/omarchy-reinstall-pkgs w/bin/omarchy-reinstall-pkgs
++index c8f8368..813299a 100755
++--- i/bin/omarchy-reinstall-pkgs
+++++ w/bin/omarchy-reinstall-pkgs
++@@ -15,7 +15,9 @@ channel=$(omarchy_pacman_default_channel "$platform")
+  omarchy-refresh-pacman "$channel"
+  
+  # Downgrade any packages to that channel's setup
+diff --git a/guest/patches/omarchy/screensaver-terminal-fit.patch b/guest/patches/omarchy/screensaver-terminal-fit.patch
+deleted file mode 100644
+index 3edfb4f..0000000
+--- a/guest/patches/omarchy/screensaver-terminal-fit.patch
++++ /dev/null
+@@ -1,40 +0,0 @@
+-diff --git a/bin/omarchy-screensaver b/bin/omarchy-screensaver
+---- a/bin/omarchy-screensaver
+-+++ b/bin/omarchy-screensaver
+-@@ -8,7 +8,7 @@ screensaver_in_focus() {
+- 
+- exit_screensaver() {
+-   hyprctl eval 'hl.config({ cursor = { invisible = false } })' &>/dev/null || hyprctl keyword cursor:invisible false &>/dev/null || true
+--  pkill -x ttfx 2>/dev/null
+-+  [[ -z ${effect_pid:-} ]] || kill "$effect_pid" 2>/dev/null || true
+-   pkill -f '[o]rg.omarchy.screensaver' 2>/dev/null
+-   exit 0
+- }
+-@@ -21,8 +21,6 @@ stty -echo 2>/dev/null  # Don't echo the key that stops the screensaver into the
+- 
+- hyprctl eval 'hl.config({ cursor = { invisible = true } })' &>/dev/null || hyprctl keyword cursor:invisible true &>/dev/null
+- 
+--tty=$(tty 2>/dev/null)
+--
+- # Terminals allocate the pty at the default 80x24 and only resize it once the
+- # compositor has told the window how big it is. ttfx measures the terminal once,
+- # at startup, so starting it before the resize lands sizes an 80x24 canvas and
+-@@ -37,13 +35,16 @@ wait_for_terminal_resize() {
+- wait_for_terminal_resize
+- 
+- while true; do
+--  ttfx -i ~/.config/omarchy/branding/screensaver.txt \
+-+  ttfx <<< "$(/usr/local/bin/omarchy-native-screensaver-text ~/.config/omarchy/branding/screensaver.txt)" \
+-     --frame-rate 120 --canvas-width 0 --canvas-height 0 --reuse-canvas --anchor-canvas c --anchor-text c\
+-     --random-effect --no-eol --no-restore-cursor &
+- 
+--  while pgrep -t "${tty#/dev/}" -x ttfx >/dev/null; do
+-+  # Track this launch, including text preparation, instead of probing process names.
+-+  effect_pid=$!
+-+  while kill -0 "$effect_pid" 2>/dev/null; do
+-     if read -n1 -t 1 || ! screensaver_in_focus; then
+-       exit_screensaver
+-     fi
+-   done
+-+  wait "$effect_pid" || sleep 1
+- done
+diff --git a/guest/patches/omarchy/setup-host-timezone.patch b/guest/patches/omarchy/setup-host-timezone.patch
+index 62bed07..6ccfaed 100644
+--- a/guest/patches/omarchy/setup-host-timezone.patch
++++ b/guest/patches/omarchy/setup-host-timezone.patch
+@@ -1,7 +1,8 @@
+-diff --git a/install/provisioning/setup-form.sh b/install/provisioning/setup-form.sh
+---- a/install/provisioning/setup-form.sh
+-+++ b/install/provisioning/setup-form.sh
+-@@ -233,6 +233,13 @@ omarchy_prompt_timezone() {
++diff --git i/install/provisioning/setup-form.sh w/install/provisioning/setup-form.sh
++index 9f7599a..95f35fa 100644
++--- i/install/provisioning/setup-form.sh
+++++ w/install/provisioning/setup-form.sh
++@@ -414,6 +414,13 @@ omarchy_prompt_timezone() {
+    # Omarchy's own lookup of where this network is, and failing that take the
+    # caller's fallback, like the language's capital.
+    guess=${OMARCHY_FORM_TIMEZONE_DEFAULT:-}
+diff --git a/guest/patches/omarchy/update-free-space-message.patch b/guest/patches/omarchy/update-free-space-message.patch
+index bd2868a..921dda1 100644
+--- a/guest/patches/omarchy/update-free-space-message.patch
++++ b/guest/patches/omarchy/update-free-space-message.patch
+@@ -1,10 +1,11 @@
+-diff --git a/bin/omarchy-update-requires-free-space b/bin/omarchy-update-requires-free-space
+---- a/bin/omarchy-update-requires-free-space
+-+++ b/bin/omarchy-update-requires-free-space
++diff --git i/bin/omarchy-update-requires-free-space w/bin/omarchy-update-requires-free-space
++index 4fe9d62..0cab565 100755
++--- i/bin/omarchy-update-requires-free-space
+++++ w/bin/omarchy-update-requires-free-space
+ @@ -11,6 +11,12 @@ elif read -r available_bytes < <(df --output=avail --block-size=1 / 2>/dev/null
+    [[ $available_bytes =~ ^[0-9]+$ ]] &&
+    (( available_bytes < 10 * 1024 * 1024 * 1024 )); then
+-   echo "You need at least 10 GiB free to safely update Omarchy."
++   echo "$(omarchy-i18n update.needsFreeSpace 10)"
+ +  echo "This is free space inside the Omarchy disk, not on your PC."
+ +  echo
+ +  df -h / 2>/dev/null || true
+diff --git a/guest/patches/omarchy/virtio-nightlight.patch b/guest/patches/omarchy/virtio-nightlight.patch
+index 1c2c327..93703a0 100644
+--- a/guest/patches/omarchy/virtio-nightlight.patch
++++ b/guest/patches/omarchy/virtio-nightlight.patch
+@@ -1,6 +1,7 @@
+-diff --git a/bin/omarchy-toggle-nightlight b/bin/omarchy-toggle-nightlight
+---- a/bin/omarchy-toggle-nightlight
+-+++ b/bin/omarchy-toggle-nightlight
++diff --git i/bin/omarchy-toggle-nightlight w/bin/omarchy-toggle-nightlight
++index aea827c..61cc534 100755
++--- i/bin/omarchy-toggle-nightlight
+++++ w/bin/omarchy-toggle-nightlight
+ @@ -1,9 +1,21 @@
+  #!/bin/bash
+  
+@@ -24,7 +25,7 @@ diff --git a/bin/omarchy-toggle-nightlight b/bin/omarchy-toggle-nightlight
+  ON_TEMP=4000
+  OFF_TEMP=6500
+  IDENTITY_TEMP=6000
+-@@ -47,7 +59,9 @@ fi
++@@ -49,7 +61,9 @@ fi
+  # Query the current temperature
+  CURRENT_TEMP=$(current_temp)
+  
+@@ -35,10 +36,11 @@ diff --git a/bin/omarchy-toggle-nightlight b/bin/omarchy-toggle-nightlight
+    TARGET_TEMP=$OFF_TEMP
+  else
+    TARGET_TEMP=$ON_TEMP
+-diff --git a/bin/omarchy-update-system-pkgs-when-conflicted b/bin/omarchy-update-system-pkgs-when-conflicted
+---- a/bin/omarchy-update-system-pkgs-when-conflicted
+-+++ b/bin/omarchy-update-system-pkgs-when-conflicted
+-@@ -87,9 +87,10 @@ fi
++diff --git i/bin/omarchy-update-system-pkgs-when-conflicted w/bin/omarchy-update-system-pkgs-when-conflicted
++index cb5b596..843f21f 100755
++--- i/bin/omarchy-update-system-pkgs-when-conflicted
+++++ w/bin/omarchy-update-system-pkgs-when-conflicted
++@@ -93,9 +93,10 @@ fi
+  #
+  # "pkg: /path exists in filesystem" is unowned; the same line plus "(owned by
+  # x)" is not, so the end anchor takes only ours. -Qo re-checks the live database
+@@ -46,14 +48,15 @@ diff --git a/bin/omarchy-update-system-pkgs-when-conflicted b/bin/omarchy-update
+ +# before anything moves. The night-light backend arrives through compatibility
+ +# catch-up before the runtime package owns it; adopt only those two paths.
+  mapfile -t leftovers < <(
+--  grep -oP '^omarchy(-dev|-settings|-settings-dev)?: \K.+(?= exists in filesystem$)' "$errors" |
+-+  grep -oP '^(omarchy(-dev|-settings|-settings-dev)?: \K.+|try-omarchy-runtime: \K/usr/local/(bin/omarchy-native-nightlight|share/try-omarchy/nightlight\.frag))(?= exists in filesystem$)' "$errors" |
++-  grep -oP '^(omarchy(-dev|-settings|-settings-dev)?|linux-omarchy-dtbs): \K.+(?= exists in filesystem$)' "$errors" |
+++  grep -oP '^((?:omarchy(-dev|-settings|-settings-dev)?|linux-omarchy-dtbs): \K.+|try-omarchy-runtime: \K/usr/local/(bin/omarchy-native-nightlight|share/try-omarchy/nightlight\.frag))(?= exists in filesystem$)' "$errors" |
+      while IFS= read -r path; do pacman -Qo "$path" &>/dev/null || echo "$path"; done
+  )
+  ((${#leftovers[@]})) || exit 1
+-diff --git a/shell/plugins/services/nightlight/Service.qml b/shell/plugins/services/nightlight/Service.qml
+---- a/shell/plugins/services/nightlight/Service.qml
+-+++ b/shell/plugins/services/nightlight/Service.qml
++diff --git i/shell/plugins/services/nightlight/Service.qml w/shell/plugins/services/nightlight/Service.qml
++index 892e4c6..25abe09 100644
++--- i/shell/plugins/services/nightlight/Service.qml
+++++ w/shell/plugins/services/nightlight/Service.qml
+ @@ -1,5 +1,6 @@
+  import QtQuick
+  import Quickshell.Io
+@@ -107,7 +110,7 @@ diff --git a/shell/plugins/services/nightlight/Service.qml b/shell/plugins/servi
+  
+    function runApply(temp) {
+ -    applyProcess.command = ["bash", "-lc",
+--      "pgrep -x hyprsunset >/dev/null || { setsid uwsm-app -- hyprsunset >/dev/null 2>&1 & sleep 1; }; " +
++-      "omarchy-runs-hyprsunset || { setsid uwsm-app -- hyprsunset >/dev/null 2>&1 & sleep 1; }; " +
+ -      "hyprctl hyprsunset temperature " + Number(temp) +
+ -      // Even daylight tints the screen, so off also restores the identity matrix
+ -      (temp === dayTemperature ? " && hyprctl hyprsunset identity" : "")]
+diff --git a/guest/patches/omarchy/windows-power-profile.patch b/guest/patches/omarchy/windows-power-profile.patch
+index bae25a2..b3ca828 100644
+--- a/guest/patches/omarchy/windows-power-profile.patch
++++ b/guest/patches/omarchy/windows-power-profile.patch
+@@ -1,6 +1,7 @@
+-diff --git a/bin/omarchy-powerprofiles-list b/bin/omarchy-powerprofiles-list
+---- a/bin/omarchy-powerprofiles-list
+-+++ b/bin/omarchy-powerprofiles-list
++diff --git i/bin/omarchy-powerprofiles-list w/bin/omarchy-powerprofiles-list
++index a00caa7..3aa74a6 100755
++--- i/bin/omarchy-powerprofiles-list
+++++ w/bin/omarchy-powerprofiles-list
+ @@ -8,10 +8,9 @@ if [[ ${1:-} != "" && ${1:-} != "--active-state" ]]; then
+    exit 1
+  fi
+@@ -18,9 +19,10 @@ diff --git a/bin/omarchy-powerprofiles-list b/bin/omarchy-powerprofiles-list
+ +else
+ +  printf 'default\n'
+ +fi
+-diff --git a/bin/omarchy-powerprofiles-set b/bin/omarchy-powerprofiles-set
+---- a/bin/omarchy-powerprofiles-set
+-+++ b/bin/omarchy-powerprofiles-set
++diff --git i/bin/omarchy-powerprofiles-set w/bin/omarchy-powerprofiles-set
++index 836ce82..39f8eb6 100755
++--- i/bin/omarchy-powerprofiles-set
+++++ w/bin/omarchy-powerprofiles-set
+ @@ -1,64 +1,27 @@
+  #!/bin/bash
+  
+@@ -94,10 +96,11 @@ diff --git a/bin/omarchy-powerprofiles-set b/bin/omarchy-powerprofiles-set
+ -  printf '%s\n' "$requested_profile" >"$state_file"
+ +  echo "Managed by Windows"
+  fi
+-diff --git a/shell/plugins/menu/Menu.qml b/shell/plugins/menu/Menu.qml
+---- a/shell/plugins/menu/Menu.qml
+-+++ b/shell/plugins/menu/Menu.qml
+-@@ -328,7 +328,7 @@ Item {
++diff --git i/shell/plugins/menu/Menu.qml w/shell/plugins/menu/Menu.qml
++index c1e8f4e..71bb664 100644
++--- i/shell/plugins/menu/Menu.qml
+++++ w/shell/plugins/menu/Menu.qml
++@@ -359,7 +359,7 @@ Item {
+        actionFor: function(value) { return "omarchy-font-set " + Util.shellQuote(value) }
+      },
+      "power-profiles": {
+@@ -106,7 +109,7 @@ diff --git a/shell/plugins/menu/Menu.qml b/shell/plugins/menu/Menu.qml
+        icon: "\udb81\udc0b",
+        // Profile names are powerprofilesctl ids; only the label is translated,
+        // and the id stays searchable through searchTerms.
+-@@ -338,7 +338,7 @@ Item {
++@@ -369,7 +369,7 @@ Item {
+          if (value === "performance") return Commons.I18n.t("menu.powerProfilePerformance")
+          return value
+        },
+@@ -115,27 +118,28 @@ diff --git a/shell/plugins/menu/Menu.qml b/shell/plugins/menu/Menu.qml
+      },
+      // Kernel names are package names, the same in every language.
+      "kernels": {
+-diff --git a/shell/plugins/panels/power/Panel.qml b/shell/plugins/panels/power/Panel.qml
+---- a/shell/plugins/panels/power/Panel.qml
+-+++ b/shell/plugins/panels/power/Panel.qml
+-@@ -18,6 +18,7 @@ Panel {
+-   property var systemInfo: ({})
++diff --git i/shell/plugins/panels/power/Panel.qml w/shell/plugins/panels/power/Panel.qml
++index 3d1c07f..d76e8ad 100644
++--- i/shell/plugins/panels/power/Panel.qml
+++++ w/shell/plugins/panels/power/Panel.qml
++@@ -16,6 +16,7 @@ Panel {
++   property var batteryInfo: ({})
+    property var profiles: []
+    property string activeProfile: ""
+ +  readonly property bool managedByWindows: profiles.length === 1 && profiles[0] === "default"
+    property int profileIndex: 0
+-   property bool cursorActive: false
+-   readonly property bool showPercentage: setting("showPercentage", false) === true
+-@@ -171,7 +172,7 @@ Panel {
++   property string activeChargeLimit: ""
++   property string focusRow: "profile"
++@@ -276,7 +277,7 @@ Panel {
+    }
+  
+    function setProfile(profile) {
+ -    if (!profile || actionProc.running) return
+ +    if (managedByWindows || !profile || actionProc.running) return
+-     actionProc.command = ["omarchy-powerprofiles-set", root.discharging ? "battery" : "ac", profile]
+-     actionProc.running = true
+-   }
+-@@ -492,10 +493,10 @@ Panel {
++     // Reflect the chosen profile immediately; on failure or daemon change, the
++     // exit/reactive handlers reconcile back to the true active profile.
++     deferredProfile = ""
++@@ -993,10 +994,10 @@ Panel {
+                Button {
+                  required property var modelData
+                  required property int index
+@@ -149,14 +153,14 @@ diff --git a/shell/plugins/panels/power/Panel.qml b/shell/plugins/panels/power/P
+                  fontSize: Style.font.bodySmall
+                  foreground: root.bar.foreground
+                  fontFamily: root.bar.fontFamily
+-@@ -503,7 +504,9 @@ Panel {
++@@ -1004,7 +1005,9 @@ Panel {
+                  verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
+                  bordered: true
+                  active: root.activeProfile === modelData
+--                hasCursor: root.cursorActive && root.profileIndex === index
++-                hasCursor: root.cursorActive && root.focusRow === "profile" && root.profileIndex === index
+ +                selected: root.managedByWindows
+ +                enabled: !root.managedByWindows
+-+                hasCursor: !root.managedByWindows && root.cursorActive && root.profileIndex === index
+++                hasCursor: !root.managedByWindows && root.cursorActive && root.focusRow === "profile" && root.profileIndex === index
+                  onClicked: root.setProfile(modelData)
+                  onHovered: function(h) {
+                    if (h) {
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index 8b4ca44..35c7170 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -72,13 +72,8 @@ version = subprocess.check_output(["pacman", "-Q", "try-omarchy-runtime"], text=
+ (root / "manifest.json").write_text(json.dumps({"schema": 1, "runtimeVersion": version, "files": files}, sort_keys=True) + "\n")
+ UPDATE_MANIFEST
+ 
+-# Disks still on an older 4.5.0 runtime have Omarchy's unpatched refresh and
+-# reinstall commands. pacman-layer puts these patched copies over the reviewed
+-# originals before login, until Update > Omarchy installs the runtime's own.
+-for command in omarchy-refresh-pacman omarchy-reinstall-pkgs; do
+-  install -D -m 0644 "/usr/bin/$command" "/usr/share/try-omarchy/refresh-pacman/$command"
+-done
+-
++# The refresh-pacman payload is frozen at 4.5.0 for disks booting this
++# launcher before updating. The 4.6.0 runtime ships its own patched commands.
+ compat_paths=(
+   usr/local/lib/try-omarchy/install-qt612-palette
+   usr/share/try-omarchy/qt612-palette
+@@ -148,7 +143,7 @@ compat_paths=(
+   usr/local/lib/try-omarchy/approved-apps-sync
+   usr/local/lib/try-omarchy/url-schemes
+   usr/local/bin/open-in-windows
+-  usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
++  usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json
+   etc/systemd/user/clipboard-bridge.service
+   etc/systemd/user/omarchy-fcitx5.service.d/10-try-omarchy.conf
+   etc/systemd/user/graphical-session.target.wants/clipboard-bridge.service
+@@ -304,7 +299,7 @@ tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
+ # a second display window keeps its size instead of taking the first one's.
+ # Revision 77 adds open-in-windows and the "Open in Windows" entry in Files,
+ # and has the agent keep the file types allowed in Settings for them.
+-compat_revision=77
++compat_revision=78
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ 
+ # Fail the build if DKMS or networking modules were not packaged for this kernel.
+diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
+index 25286a3..e959d4d 100755
+--- a/guest/scripts/materialize-omarchy.sh
++++ b/guest/scripts/materialize-omarchy.sh
+@@ -118,13 +118,14 @@ install_file() {
+ }
+ 
+ omarchy_root="$root/usr/share/omarchy"
+-rm -rf "$omarchy_root"
++# The signed backgrounds package has already populated themes/*/backgrounds.
++# Refresh only the source trees below so its pacman-owned files stay in place.
+ mkdir -p "$omarchy_root/bin" "$omarchy_root/themes"
+ 
+ # Match the upstream package's runtime layout. Every copied byte comes from the
+ # pinned Basecamp repository, except the guest system setup steps below; the
+ # web-only profile is applied later in /etc/skel.
+-for tree in config default install migrations shell applications; do
++for tree in config default install migrations shell applications icons; do
+   copy_tree "$source_dir/$tree" "$omarchy_root/$tree"
+ done
+ 
+@@ -169,6 +170,30 @@ skip_migration 1791542175 9cac2b985d0777c607768e46742c07f4a055b8824e6be5815095d6
+ skip_migration 1791708587 1dcc1df34b40fddb4d76ecde6caee03ef91603bc132e901d2b89873088a4759b \
+   "Signed is not part of the Try Omarchy image"
+ 
++# Keep the VM boot path and its package profile on existing disks.
++skip_migration 1793563475 25cf89b2aec9b8601a5eac78ce352cb48407f75fd540e9eda8dab93b6dbbae3b \
++  "Local model runtimes are optional in Try Omarchy"
++skip_migration 1795023056 fe05bbe6863cdc0a6c6b959bf79711d5f1d1ff5029af1c8f381c0eade2902d94 \
++  "Fantasi is optional in Try Omarchy"
++skip_migration 1795191169 48dfdbb1a78f20c9996d3536e9bf8ec0d676d063792c97768e13458ee1be6b2f \
++  "Flowtunes is optional in Try Omarchy"
++skip_migration 1795354646 a40d46ed75d0701a64c72fba2a6dd0a46d8608ef0966b59723cc553e1dc921fe \
++  "Try Omarchy does not preinstall the local model container engine"
++skip_migration 1795004054 a0ad39af486d5af6a0f0ef90d7c91c7a58454ef32838dc378af6dd5c4d96b8d8 \
++  "Try Omarchy uses still theme backgrounds"
++skip_migration 1795093470 845a6520cd50ce9323feff5ed89b51651706131edb0b8fb9968e65c56d7e7df9 \
++  "Try Omarchy uses still theme backgrounds"
++skip_migration 1795354955 c5328f65a8d4afa9157339f4821f0121e911e741f7d9cee581586a6d241e6bfd \
++  "Try Omarchy provides its own factory reset"
++skip_migration 1795602376 d13a30772b08cb3cfc005774f8fb3efe1116d3f8b21a2c71174325f7abd75136 \
++  "Keep Chromium and its Try Omarchy input and browser policies"
++skip_migration 1795834060 6954524b9c5ecfe72880704d9b8d4b8deeb23e5321862b23b82ab7732e17ca16 \
++  "Keep SDDM and the boot image supplied by Try Omarchy"
++skip_migration 1796207640 c758221982bd1aed92f899b697ef005d4392d2e081f46033bc28426a7a32dec4 \
++  "Try Omarchy does not use the native disk unlock splash"
++skip_migration 1796296710 8b920eaa040c34922eb6aafc294c6e41895b033b0a8fe83a32f991e72f41c9c5 \
++  "Try Omarchy direct-boots the launcher kernel without UEFI"
++
+ # The guest ships Chewing and Hangul (selected on Korean Windows) and leaves out
+ # Mozc and the Chinese add-ons. Keep the shared shortcut defaults this migration
+ # applies, without installing the input methods the image does not carry.
+@@ -196,10 +221,10 @@ printf '%s\n' 'echo "Keep Omarchy'"'"'s animations and transparency"' >"$vm_appe
+ # Drop those two lines only: every other unit is still enabled and started, and
+ # one that fails still fails the step. Both digests are reviewed.
+ user_units="$omarchy_root/install/user/first-run/enable-user-units.sh"
+-[[ -f $user_units && $(sha256sum "$user_units" | cut -d' ' -f1) == ff523ef888fc4ed0654045f863a0de4db096d763674f9c2b477b02e1a552bced ]] ||
++[[ -f $user_units && $(sha256sum "$user_units" | cut -d' ' -f1) == 2221402fac1d96394a3ffb17e6258f7438655681ab82f8469844cd5e3502dfbc ]] ||
+   fail "Omarchy's first-run user units step changed; review it before editing it: $user_units"
+-sed -i -e '/^  owed\.service \\$/d' -e '\|^omarchy-hook-install theme-set /usr/share/owe/10-owe-sync$|d' "$user_units"
+-[[ $(sha256sum "$user_units" | cut -d' ' -f1) == b96e1d4e0700fd1bb52f1b206bb1d10ee2d519882b8bb7ae3540954cbb9ba90b ]] ||
++sed -i -e '/^  owed\.service$/d' -e '\|^omarchy-hook-install theme-set /usr/share/owe/10-owe-sync$|d' "$user_units"
++[[ $(sha256sum "$user_units" | cut -d' ' -f1) == 8a08c2516403e72af9ef7cd9d1c243813ba1d248bc7343ed67c7b812977d7257 ]] ||
+   fail "Omarchy's first-run user units step still names OWE: $user_units"
+ 
+ # The guest disk is ext4 and has neither Snapper nor a Limine bootloader.
+@@ -209,15 +234,11 @@ snapper_config="$omarchy_root/install/config/snapper.sh"
+ [[ -f $snapper_config ]] || fail "Omarchy's Snapper setup moved; review it before skipping: $snapper_config"
+ install_file 0644 "$guest_dir/fragments/snapper-guest.sh" "$snapper_config"
+ 
+-# Theme intro videos play only through OWE's video backgrounds, which this
+-# image leaves out; without OWE the theme switch shows the still background.
+-# They are 82 MiB in Omarchy 4.5, and the runtime package that carries them is
+-# stored several times in the image, which would push the compressed disk past
+-# GitHub's 2 GiB release asset limit.
++# The source ships theme configuration and previews. Still backgrounds come
++# from the signed package. The VM omits the video and loop packages.
+ while IFS= read -r theme; do
+   [[ -n $theme ]] || continue
+-  copy_tree "$source_dir/themes/$theme" "$omarchy_root/themes/$theme"
+-  rm -rf "$omarchy_root/themes/$theme/backgrounds/intros"
++  copy_contents "$source_dir/themes/$theme" "$omarchy_root/themes/$theme"
+ done < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["themes"]))' "$spec")
+ 
+ for file in icon.png icon.txt logo.svg logo.txt version; do
+@@ -280,9 +301,6 @@ install_file 0644 "$source_dir/default/hypr/toggles/flags.lua" "$root/etc/skel/.
+ # hides Suspend from the system menu, so switch it on for every new user.
+ touch "$root/etc/skel/.local/state/omarchy/toggles/suspend-off"
+ 
+-if [[ -d $source_dir/default/nautilus-python/extensions ]]; then
+-  copy_tree "$source_dir/default/nautilus-python/extensions" "$root/etc/skel/.local/share/nautilus-python/extensions"
+-fi
+ if [[ -f $source_dir/default/tensaku/state.toml ]]; then
+   install_file 0644 "$source_dir/default/tensaku/state.toml" "$root/etc/skel/.local/state/tensaku/state.toml"
+ fi
+@@ -298,7 +316,9 @@ install_file 0644 "$source_dir/default/fontconfig/conf.avail/50-omarchy.conf" "$
+ mkdir -p "$root/etc/fonts/conf.d"
+ ln -sfn /usr/share/fontconfig/conf.avail/50-omarchy.conf "$root/etc/fonts/conf.d/50-omarchy.conf"
+ copy_contents "$source_dir/default/xdg-terminal-exec" "$root/usr/share/xdg-terminal-exec"
+-install_file 0644 "$source_dir/default/applications/mimeapps.list" "$root/usr/share/applications/mimeapps.list"
++# Keep Chromium, including the VM's Wayland input and browser policies.
++sed 's/google-chrome\.desktop/chromium.desktop/g' "$source_dir/default/applications/mimeapps.list" >"$omarchy_root/default/applications/mimeapps.list"
++install_file 0644 "$omarchy_root/default/applications/mimeapps.list" "$root/usr/share/applications/mimeapps.list"
+ copy_contents "$source_dir/default/systemd/user" "$root/usr/lib/systemd/user"
+ copy_contents "$source_dir/default/systemd/user@.service.d" "$root/usr/lib/systemd/system/user@.service.d"
+ copy_contents "$source_dir/default/systemd/zram-generator.conf.d" "$root/usr/lib/systemd/zram-generator.conf.d"
+@@ -340,7 +360,6 @@ managed_configs=(
+   xdg/kitty/kitty.conf
+   mise/conf.d/omarchy.toml
+   mise/conf.d/omarchy-tools.toml
+-  mise/conf.d/omarchy-agent-accounts.toml
+   xkb/rules/evdev
+   xkb/symbols/omarchy
+   systemd/user/wayland-wm@hyprland.desktop.service.d/10-keep-shell.conf
+diff --git a/guest/scripts/register-omarchy-runtime.sh b/guest/scripts/register-omarchy-runtime.sh
+index 895349c..c4dc2d6 100755
+--- a/guest/scripts/register-omarchy-runtime.sh
++++ b/guest/scripts/register-omarchy-runtime.sh
+@@ -99,6 +99,12 @@ trap cleanup EXIT
+ 
+ mkdir -p "$stage/usr/bin" "$stage/usr/share" "$stage/usr/share/licenses"
+ cp -a "$root/usr/share/omarchy" "$stage/usr/share/omarchy"
++# These files belong to omarchy-themes-backgrounds, a runtime dependency.
++# Keep one pacman owner, including when updating a disk whose old runtime
++# package owned the bundled stills.
++for backgrounds in "$stage/usr/share/omarchy/themes"/*/backgrounds; do
++  [[ ! -d $backgrounds ]] || rm -rf -- "$backgrounds"
++done
+ cp -a "$root/usr/share/licenses/omarchy" "$stage/usr/share/licenses/omarchy"
+ 
+ shopt -s nullglob
+diff --git a/guest/scripts/sync-omarchy-system-files b/guest/scripts/sync-omarchy-system-files
+index 196d0c9..75ca0cd 100755
+--- a/guest/scripts/sync-omarchy-system-files
++++ b/guest/scripts/sync-omarchy-system-files
+@@ -18,6 +18,7 @@ etc_copies=$root/usr/lib/try-omarchy/omarchy-etc
+ # Every /etc/fastfetch/config.jsonc Omarchy has shipped. The image build fails
+ # when the layout it ships is missing here, so add each new one.
+ fastfetch_shipped=(
++  160a4bb5c7a74d077580a9578d9702723d9d37200c7acb331e92e064cc128758
+   00a6fbf9af83cfa5bdb9cd37bc0746bb42e99672fb7cc4d76a92778de720c2b4
+   1a0a085e7a80036f415148da21f772e99898de7e70768ec7b7613f8cc620700c
+   26e144d380fc91357d6d602f5eff3dae21eaad08c960ff360d76c227706ce484
+diff --git a/guest/spec.json b/guest/spec.json
+index e389125..6035a1d 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -32,6 +32,7 @@
+     "license": "MIT",
+     "packageRelease": 1,
+     "integrationDepends": [
++      "adwaita-cursors",
+       "disktree-bin",
+       "fcitx5",
+       "fcitx5-chewing",
+@@ -45,15 +46,22 @@
+       "libnotify",
+       "libpulse",
+       "man-db",
+-      "nautilus-python",
+       "noto-fonts-cjk",
++      "omarchy-screensaver",
++      "omarchy-themes-backgrounds",
+       "omasnap",
++      "omaview",
++      "omawrite",
+       "openssl",
++      "pi-coding-agent",
++      "plain",
+       "polkit",
+       "python",
+       "python-gobject",
+       "qt6-imageformats",
++      "qtengine",
+       "socat",
++      "udisks2",
+       "vi",
+       "wl-clipboard",
+       "xdg-user-dirs",
+@@ -74,12 +82,12 @@
+     },
+     "aquamarine": {
+       "version": "0.16.0",
+-      "archVersion": "0.16.0-1",
+-      "packageVersion": "0.16.0-1.1",
++      "archVersion": "0.16.0-1.3",
++      "packageVersion": "0.16.0-1.3.1",
+       "url": "https://github.com/hyprwm/aquamarine/archive/v0.16.0/aquamarine-0.16.0.tar.gz",
+       "sha256": "42339c3096c9de6582c0d71bc86b7e63334a3faf6a2b917d385ad093caf66c3c",
+       "patch": "patches/aquamarine/cursor-hotspot.patch",
+-      "patchSha256": "fadbd28418a4787b7cde036961aca56207e6e59e33575fa69ed95d30915bf0e2",
++      "patchSha256": "e9f8b4582cb1ccbd413c7c93e4c7c060ea860096ebeb6e42fb906be0d9ad9a66",
+       "soname": "libaquamarine.so.15",
+       "provide": "libaquamarine.so=15-64",
+       "buildPackages": [
+@@ -123,7 +131,8 @@
+     "verbatimRuntimeTrees": [
+       "applications",
+       "config",
+-      "migrations"
++      "migrations",
++      "icons"
+     ],
+     "backportedRuntimeTrees": [
+       "shell",
+@@ -137,22 +146,17 @@
+         "description": "Hide and pause notification popups while the screensaver or private lock state obscures the session.",
+         "reference": "https://github.com/basecamp/omarchy/pull/8247",
+         "patch": "patches/omarchy/notification-screen-privacy.patch",
+-        "patchSha256": "25618fcc93a2168e85ef98c6cf7c734e424d22c7faa0d6c3e93e46ad2f6a1a79",
++        "patchSha256": "49bdb62a67c53c36f998972df9a6e1c9cabc6f7f12f5a9f72e96930261ea6c53",
+         "targets": [
+           {
+             "path": "shell/plugins/notifications/Service.qml",
+-            "beforeSha256": "35a5dfcad2687af5201bf9ec52faadad9b4a5000fb74e43756ed02299385c6b6",
+-            "afterSha256": "60c4c3174b645ecb57e9d1a7378db565b083d136ff78425e04ac08f4a37f34d7"
+-          },
+-          {
+-            "path": "shell/plugins/services/idle/Service.qml",
+-            "beforeSha256": "37bc82e65a772744d1e80538d2b15d945d259f53293dabc2a38a633dd4590d85",
+-            "afterSha256": "4ce31d02ef013a0e34736268b9375bbc21a0e0645189fa45eed0765392947d0b"
++            "beforeSha256": "d299624a7747741f424ad209b343373a9a5f33cf5b28cd453a4338e26cb271ac",
++            "afterSha256": "dbe9fe7d760ceb487ccfa2be46aa02cc85c484ea7f47a4fe79f39779e723fff0"
+           },
+           {
+             "path": "shell/shell.qml",
+-            "beforeSha256": "d6d99af10ca020ca2c578bc7f67bf674d954efc206012a71af6769c662c37c37",
+-            "afterSha256": "0bd307e279b0024b7381f2e23be4c3f44316a74466c718015638791f8031376f"
++            "beforeSha256": "a4b943244aa023c10f1af4dc933d86903e7b2adc2540326b9031f6b64a8608f2",
++            "afterSha256": "cfbe8aab4d8995d7a11279b524f1d68445fc05e1ac5aa6dfd5e9f80c1313db07"
+           },
+           {
+             "path": "shell/services/AuthServiceStore.js",
+@@ -166,12 +170,12 @@
+         "description": "Select the validated Windows time-zone hint in the first-boot personal setup form.",
+         "reference": "https://github.com/omacom/try-omarchy/commit/e1a0dbe9820a8f7554ac3b930c2f13e1f41b25a1",
+         "patch": "patches/omarchy/setup-host-timezone.patch",
+-        "patchSha256": "9f9f3f924a31ecd36470a0ebf5e372aabea2e18cb44facfae9cd6c66262d5697",
++        "patchSha256": "853afef32938745972fe175dbdbb02af17b7f9b36f3040bb18b30dedcc4ed0ad",
+         "targets": [
+           {
+             "path": "install/provisioning/setup-form.sh",
+-            "beforeSha256": "c52864ee7b983508a390480ac8380e0f0453a1e543877ccaddfead558ae63c1a",
+-            "afterSha256": "2cae14ed0ede334bf5b38c3339af9224fb4806e79e44ad9cb76d5f73a65ac226"
++            "beforeSha256": "226b1379f2a3ac27247e00edcfc6f6927350b9c7b071082911e1fce59e8345ad",
++            "afterSha256": "ef5066e8174180fbfe9ae114192758f4285e9d16a55f090d46d4423c54c363a0"
+           }
+         ]
+       },
+@@ -180,26 +184,12 @@
+         "description": "Refresh the QML date engine time-zone cache before refreshing the guest clock.",
+         "reference": "https://doc.qt.io/qt-6/qml-qtqml-date.html#timeZoneUpdated-method",
+         "patch": "patches/omarchy/clock-timezone-refresh.patch",
+-        "patchSha256": "db2c82004938b28439ba72fba53c026953581f40d2141b228d8d40b274f12ec1",
++        "patchSha256": "2a79036843369e5f14713a11d8fe3cd843b046d52a3ec429aac950b05f3abf4b",
+         "targets": [
+           {
+             "path": "shell/plugins/panels/clock/BarWidget.qml",
+-            "beforeSha256": "e73f7a17f74ade40711dffa8262c1773b7bf74fd65a3047011317f588af9f3f6",
+-            "afterSha256": "0dc1028a2c842bd59dd0da176be335fadd3957b637218bc6b66c02b4054d6871"
+-          }
+-        ]
+-      },
+-      {
+-        "id": "screensaver-terminal-fit",
+-        "description": "Fit screensaver branding to the terminal and track the launched effect.",
+-        "reference": "https://github.com/omacom/try-omarchy/commit/6bb13591f954df193430a5c0cc7eab650af5111d",
+-        "patch": "patches/omarchy/screensaver-terminal-fit.patch",
+-        "patchSha256": "172393cbad5b9beb02e2db6162d2f3926d7b1ff49d49f8ec798e0364ffabc14b",
+-        "targets": [
+-          {
+-            "path": "bin/omarchy-screensaver",
+-            "beforeSha256": "85643100337f21d408692a520bfaba0f12b62bbc84952db9beed95efc218b2db",
+-            "afterSha256": "027e9481c6f14b2e60e7c6d0a73d1a333fba2b9a46f8742fc99fbc16b8fd163f"
++            "beforeSha256": "2dad880fdad722508750f20fd36e19ca8111475b5e6c4cf41bbb740dff14aebf",
++            "afterSha256": "ea72e7d75c74d9a650ad80ac928b3c0e6f3bc43e90de370c6c52615f0e722554"
+           }
+         ]
+       },
+@@ -208,26 +198,12 @@
+         "description": "Explain guest disk free space and Windows disk growth.",
+         "reference": "https://github.com/omacom/try-omarchy/commit/a3a85e3e94f9cef5bf1b42c029434b0622e9ce9c",
+         "patch": "patches/omarchy/update-free-space-message.patch",
+-        "patchSha256": "e3c75625621fd405e17489a3e6b639a99a5cea177215d5d9fdccbf0217d08610",
++        "patchSha256": "23ee0b831f005c7cbd014400f32b3bc5a60652134a98bf078af4de4099a9bc62",
+         "targets": [
+           {
+             "path": "bin/omarchy-update-requires-free-space",
+-            "beforeSha256": "50a5ddef021dac5e79f789a53643fa91a6b8d7193b4d27786516d142525eca93",
+-            "afterSha256": "c9b0349d3a13980b382a89d41bedb407ec0572121f04315fdbccdb7885eab7a0"
+-          }
+-        ]
+-      },
+-      {
+-        "id": "first-run-update-notification",
+-        "description": "Offer first-run package updates with normal urgency.",
+-        "reference": "https://github.com/omacom/try-omarchy/commit/e546fee9aa3ed15739c8fc5b7eaa1c5f235cee7b",
+-        "patch": "patches/omarchy/first-run-update-notification.patch",
+-        "patchSha256": "d6a38900843e6dc7a2bd6d2936db2e7553f3b9dfd16c079060400c88947b3f0a",
+-        "targets": [
+-          {
+-            "path": "install/user/first-run/wifi.sh",
+-            "beforeSha256": "af88e353b3ff5d347a2399c9bcbe1be134540329362125aa29e5b2084d9eaa25",
+-            "afterSha256": "dba41b1295d62aaa566104fef05f2fb83fa7780f5380747eec67fbb3260b408f"
++            "beforeSha256": "a6b53e6ac5071b9adad7c8fb1b3cefb142e569c211e04b758620e72e5f2fe909",
++            "afterSha256": "64efbe9d85b09cc1843b9ff640a088dfdd5d1bb88ce7d5e67a62a190542f285c"
+           }
+         ]
+       },
+@@ -236,7 +212,7 @@
+         "description": "Show Windows-managed power policy instead of Linux profiles.",
+         "reference": "https://github.com/omacom/try-omarchy/commit/78346907a266ea6532e1685165a5d060f8838858",
+         "patch": "patches/omarchy/windows-power-profile.patch",
+-        "patchSha256": "77f12142af4e724c09806b264ef721e0030608ccbb2dfe2c9dd709613e46477a",
++        "patchSha256": "4ae5966a1c33a7461b65e4e1e42484f6ecf1d9dc8c46bbdcc5a1a50c0b298a23",
+         "targets": [
+           {
+             "path": "bin/omarchy-powerprofiles-list",
+@@ -250,13 +226,13 @@
+           },
+           {
+             "path": "shell/plugins/menu/Menu.qml",
+-            "beforeSha256": "f76b25be69e80fbb139d29ca8e4bca8a98078f559d203750c3ced0f86f6d5f21",
+-            "afterSha256": "ada1930f90f5214e5a0d8ffe955736cdaaa2a0665abd36ee3a0463102a25f9b4"
++            "beforeSha256": "91904f29dc94ed226506883ea9430c9fc0ac9cfd4b0e0e4eb676f649675e5c0e",
++            "afterSha256": "42ec8b425348b86a8dbc10ef6dd26a1f30a7de0937eedacd0ad5d5d5e4625a15"
+           },
+           {
+             "path": "shell/plugins/panels/power/Panel.qml",
+-            "beforeSha256": "145cd9632d8caa3a9b390b27cb6e7382b2ccb83610ae4bda04a2755c52a75068",
+-            "afterSha256": "d2bd4eb2953be338e7b0d3ac9b2039a6d407412b87c31f693b4d24e04adadde8"
++            "beforeSha256": "bae84e7cbfec3bdfcb43d7ef087ed6689717df6252f5a323c2c7ff3ff9d59bb1",
++            "afterSha256": "2e0103a536f8284e7b5d52845c7f46fc87edf4556e6a825b029faab073e99345"
+           }
+         ]
+       },
+@@ -265,36 +241,22 @@
+         "description": "Apply manual night light through a screen shader on the Windows virtio GPU, preserving custom shaders and serialized toggle intent. Adopt only the two unowned compatibility-delivered backend files during runtime upgrades, with failed-retry recovery.",
+         "reference": "https://github.com/omacom/try-omarchy/commit/54a222371eddb9d2c5286f0431302fd16bea9054",
+         "patch": "patches/omarchy/virtio-nightlight.patch",
+-        "patchSha256": "1ad3fff4d02024bf2279ac676e593692e2a0d8b0312ccdd6439b4430351cdd60",
++        "patchSha256": "33eb1637a05898fe70e1a735f61717f1a7df75bbd4ede50e50db9e9cd0fa0158",
+         "targets": [
+           {
+             "path": "bin/omarchy-toggle-nightlight",
+-            "beforeSha256": "31335986e0bfd5b93703e1fefec9602b2e90d9604660911fb88b735a128ecb95",
+-            "afterSha256": "0900f8178e160800be3145c0f5a4b33c5193a22167cd4ef46f90749431c468ef"
++            "beforeSha256": "a85bfb9279e5a00067d1d292aef2cb7dd8b3d8f0a047a29a6113881020831d62",
++            "afterSha256": "5bc1dff64033c4e8ffe61ef9ebc147ed927d5a730ad283e56231a7f04d7ca723"
+           },
+           {
+             "path": "shell/plugins/services/nightlight/Service.qml",
+-            "beforeSha256": "ec085620410f13b16fde2cba4e9aaaa2e8fe8e1b81576b17498e379e04cbb6e1",
++            "beforeSha256": "d356957ebb81f143faeae80ce4d760b90110bcfa300150bcebd45d20635a889b",
+             "afterSha256": "2fd4c91afec63e148a44d6a4d0e4f2225ae12105447b6cb9487472afc9f25151"
+           },
+           {
+             "path": "bin/omarchy-update-system-pkgs-when-conflicted",
+-            "beforeSha256": "2670895ac6e9933e9554c10c65a1ad41aaffbd41ecda81e592df36d8f2a2c4ec",
+-            "afterSha256": "aa458bd2653ee45d23d4f217cb69bd03e452c5275663f8ba7d523167f38f5b65"
+-          }
+-        ]
+-      },
+-      {
+-        "id": "mute-terminal-bell",
+-        "description": "Mute Hyprland 0.57's sound for every terminal bell, which opens the Windows audio device on each Tab or Backspace.",
+-        "reference": "https://github.com/basecamp/omarchy/commit/c019850d7aef4ade679829d78223cd2eb1ecdac2",
+-        "patch": "patches/omarchy/mute-terminal-bell.patch",
+-        "patchSha256": "d8c86041fa029cf8e11c4872cecd0335d30015fda3108ea56d3f7d5a0e4163be",
+-        "targets": [
+-          {
+-            "path": "default/hypr/looknfeel.lua",
+-            "beforeSha256": "3b4791fe54497a907f361eb379c2d180c03a450a699c716404321f8fbd0712c1",
+-            "afterSha256": "d0abfe0ac5ebf363c656c0ed6d543d3443e7654f3266c8a7144364a950eb33af"
++            "beforeSha256": "f9676d98ad0de30be8d2f3b0d38798fdd3f5a56b68e4d4d300ea2b99bb10fb65",
++            "afterSha256": "760f8643c5a56ab3bb26785ff31e67c7eb19311966422de06fa44ea53ddbe552"
+           }
+         ]
+       },
+@@ -303,17 +265,17 @@
+         "description": "Let Appearance turn animations back on, for later sessions too, in a session that renders on the CPU, and show the menu and notification from the real state.",
+         "reference": "https://github.com/basecamp/omarchy/commit/cfd8106f",
+         "patch": "patches/omarchy/cpu-animations-toggle.patch",
+-        "patchSha256": "b2cb77c92bd6eb89e3c9a26f3e1c37786985e666db690cf78d885e23463df8c1",
++        "patchSha256": "1ebdb3a8a76c7cdeadf7d92941b68e21de7e0fd79c55cad2885b1a0001ba2700",
+         "targets": [
+           {
+-            "path": "bin/omarchy-toggle-animations",
+-            "beforeSha256": "911377069712ade3cded671a0a3d9ee118c10c23702e266486d330e6cf83f49e",
+-            "afterSha256": "5a0d1fb1c2a8548ea8afe8ad0e1cd53f2d5df77ae1339b1a6a28186a541424ef"
++            "path": "bin/omarchy-hyprland-animations-off",
++            "beforeSha256": "cbdd5a617e044e1de99e80ea793c0f26be8cdbaff775c6dbbc6977c9657ee528",
++            "afterSha256": "8330305ad7f7fcfbb7c5972659de73de3ea6f80d9fc5a15947c557a543e864a6"
+           },
+           {
+-            "path": "default/omarchy/omarchy-menu.jsonc",
+-            "beforeSha256": "972922578753255553f1ad1127f0fc0f21e0aad232b287c2d4890e10bcd8ffa4",
+-            "afterSha256": "85a5b848a34d2366ece7539c48d41d60534e769ab1070028c283e2cb23b44cc5"
++            "path": "bin/omarchy-toggle-animations",
++            "beforeSha256": "35222e57ed55c57ea63dfe76fedf74722fe0e085b025d9227880c32e74625c9e",
++            "afterSha256": "d1230a3c49af0fa36a0925f8e3f3ee44cdb38b9951364972e64701c2976212eb"
+           }
+         ]
+       },
+@@ -322,17 +284,17 @@
+         "description": "Keep the guest's local package repository, kernel hold and Arch mirrors through omarchy refresh pacman, and leave the managed rebuilds out of its downgrade-capable transactions.",
+         "reference": "https://github.com/omacom/try-omarchy-windows/issues/408",
+         "patch": "patches/omarchy/refresh-pacman-guest-layer.patch",
+-        "patchSha256": "e991568811b6f6eb4b93d3f5217f4030bc594dd8fe98762d1078e2630dc3d507",
++        "patchSha256": "f101ba24104f105b2325c72f2a4354816e8e7214a850e276be733f57c6e488ee",
+         "targets": [
+           {
+             "path": "bin/omarchy-refresh-pacman",
+-            "beforeSha256": "e2832cb1963ee951fb2ab32b2989083cbb599c77c30c97f720cc19c43dca369e",
+-            "afterSha256": "b65ab1c896f0a4d2ed54a355d53738f99f6d187de0443a503456c0f3cd14d226"
++            "beforeSha256": "6d6fd0c9ebae65ec198b5b0e2aa4febd5949ea78be2ea2dffa4a425e69217be1",
++            "afterSha256": "103e2338949faddd68e8f75b6f803ca6d3c6ede4684d6b617ae8bd26709f1aed"
+           },
+           {
+             "path": "bin/omarchy-reinstall-pkgs",
+-            "beforeSha256": "c3767c3b27e7ccad073d8a79738da4a69710cdad12e4767668054ce1954f4070",
+-            "afterSha256": "353f12a240e7747e3b9425bfbe7382de31362a85c6e734fbd77b305f87a6625b"
++            "beforeSha256": "43735e98fe9a3678a5b1341393e00b56a136889a778e6f3525a21afc03e04910",
++            "afterSha256": "7df9713a269cefce720d1c8c5c02649e41c185e847d443fa8424f971328eab76"
+           }
+         ]
+       }
+@@ -362,7 +324,8 @@
+       "shell/plugins/services/idle/Service.qml",
+       "shell/shell.qml",
+       "themes/tokyo-night/colors.toml",
+-      "version"
++      "version",
++      "icons/papercraft"
+     ]
+   },
+   "runtime": {
+diff --git a/guest/factory-overlay/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py b/guest/tests/fixtures/omarchy-4.5.0/try-omarchy-open-in-windows.py
+similarity index 100%
+rename from guest/factory-overlay/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+rename to guest/tests/fixtures/omarchy-4.5.0/try-omarchy-open-in-windows.py
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-hyprland-animations-off b/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-hyprland-animations-off
+new file mode 100755
+index 0000000..0d0c375
+--- /dev/null
++++ b/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-hyprland-animations-off
+@@ -0,0 +1,14 @@
++#!/bin/bash
++
++# omarchy:summary=Check whether Hyprland's animations are off, by the toggle or because the session renders on the CPU
++# omarchy:hidden=true
++
++# A session that renders on the CPU turns them off by itself
++# (default/hypr/software-rendering.lua) until Appearance turns them back on,
++# unless the user's own looknfeel.lua already did, so ask Hyprland there.
++omarchy-hyprland-toggle-enabled no-animations ||
++  {
++    [[ -e $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/omarchy-software-rendering ]] &&
++      ! omarchy-toggle-enabled animations-without-gpu &&
++      [[ $(hyprctl -j getoption animations:enabled 2>/dev/null | jq -r '.bool' 2>/dev/null) != "true" ]]
++  }
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-refresh-pacman b/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-refresh-pacman
+new file mode 100755
+index 0000000..3146e40
+--- /dev/null
++++ b/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-refresh-pacman
+@@ -0,0 +1,68 @@
++#!/bin/bash
++
++# omarchy:summary=Overwrite the package configuration for /etc/pacman with the Omarchy default of using its dedicated mirrors and repositories, then update all packages.
++# omarchy:requires-sudo=true
++
++set -e
++
++channel="${1:-}"
++if [[ -n $channel && $channel != "stable" && $channel != "rc" && $channel != "edge" ]]; then
++  echo "Invalid channel: $channel" >&2
++  exit 2
++fi
++
++source "$OMARCHY_PATH/install/helpers/pacman.sh"
++if ! platform=$(omarchy-hw-platform); then
++  echo "Cannot tell this machine's platform. No repository configuration changed." >&2
++  exit 1
++fi
++templates=$(omarchy_pacman_templates "$platform") || exit 1
++if [[ -z $channel ]]; then
++  channel=$(omarchy-channel-current) || exit 1
++  case "$channel" in
++    stable | rc | edge) ;;
++    # A linked checkout uses the edge packages, just like channel-set dev.
++    dev) channel=edge ;;
++    unknown) channel=$(omarchy_pacman_default_channel "$platform") || exit 1 ;;
++    *)
++      echo "Cannot tell this machine's channel. No repository configuration changed." >&2
++      exit 1
++      ;;
++  esac
++fi
++if [[ ! -f $templates/pacman-$channel.conf || ! -f $templates/mirrorlist-$channel ]]; then
++  echo "Omarchy has no $channel channel for $platform. No repository configuration changed." >&2
++  exit 1
++fi
++
++# Render the channel templates plus this machine's regional additions as the
++# caller, so root only copies finished files. The scratch directory goes on
++# every exit, including a failed render, a refused sudo prompt, or a signal.
++rendered=$(mktemp -d)
++trap 'rm -rf "$rendered"' EXIT
++"$OMARCHY_PATH/bin/omarchy-apply-pacman" --render "$channel" "$rendered"
++
++echo "Setting channel to $channel..."
++sudo cp -f /etc/pacman.conf /etc/pacman.conf.bak
++sudo cp -f /etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist.bak
++sudo cp -f "$rendered/pacman.conf" /etc/pacman.conf
++sudo cp -f "$rendered/mirrorlist" /etc/pacman.d/mirrorlist
++rm -rf "$rendered"
++
++# Allow user customization of /etc/pacman.conf before the upgrade runs, so
++# custom repositories and IgnorePkg entries shape the downgrade-capable
++# transaction below.
++omarchy-hook pre-refresh-pacman
++
++# Stable and rc publish omarchy and omarchy-settings; the -dev pair is edge's.
++# A stable or rc repository can still list an old -dev build (stable's listed
++# 4.0.0.r1832 from August to October 2026), and -uu would move an edge machine
++# onto it here, before omarchy-channel-set swaps the pair, and leave the
++# machine on that old build. The -dev pair is left to the swap.
++ignore=()
++if [[ $channel == "stable" || $channel == "rc" ]]; then
++  ignore=(--ignore omarchy-dev,omarchy-settings-dev)
++fi
++
++# Reset all package DBs and then update
++omarchy-update-pacman -Syyuu --noconfirm "${ignore[@]}"
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-reinstall-pkgs b/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-reinstall-pkgs
+new file mode 100755
+index 0000000..c8f8368
+--- /dev/null
++++ b/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-reinstall-pkgs
+@@ -0,0 +1,30 @@
++#!/bin/bash
++
++# omarchy:summary=Reinstall all default Omarchy packages from the stable channel, or on Apple Silicon the edge channel
++# omarchy:requires-sudo=true
++
++set -e
++
++# Reinstall all default Omarchy packages from the platform's default channel
++# (stable, or edge on Apple Silicon) and downgrade any packages that are too new.
++
++# Set the package repository to the platform's default channel
++source "$OMARCHY_PATH/install/helpers/pacman.sh"
++platform=$(omarchy-hw-platform)
++channel=$(omarchy_pacman_default_channel "$platform")
++omarchy-refresh-pacman "$channel"
++
++# Downgrade any packages to that channel's setup
++omarchy-update-pacman -Suu --noconfirm
++
++# Ensure this platform's default packages are installed
++default_packages=$(omarchy-pkg-defaults)
++# pipewire-jack conflicts with jack and jack2, and --ask 4 below would remove
++# them for it, so a machine that kept either keeps it.
++if omarchy-pkg-present jack2 || omarchy-pkg-present jack; then
++  default_packages=$(grep -vx pipewire-jack <<<"$default_packages")
++fi
++mapfile -t packages <<<"$default_packages"
++# --ask 4 accepts removing a stock package a default replaces, such as
++# power-profiles-daemon for omarchy-power-profiles-daemon.
++omarchy-update-pacman -Syu --noconfirm --ask 4 --needed "${packages[@]}"
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-toggle-animations b/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-toggle-animations
+new file mode 100755
+index 0000000..75fa3b5
+--- /dev/null
++++ b/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-toggle-animations
+@@ -0,0 +1,43 @@
++#!/bin/bash
++
++# omarchy:summary=Toggle animations, blur and shadows, which are slow without a GPU
++# omarchy:args=[toggle|on|off]
++# omarchy:examples=omarchy toggle animations | omarchy toggle animations off | omarchy toggle animations on
++
++case ${1:-toggle} in
++toggle)
++  if omarchy-hyprland-animations-off; then
++    animations=on
++  else
++    animations=off
++  fi
++  ;;
++on | off) animations=$1 ;;
++*)
++  echo "Usage: omarchy-toggle-animations [toggle|on|off]" >&2
++  exit 1
++  ;;
++esac
++
++# A session that renders on the CPU turns animations off by itself
++# (default/hypr/software-rendering.lua). Turning them on there is remembered for
++# later sessions too, and has to be in place before the toggle reloads Hyprland.
++without_gpu="$HOME/.local/state/omarchy/toggles/animations-without-gpu"
++
++# The flag records animations being off, so on and off swap on the way through.
++if [[ $animations == "on" ]]; then
++  if [[ -e $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/omarchy-software-rendering ]]; then
++    mkdir -p "${without_gpu%/*}"
++    touch "$without_gpu"
++  fi
++  omarchy-hyprland-toggle no-animations off
++else
++  rm -f "$without_gpu"
++  omarchy-hyprland-toggle no-animations on
++fi
++
++if omarchy-hyprland-animations-off; then
++  omarchy-notification-send -g 󰗘 "$(omarchy-i18n animations.disabled)"
++else
++  omarchy-notification-send -g 󰗘 "$(omarchy-i18n animations.enabled)"
++fi
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua b/guest/tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua
+new file mode 100644
+index 0000000..09d3dd3
+--- /dev/null
++++ b/guest/tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua
+@@ -0,0 +1,162 @@
++-- Refer to https://wiki.hypr.land/Configuring/Basics/Variables/
++
++local active_border_color = { colors = { "rgba(33ccffee)", "rgba(00ff99ee)" }, angle = 45 }
++local inactive_border_color = "rgba(595959aa)"
++
++hl.config({
++  general = {
++    gaps_in = 5,
++    gaps_out = 10,
++    border_size = 2,
++
++    col = {
++      active_border = active_border_color,
++      inactive_border = inactive_border_color,
++    },
++
++    resize_on_border = true,
++    extend_border_grab_area = 8,
++    hover_icon_on_border = true,
++    -- Keep tearing off: async page flips fail with EINVAL on Intel i915 with
++    -- fullscreen VRR, freezing fullscreen games until you switch workspaces.
++    allow_tearing = false,
++    layout = "dwindle",
++  },
++
++  decoration = {
++    rounding = 0,
++
++    shadow = {
++      enabled = false,
++    },
++
++    blur = {
++      enabled = false,
++    },
++  },
++
++  group = {
++    col = {
++      border_active = active_border_color,
++      border_inactive = inactive_border_color,
++    },
++
++    groupbar = {
++      font_size = 12,
++      font_family = "monospace",
++      font_weight_active = "ultraheavy",
++      font_weight_inactive = "normal",
++      indicator_height = 1,
++      indicator_gap = 5,
++      height = 22,
++      gaps_in = 5,
++      gaps_out = 0,
++      text_color = "rgb(ffffff)",
++      text_color_inactive = "rgba(ffffff90)",
++      col = {
++        active = "rgba(00000040)",
++        inactive = "rgba(00000020)",
++      },
++      gradients = true,
++      gradient_rounding = 0,
++      gradient_round_only_edges = false,
++    },
++  },
++
++  animations = {
++    enabled = true,
++  },
++})
++
++-- Default animations, see https://wiki.hypr.land/Configuring/Advanced-and-Cool/Animations/
++hl.curve("easeOutQuint", { type = "bezier", points = { { 0.23, 1 }, { 0.32, 1 } } })
++hl.curve("easeInOutCubic", { type = "bezier", points = { { 0.65, 0.05 }, { 0.36, 1 } } })
++hl.curve("linear", { type = "bezier", points = { { 0, 0 }, { 1, 1 } } })
++hl.curve("almostLinear", { type = "bezier", points = { { 0.5, 0.5 }, { 0.75, 1.0 } } })
++hl.curve("quick", { type = "bezier", points = { { 0.15, 0 }, { 0.1, 1 } } })
++
++-- Speed is in tenths of a second. These are the animations from before #16889 with every
++-- duration cut by a fifth: the 250ms motion-rules timings felt rushed, the originals a touch slow.
++hl.animation({ leaf = "global", enabled = true, speed = 8, bezier = "default" })
++hl.animation({ leaf = "border", enabled = true, speed = 4.31, bezier = "easeOutQuint" })
++hl.animation({ leaf = "windows", enabled = true, speed = 3.03, bezier = "easeOutQuint" })
++hl.animation({ leaf = "windowsIn", enabled = true, speed = 3.28, bezier = "easeOutQuint", style = "popin 87%" })
++hl.animation({ leaf = "windowsOut", enabled = true, speed = 1.19, bezier = "linear", style = "popin 87%" })
++hl.animation({ leaf = "fadeIn", enabled = true, speed = 1.38, bezier = "almostLinear" })
++hl.animation({ leaf = "fadeOut", enabled = true, speed = 1.17, bezier = "almostLinear" })
++hl.animation({ leaf = "fade", enabled = true, speed = 2.42, bezier = "quick" })
++hl.animation({ leaf = "fadeSwitch", enabled = false })
++hl.animation({ leaf = "layers", enabled = true, speed = 3.05, bezier = "easeOutQuint" })
++hl.animation({ leaf = "layersIn", enabled = true, speed = 3.2, bezier = "easeOutQuint", style = "fade" })
++hl.animation({ leaf = "layersOut", enabled = true, speed = 1.2, bezier = "linear", style = "fade" })
++hl.animation({ leaf = "fadeLayersIn", enabled = true, speed = 1.43, bezier = "almostLinear" })
++hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 1.11, bezier = "almostLinear" })
++hl.animation({ leaf = "workspaces", enabled = false })
++-- Off so a monitor's first frames aren't zoomed in over the boot splash's last
++-- one, which startup can hold on screen (below), and so off on hotplug too.
++hl.animation({ leaf = "monitorAdded", enabled = false })
++
++-- A monitor that took over the boot splash's last frame keeps it on screen
++-- until the startup cover (shell/startup-cover.qml) is opaque, for 5 seconds
++-- at most, instead of Hyprland's first frames ("The handoff to the desktop" in
++-- docs/boot-splash.md). A running Hyprland an update reloads can predate the
++-- option.
++if hl.get_config("misc.startup_hold_layer") ~= nil then
++  hl.config({ misc = { startup_hold_layer = "overlay:omarchy-background" } })
++end
++
++-- Nor does Hyprland's own cursor show over that frame or the cover: none until
++-- the client under the pointer sets one or the pointer moves.
++if hl.get_config("cursor.hide_at_startup") ~= nil then
++  hl.config({ cursor = { hide_at_startup = true } })
++end
++
++hl.config({
++  dwindle = {
++    preserve_split = true,
++    force_split = 2,
++  },
++
++  scrolling = {
++    column_width = 0.49,
++  },
++
++  master = {
++    new_status = "master",
++  },
++
++  misc = {
++    disable_hyprland_logo = true,
++    disable_splash_rendering = true,
++    background_color = "rgb(000000)",
++    disable_scale_notification = true,
++    focus_on_activate = true,
++    anr_missed_pings = 3,
++    on_focus_under_fullscreen = 1,
++    initial_workspace_tracking = 0,
++    -- Keep VRR off: fullscreen VRR blanked some Intel and AMD displays on every
++    -- fullscreen toggle and bounced fullscreen video back out.
++    vrr = 0,
++    -- Let a fresh shell re-acquire the session lock after the lock client
++    -- died, so omarchy-restart-shell can recover the LOCK failsafe.
++    allow_session_lock_restore = true,
++    -- Don't chime on every terminal BEL (tab-completion misses, TUI alerts).
++    -- During an upgrade the running compositor can predate this option.
++    bell_sound = hl.get_config("misc.bell_sound") ~= nil and "none" or nil,
++  },
++
++  cursor = {
++    hide_on_key_press = true,
++    warp_on_change_workspace = 1,
++  },
++
++  render = {
++    -- Keep HDR displays in SDR when a window goes fullscreen. Auto-switching
++    -- left SDR content looking washed out on the Pro Display XDR.
++    cm_auto_hdr = 0,
++  },
++
++  binds = {
++    hide_special_on_workspace_change = true,
++  },
++})
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/install/user/first-run/enable-user-units.sh b/guest/tests/fixtures/omarchy-4.6.0/install/user/first-run/enable-user-units.sh
+new file mode 100755
+index 0000000..44e7d45
+--- /dev/null
++++ b/guest/tests/fixtures/omarchy-4.6.0/install/user/first-run/enable-user-units.sh
+@@ -0,0 +1,49 @@
++#!/bin/bash
++
++# Enable AND start the user systemd units we ship. Runs at first-run rather
++# than at finalize-user time because the user manager isn't live during the
++# ISO chroot — by first-run, the Hyprland/uwsm session is up and enabling with
++# `--no-reload`, followed by a single `daemon-reload` and per-unit `start`,
++# writes the .wants symlinks and starts the services in the first session
++# without reloading the user manager once per unit. ConditionPath* in the unit
++# files keep the enabled units inert on hardware they don't apply to.
++
++set -euo pipefail
++
++omarchy-input-method configure --defaults || echo "Input method defaults deferred; run omarchy setup input after login." >&2
++
++# Enable one at a time without reloading on every call: given a list, systemctl
++# enables none of it when it cannot find one unit, while 8 separate reloads
++# stall the user manager during first-login startup.
++units=(
++  bt-agent.service
++  owed.service
++  omarchy-recover-internal-monitor.service
++  omarchy-sleep-lock.service
++  omarchy-migrate-notify.service
++  omarchy-boot-notify.service
++  omarchy-fcitx5.service
++  omarchy-crash-watch.service
++  omarchy-clock-resync.timer
++)
++
++failed=0
++enabled=()
++for unit in "${units[@]}"; do
++  if systemctl --user enable --no-reload "$unit"; then
++    enabled+=("$unit")
++  else
++    failed=1
++  fi
++done
++
++systemctl --user daemon-reload
++
++# Start one at a time too: a multi-unit start runs as one systemd transaction,
++# so one broken unit could stop the rest from starting.
++for unit in "${enabled[@]}"; do
++  systemctl --user start "$unit" || failed=1
++done
++
++omarchy-hook-install theme-set /usr/share/owe/10-owe-sync
++exit "$failed"
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index df0c3a9..85e2a46 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -76,7 +76,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=77', finalizer)
++        self.assertIn('compat_revision=78', finalizer)
+         self.assertIn('cp /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index 3131152..8d8b1d6 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=77", finalize)
++        self.assertIn("compat_revision=78", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index 0dd8ba5..be7d346 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=77', finalizer)
++        self.assertIn('compat_revision=78', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index b953c9a..1827892 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=77', finalizer)
++        self.assertIn('compat_revision=78', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_cpu_animations.py b/guest/tests/test_cpu_animations.py
+index 69a6ada..842c974 100644
+--- a/guest/tests/test_cpu_animations.py
++++ b/guest/tests/test_cpu_animations.py
+@@ -10,7 +10,8 @@ import unittest
+ 
+ GUEST = Path(__file__).resolve().parents[1]
+ PATCH = GUEST / 'patches/omarchy/cpu-animations-toggle.patch'
+-UPSTREAM_TOGGLE = GUEST / 'tests/fixtures/omarchy-4.5.0/bin/omarchy-toggle-animations'
++UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.6.0'
++UPSTREAM_TOGGLE = UPSTREAM / 'bin/omarchy-toggle-animations'
+ FRAGMENT = GUEST / 'fragments/hypr-monitors-qemu.append.lua'
+ FLAG = '.local/state/omarchy/toggles/animations-without-gpu'
+ CPU = 'root=/dev/vda omarchy.qemu=1 tryomarchy.render=cpu quiet'
+@@ -53,31 +54,23 @@ echo "$enabled" >"$STATE"
+ 
+ 
+ class BackportTests(unittest.TestCase):
+-    def test_backport_is_reviewed_against_omarchy_4_5_0(self):
++    def test_backport_is_reviewed_against_omarchy_4_6_0(self):
+         entry = backport()
+         self.assertEqual(entry['patchSha256'], digest(PATCH))
+         targets = {target['path']: target for target in entry['targets']}
+-        self.assertEqual(set(targets), {'bin/omarchy-toggle-animations', 'default/omarchy/omarchy-menu.jsonc'})
++        self.assertEqual(set(targets), {'bin/omarchy-toggle-animations', 'bin/omarchy-hyprland-animations-off'})
+         self.assertEqual(targets['bin/omarchy-toggle-animations']['beforeSha256'], digest(UPSTREAM_TOGGLE))
+         with tempfile.TemporaryDirectory() as temporary:
+             root = Path(temporary)
+             (root / 'bin').mkdir()
+-            shutil.copy(UPSTREAM_TOGGLE, root / 'bin/omarchy-toggle-animations')
+-            toggle_only = PATCH.read_text().split('diff --git a/default/', 1)[0]
+-            applied = subprocess.run(['git', 'apply', '--no-index', '--unidiff-zero', '--whitespace=error', '-'],
+-                                     input=toggle_only, text=True, cwd=root, capture_output=True)
++            for path, target in targets.items():
++                shutil.copy(UPSTREAM / path, root / path)
++                self.assertEqual(digest(root / path), target['beforeSha256'])
++            applied = subprocess.run(['git', 'apply', '--no-index', '--whitespace=error', str(PATCH)],
++                                     cwd=root, text=True, capture_output=True)
+             self.assertEqual(applied.returncode, 0, applied.stderr)
+-            self.assertEqual(digest(root / 'bin/omarchy-toggle-animations'),
+-                             targets['bin/omarchy-toggle-animations']['afterSha256'])
+-
+-    def test_menu_offers_the_choice_that_changes_the_real_state(self):
+-        menu = [line[1:] for line in PATCH.read_text().splitlines()
+-                if line.startswith('+  "appearance.animations-')]
+-        self.assertEqual(len(menu), 2)
+-        on = json.loads('{' + menu[0].rstrip(',') + '}')['appearance.animations-on']['when']
+-        off = json.loads('{' + menu[1].rstrip(',') + '}')['appearance.animations-off']['when']
+-        self.assertEqual(off, '! { ' + on + '; }')
+-        self.assertIn('getoption animations:enabled', on)
++            for path, target in targets.items():
++                self.assertEqual(digest(root / path), target['afterSha256'])
+ 
+ 
+ class ToggleTests(unittest.TestCase):
+@@ -93,15 +86,20 @@ class ToggleTests(unittest.TestCase):
+             (bin_dir / name).write_text(body)
+             (bin_dir / name).chmod(0o755)
+         shutil.copy(UPSTREAM_TOGGLE, self.root / 'toggle')
+-        toggle_only = PATCH.read_text().split('diff --git a/default/', 1)[0]
+-        applied = subprocess.run(['git', 'apply', '--no-index', '--unidiff-zero', '-'],
+-                                 input=toggle_only.replace('bin/omarchy-toggle-animations', 'toggle'),
++        query = 'bin/omarchy-hyprland-animations-off'
++        (self.root / 'bin').mkdir(exist_ok=True)
++        shutil.copy(UPSTREAM / query, self.root / query)
++        shutil.copy(UPSTREAM_TOGGLE, self.root / 'bin/omarchy-toggle-animations')
++        applied = subprocess.run(['git', 'apply', '--no-index', str(PATCH)],
+                                  text=True, cwd=self.root, capture_output=True)
+         self.assertEqual(applied.returncode, 0, applied.stderr)
+-        script = (self.root / 'toggle').read_text()
+-        self.assertIn('/proc/cmdline', script)
+         self.cmdline = self.root / 'cmdline'
+-        (self.root / 'toggle').write_text(script.replace('/proc/cmdline', str(self.cmdline)))
++        for name in ('omarchy-toggle-animations', 'omarchy-hyprland-animations-off'):
++            path = self.root / 'bin' / name
++            path.write_text(path.read_text().replace('/proc/cmdline', str(self.cmdline)))
++        (bin_dir / 'omarchy-toggle-enabled').write_text('#!/bin/bash\n[[ -f $HOME/.local/state/omarchy/toggles/$1 ]]\n')
++        (bin_dir / 'omarchy-toggle-enabled').chmod(0o755)
++        shutil.copy(bin_dir / 'omarchy-toggle-animations', self.root / 'toggle')
+         self.state = self.root / 'state'
+         self.notified = self.root / 'notified'
+         self.env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'HOME': str(self.home), 'STATE': str(self.state),
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index b37945f..aff2faf 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=77', finalizer)
++        self.assertIn('compat_revision=78', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index 59950a9..20909c5 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=77', finalizer)
++        self.assertIn('compat_revision=78', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index 3bd8206..581e7d1 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=77", finalize)
++        self.assertIn("compat_revision=78", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index 8b13420..7c51621 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=77', finalize)
++        self.assertIn('compat_revision=78', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index d7acfa2..41db4fb 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -176,7 +176,7 @@ class LiveUpdateTests(unittest.TestCase):
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=77', finalizer)
++        self.assertIn('compat_revision=78', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index a95bf42..92afbb3 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=77', finalizer)
++        self.assertIn('compat_revision=78', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index e553c78..f4e3f9a 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,8 +116,8 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=77', finalizer)
++        self.assertIn('compat_revision=78', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 17)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 1)
+diff --git a/guest/tests/test_omarchy_migrations.py b/guest/tests/test_omarchy_migrations.py
+index aea1bc2..6ea7a22 100644
+--- a/guest/tests/test_omarchy_migrations.py
++++ b/guest/tests/test_omarchy_migrations.py
+@@ -46,7 +46,9 @@ class SkippedMigrationTests(unittest.TestCase):
+         self.assertEqual(
+             [name for name, _, _ in entries],
+             ['1789325478', '1789294350', '1791147791', '1789764927',
+-             '1790539857', '1790542069', '1791403310', '1791542175', '1791708587'])
++             '1790539857', '1790542069', '1791403310', '1791542175', '1791708587', '1793563475', '1795023056', '1795191169', '1795354646',
++             '1795004054', '1795093470', '1795354955', '1795602376', '1795834060',
++             '1796207640', '1796296710'])
+         with tempfile.TemporaryDirectory() as temporary:
+             root = Path(temporary)
+             (root / 'migrations').mkdir()
+@@ -124,12 +126,13 @@ class SkippedMigrationTests(unittest.TestCase):
+     def test_first_run_units_step_passes_without_owe(self):
+         # The image leaves OWE out. If its unit or hook stays in this step, it
+         # exits 1 and first-run repeats, with its notifications, at every login.
+-        upstream = GUEST / 'tests/fixtures/omarchy-4.5.0/install/user/first-run/enable-user-units.sh'
++        upstream = GUEST / 'tests/fixtures/omarchy-4.6.0/install/user/first-run/enable-user-units.sh'
+         block = MATERIALIZE.split('user_units="$omarchy_root/install/user/first-run/enable-user-units.sh"\n', 1)[1]
+         block = block.split('\n\n', 1)[0]
+         self.assertIn(digest(upstream.read_bytes()), block)
+         units = ['bt-agent.service', 'omarchy-recover-internal-monitor.service', 'omarchy-sleep-lock.service',
+-                 'omarchy-migrate-notify.service', 'omarchy-fcitx5.service', 'omarchy-crash-watch.service']
++                 'omarchy-migrate-notify.service', 'omarchy-boot-notify.service', 'omarchy-fcitx5.service',
++                 'omarchy-crash-watch.service', 'omarchy-clock-resync.timer']
+         with tempfile.TemporaryDirectory() as temporary:
+             root = Path(temporary)
+             step = root / 'install/user/first-run/enable-user-units.sh'
+@@ -168,13 +171,14 @@ class SkippedMigrationTests(unittest.TestCase):
+             self.assertEqual(edited.returncode, 0, edited.stderr)
+             status, calls = run_step()
+             self.assertEqual(status, 0, calls)
+-            self.assertEqual(calls, ['systemctl --user daemon-reload'] +
+-                             [f'systemctl --user enable --now {unit}' for unit in units])
++            self.assertEqual(calls, [f'systemctl --user enable --no-reload {unit}' for unit in units] +
++                             ['systemctl --user daemon-reload'] +
++                             [f'systemctl --user start {unit}' for unit in units])
+ 
+             # A shipped unit that fails still fails the step, after the rest are enabled.
+             status, calls = run_step('omarchy-sleep-lock.service')
+             self.assertNotEqual(status, 0)
+-            self.assertEqual(len(calls), 1 + len(units))
++            self.assertEqual(len(calls), 2 * len(units))
+ 
+             step.write_text('changed upstream\n')
+             changed = edit()
+diff --git a/guest/tests/test_open_in_windows.py b/guest/tests/test_open_in_windows.py
+index 6d21f42..6394b58 100644
+--- a/guest/tests/test_open_in_windows.py
++++ b/guest/tests/test_open_in_windows.py
+@@ -19,7 +19,7 @@ from pathlib import Path
+ GUEST = Path(__file__).resolve().parents[1]
+ OVERLAY = GUEST / "factory-overlay"
+ COMMAND = OVERLAY / "usr/local/bin/open-in-windows"
+-EXTENSION = OVERLAY / "usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py"
++EXTENSION = GUEST / "tests/fixtures/omarchy-4.5.0/try-omarchy-open-in-windows.py"
+ AGENT = OVERLAY / "usr/local/lib/try-omarchy/agent"
+ 
+ 
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index fa255fd..a639028 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,10 +170,10 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=77', finalizer)
++        self.assertIn('compat_revision=78', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+-        self.assertEqual(self.build_spec['upstream']['packageRelease'], 17)
++        self.assertEqual(self.build_spec['upstream']['packageRelease'], 1)
+         service = (OVERLAY / 'etc/systemd/system/try-omarchy-catch-up.service').read_text()
+         self.assertIn('Before=display-manager.service', service)
+         catch_up = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index d4a597a..5dad3f7 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -25,7 +25,8 @@ OVERLAY = GUEST / 'factory-overlay'
+ LAYER = OVERLAY / 'usr/local/lib/try-omarchy/pacman-layer'
+ CATCH_UP = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
+ PATCH = GUEST / 'patches/omarchy/refresh-pacman-guest-layer.patch'
+-UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.5.0'
++UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.6.0'
++LEGACY = GUEST / 'tests/fixtures/omarchy-4.5.0'
+ 
+ # Omarchy 4.5.0's default/pacman/pacman-stable.conf and mirrorlist-stable.
+ STABLE_CONF = '''# See the pacman.conf(5) manpage for option and repository directives
+@@ -96,7 +97,7 @@ def sections(config):
+ 
+ 
+ def patched(destination):
+-    """Omarchy 4.5.0's refresh and reinstall commands with the reviewed patch."""
++    """Omarchy 4.6.0's refresh and reinstall commands with the reviewed patch."""
+     (destination / 'bin').mkdir(parents=True, exist_ok=True)
+     for name in ('omarchy-refresh-pacman', 'omarchy-reinstall-pkgs'):
+         shutil.copy(UPSTREAM / 'bin' / name, destination / 'bin' / name)
+@@ -107,7 +108,7 @@ def patched(destination):
+ 
+ 
+ class BackportTests(unittest.TestCase):
+-    def test_patch_is_reviewed_against_omarchy_4_5_0(self):
++    def test_patch_is_reviewed_against_omarchy_4_6_0(self):
+         spec = json.loads((GUEST / 'spec.json').read_text())
+         entry = next(e for e in spec['authenticity']['backports'] if e['id'] == 'refresh-pacman-guest-layer')
+         self.assertEqual(entry['patch'], 'patches/omarchy/refresh-pacman-guest-layer.patch')
+@@ -138,15 +139,15 @@ class BackportTests(unittest.TestCase):
+             self.assertIn('omarchy-update-pacman -Suu --noconfirm ${guest_ignore:+--ignore "$guest_ignore"}\n', reinstall)
+ 
+     def test_layer_patches_only_the_reviewed_commands(self):
+-        spec = json.loads((GUEST / 'spec.json').read_text())
+-        entry = next(e for e in spec['authenticity']['backports'] if e['id'] == 'refresh-pacman-guest-layer')
++        payload = GUEST / 'factory-overlay/usr/share/try-omarchy/refresh-pacman'
+         reviewed = LAYER.read_text().split('reviewed_commands=(\n', 1)[1].split('\n)\n', 1)[0]
+-        listed = {}
++        names = set()
+         for line in reviewed.splitlines():
+             name, before, after = line.strip().strip('"').split()
+-            listed[f'bin/{name}'] = {'beforeSha256': before, 'afterSha256': after}
+-        self.assertEqual(listed, {t['path']: {'beforeSha256': t['beforeSha256'], 'afterSha256': t['afterSha256']}
+-                                  for t in entry['targets']})
++            names.add(name)
++            self.assertEqual(digest(LEGACY / 'bin' / name), before)
++            self.assertEqual(digest(payload / name), after)
++        self.assertEqual(names, {'omarchy-refresh-pacman', 'omarchy-reinstall-pkgs'})
+ 
+     def test_image_and_existing_disks_get_the_helper(self):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+@@ -154,10 +155,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/local/lib/try-omarchy/pacman-layer', paths)
+         self.assertIn('usr/share/try-omarchy/arch-mirrorlist', paths)
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+-        copies = finalize.index('install -D -m 0644 "/usr/bin/$command" "/usr/share/try-omarchy/refresh-pacman/$command"')
+-        self.assertLess(copies, finalize.index('tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar'))
+-        self.assertIn('for command in omarchy-refresh-pacman omarchy-reinstall-pkgs; do', finalize)
+-        self.assertIn('compat_revision=77', finalize)
++        self.assertIn('compat_revision=78', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -D -m 0644 /etc/pacman.d/mirrorlist "$root/usr/share/try-omarchy/arch-mirrorlist"',
+@@ -434,14 +432,13 @@ class CommandsTests(unittest.TestCase):
+         self.bin = self.root / 'usr/bin'
+         self.bin.mkdir(parents=True)
+         for name in self.NAMES:
+-            shutil.copy(UPSTREAM / 'bin' / name, self.bin / name)
++            shutil.copy(LEGACY / 'bin' / name, self.bin / name)
+             (self.bin / name).chmod(0o755)
+-        # The patched copies finalize-rootfs.sh puts in the image.
+-        patched(self.root / 'reviewed')
++        # The frozen 4.5 compatibility payload that the factory image ships.
+         self.payload = self.root / 'usr/share/try-omarchy/refresh-pacman'
+         self.payload.mkdir(parents=True)
+         for name in self.NAMES:
+-            shutil.copy(self.root / 'reviewed/bin' / name, self.payload / name)
++            shutil.copy(GUEST / 'factory-overlay/usr/share/try-omarchy/refresh-pacman' / name, self.payload / name)
+             (self.payload / name).chmod(0o644)
+         self.env = {**os.environ, 'TRY_OMARCHY_COMMANDS': str(self.bin), 'TRY_OMARCHY_PATCHED_COMMANDS': str(self.payload)}
+ 
+@@ -485,7 +482,7 @@ class CommandsTests(unittest.TestCase):
+         self.assertEqual(self.commands(), '')
+         self.assertEqual(self.state(), before)
+         for name in self.NAMES:
+-            self.assertEqual((self.bin / name).read_bytes(), (UPSTREAM / 'bin' / name).read_bytes())
++            self.assertEqual((self.bin / name).read_bytes(), (LEGACY / 'bin' / name).read_bytes())
+ 
+ 
+ FAKES = {
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index 1747aff..8d53383 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=77', finalizer)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 17)
++        self.assertIn('compat_revision=78', finalizer)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 1)
+diff --git a/guest/tests/test_sync_omarchy_system_files.py b/guest/tests/test_sync_omarchy_system_files.py
+index 416e22f..641128c 100644
+--- a/guest/tests/test_sync_omarchy_system_files.py
++++ b/guest/tests/test_sync_omarchy_system_files.py
+@@ -159,7 +159,7 @@ class SyncOmarchySystemFilesTests(unittest.TestCase):
+     def test_shipped_fastfetch_hashes_are_well_formed(self):
+         hashes = [line.strip() for line in SYNC.read_text().splitlines()
+                   if len(line.strip()) == 64 and all(c in '0123456789abcdef' for c in line.strip())]
+-        self.assertEqual(len(hashes), 7)
++        self.assertEqual(len(hashes), 8)
+         self.assertEqual(len(set(hashes)), 7)
+ 
+ 
+diff --git a/guest/tests/test_terminal_bell.py b/guest/tests/test_terminal_bell.py
+index f5f17c5..7568157 100644
+--- a/guest/tests/test_terminal_bell.py
++++ b/guest/tests/test_terminal_bell.py
+@@ -6,20 +6,19 @@ import subprocess
+ import unittest
+ 
+ GUEST = Path(__file__).resolve().parents[1]
+-PATCH = GUEST / 'patches/omarchy/mute-terminal-bell.patch'
++UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua'
+ 
+ 
+ def added_lua() -> str:
+-    lines = PATCH.read_text().splitlines()
+-    return '\n'.join(line[1:] for line in lines if line.startswith('+') and not line.startswith('+++'))
++    lines = UPSTREAM.read_text().splitlines()
++    return next(line.strip().rstrip(',') for line in lines if 'bell_sound =' in line)
+ 
+ 
+ class TerminalBellTests(unittest.TestCase):
+     def test_backport_is_recorded_after_the_existing_ones(self):
+         spec = json.loads((GUEST / 'spec.json').read_text())
+         backports = spec['authenticity']['backports']
+-        bell = next(backport for backport in backports if backport['id'] == 'mute-terminal-bell')
+-        self.assertEqual([target['path'] for target in bell['targets']], ['default/hypr/looknfeel.lua'])
++        self.assertNotIn('mute-terminal-bell', [backport['id'] for backport in backports])
+         self.assertIn('default', spec['authenticity']['backportedRuntimeTrees'])
+         self.assertNotIn('default', spec['authenticity']['verbatimRuntimeTrees'])
+ 
+@@ -27,20 +26,15 @@ class TerminalBellTests(unittest.TestCase):
+     def test_bell_is_muted_only_where_hyprland_knows_the_option(self):
+         harness = '''
+ local calls = {}
+-hl = { version = function() return VERSION end, config = function(t) calls[#calls + 1] = t end }
+-CHUNK
+-local muted = false
+-for _, call in ipairs(calls) do
+-  if call.misc and call.misc.bell_sound == "none" then muted = true end
+-end
+-io.write(muted and "muted" or "unchanged", " ", #calls)
++hl = { get_config = function() return SUPPORTED end }
++local misc = { CHUNK }
++io.write(misc.bell_sound == "none" and "muted" or "unchanged")
+ '''
+-        for version, expected in (('0.56.2', 'unchanged 0'), ('0.57.0', 'muted 1'),
+-                                  ('0.57.1', 'muted 1'), ('0.60.0', 'muted 1'), ('1.0.0', 'muted 1')):
+-            source = harness.replace('VERSION', repr(version)).replace('CHUNK', added_lua())
++        for supported, expected in (('nil', 'unchanged'), ('false', 'muted')):
++            source = harness.replace('SUPPORTED', supported).replace('CHUNK', added_lua())
+             result = subprocess.run(['lua', '-'], input=source, text=True, capture_output=True)
+             self.assertEqual(result.returncode, 0, result.stderr)
+-            self.assertEqual(result.stdout, expected, version)
++            self.assertEqual(result.stdout, expected, supported)
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index 043985e..5a90c8e 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=77", finalizer)
++        self.assertIn("compat_revision=78", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index aca57b9..869e9c4 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=77", finalize)
++        self.assertIn("compat_revision=78", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 7a03407..04b539a 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -72,7 +72,7 @@ def main() -> None:
+     backports = authenticity["backports"]
+     check(
+         [backport.get("id") for backport in backports]
+-        == ["notification-screen-privacy", "setup-host-timezone", "clock-timezone-refresh", "screensaver-terminal-fit", "update-free-space-message", "first-run-update-notification", "windows-power-profile", "virtio-nightlight", "mute-terminal-bell", "cpu-animations-toggle", "refresh-pacman-guest-layer"],
++        == ["notification-screen-privacy", "setup-host-timezone", "clock-timezone-refresh", "update-free-space-message", "windows-power-profile", "virtio-nightlight", "cpu-animations-toggle", "refresh-pacman-guest-layer"],
+         "Omarchy backports are explicitly ordered and identified",
+     )
+     for backport in backports:
+@@ -377,9 +377,9 @@ def main() -> None:
+     # Files offers "Open in Windows" for shared files of the types allowed on Windows.
+     check(
+         "usr/local/bin/open-in-windows" in compat_paths
+-        and "usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py" in compat_paths
++        and "usr/share/folio/plugins/try-omarchy-open-in-windows/manifest.json" in compat_paths
+         and '"$open_in_windows" --file-types' in read(GUEST / "factory-overlay/usr/local/lib/try-omarchy/agent")
+-        and "nautilus-python" in json.loads(read(GUEST / "spec.json"))["upstream"]["integrationDepends"],
++        and "folio" in packages and "nautilus" not in packages and "nautilus-python" not in packages,
+         "shared files open in Windows apps from Files and the command line, on new and existing disks",
+     )
+     watchdog_dropin = read(GUEST / "factory-overlay/etc/systemd/system/service.d/10-try-omarchy-watchdog.conf")
+@@ -388,7 +388,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=77" in finalize_rootfs
++        "compat_revision=78" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths

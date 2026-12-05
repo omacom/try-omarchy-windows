@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import re
-from hyprctl_fixture import QUERIES
+from hyprctl_fixture import response
 
 ALLOWLIST = Path(__file__).with_name('warnings.allowlist')
 FATAL = re.compile(r'TypeError|ReferenceError|SyntaxError|is not a type|'
@@ -37,7 +37,7 @@ def main():
     fixture_log = args.results / 'hyprctl-fixture.log'
     if fixture_log.exists():
         for query in fixture_log.read_text().splitlines():
-            if tuple(json.loads(query)) not in QUERIES:
+            if response(tuple(json.loads(query))) is None:
                 failures.append('Unsupported headless hyprctl query: ' + query)
     if not probe.get('success'):
         failures.append(probe.get('error', 'Shell probe did not finish; see setup.log'))

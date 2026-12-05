@@ -16,7 +16,8 @@ pacman --disable-sandbox -Syu --noconfirm
 # the .webp theme backgrounds and ImageMagick measures them for the picker.
 pacman --disable-sandbox -S --needed --noconfirm quickshell qt6-base qt6-declarative qt6-wayland \
   qt6-svg qt6-multimedia qt6-imageformats imagemagick sway inotify-tools dbus mesa git python \
-  jq fontconfig ttf-jetbrains-mono-nerd pipewire wireplumber
+  jq fontconfig ttf-jetbrains-mono-nerd pipewire wireplumber python-dbus \
+  omarchy-themes-backgrounds
 pacman -Q > /results/packages.txt
 cp /etc/pacman.conf /results/pacman.conf
 cp "$guest/spec.json" /results/build-spec.json
@@ -33,7 +34,7 @@ useradd --create-home canary
 cp -a /tmp/root/etc/skel/. /home/canary/
 mkdir -p /home/canary/.local/state/omarchy/current /tmp/canary-runtime
 ln -s /tmp/root/usr/share/omarchy/themes/tokyo-night /home/canary/.local/state/omarchy/current/theme
-background=$(find /tmp/root/usr/share/omarchy/themes/tokyo-night/backgrounds -type f -print -quit)
+background=$(find /usr/share/omarchy/themes/tokyo-night/backgrounds -maxdepth 1 -type f -print -quit)
 test -n "$background"
 ln -s "$background" /home/canary/.local/state/omarchy/current/background
 chown -R canary:canary /home/canary /tmp/canary-runtime

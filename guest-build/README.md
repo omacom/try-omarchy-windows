@@ -10,6 +10,33 @@ scripts/release/build-guest.sh --contract-only
 scripts/release/build-guest.sh --output /path/to/artifacts
 ```
 
+Patches 0193 to 0204 move the guest to Omarchy 4.6.0 (upstream
+`v4.6.0`, `1b37ae97`), compatibility revision 80 and runtime `4.6.0-1`.
+Fresh users get Chrome with Wayland IME and machine browser policies. Existing
+users keep their browser and editor choices. The image ships Folio, Omaview,
+Plain, Omawrite, Papers, Game Vibes, the native screensaver, icon sets and
+packaged Pi. Folio's **Open in Windows** action reuses `open-in-windows`.
+The existing-disk migration caches Folio before removing Nautilus, preserves
+packages that depend on Nautilus, and removes the original Try Omarchy extension
+only after a successful switch. The guest uses SDDM and direct kernel boot.
+
+`guest/migrations.review` records the decisions and digests for the pinned
+migration inventory. The build stops if an upstream migration has no matching
+review. The review distinguishes physical hardware and firmware, persistent
+guest configuration, and software migrations. This matters with `-cpu host`
+and the Windows battery mirror because host CPU or battery detection alone
+does not establish that the real hardware is present inside the VM.
+
+The guest keeps the private notification gate, now tracking the native
+screensaver's Wayland layer. The obsolete terminal screensaver and first-run
+update notification backports are retired. Upstream now mutes the Hyprland
+terminal bell. The remaining backports keep the host time zone, Windows
+power handling, VM night light, disk-space help, the Wayland clock refresh,
+CPU animation controls and the guest pacman layer. Compatibility catch-up
+still carries the reviewed 4.5.0 package-refresh payload. The package refresh
+rebuilds Aquamarine `0.16.0-1.3.1` with the Windows cursor fix and the six
+patches from Omarchy's signed `0.16.0-1.3` package.
+
 Patches 0160 to 0167 move the guest to Omarchy 4.5.0 (omacom/omarchy
 `v4.5.0`, ac2690cd). It is not a descendant of the 4.0.4 quattro commit, so
 every backport was checked against it again. Hover-close and the Qt 6.12
@@ -232,8 +259,8 @@ are ignored, so the stock config with the QEMU profile runs clean. A rule for on
 defaults, so it carries every other field of the catch-all, except a mirror of
 that output itself. The display panel of newer Omarchy keeps its choices by
 monitor in `~/.local/state/omarchy/monitors/settings` and applies them as rules
-for the connector; a mode or scale chosen there is kept, and only what the
-panel left open follows the window. An output left with a rule of its own
+for the connector. Windows supplies the dimensions of virtual displays, and
+the panel still controls their scale, refresh, position and rotation. An output left with a rule of its own
 after the other displays go away keeps following its window with only the
 fields display sync set there. One display keeps the catch-all rule and the
 mode recorded for config reloads. The contract tests need a Lua interpreter on

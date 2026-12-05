@@ -1,0 +1,65 @@
+From b3f688816d1869d55328f99f8b72a6d0af999c66 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 16:56:41 -0500
+Subject: [PATCH] Keep 4.6 guest migrations moving past bare-metal settings
+
+---
+ guest/scripts/materialize-omarchy.sh   | 29 ++++++++++++++++++++++++++
+ guest/tests/test_omarchy_migrations.py |  4 +++-
+ 2 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
+index e959d4d..2e7b6f0 100755
+--- a/guest/scripts/materialize-omarchy.sh
++++ b/guest/scripts/materialize-omarchy.sh
+@@ -194,6 +194,35 @@ skip_migration 1796207640 c758221982bd1aed92f899b697ef005d4392d2e081f46033bc2842
+ skip_migration 1796296710 8b920eaa040c34922eb6aafc294c6e41895b033b0a8fe83a32f991e72f41c9c5 \
+   "Try Omarchy direct-boots the launcher kernel without UEFI"
+ 
++# Bare-metal settings migrations defer when omarchy-settings files are absent,
++# holding up all later migrations. The VM supplies its own equivalents where needed.
++skip_migration 1795441583 b9a5ceb6dfa6ede82aaec9111fb7b5c4e11004187b481bc637c04325c0999bc1 \
++  "Try Omarchy keeps its launcher managed boot and shutdown path"
++skip_migration 1795509904 d514a16c693420d082196581a81e85aa74fe70ae4a84dbc2f618780730e19bb0 \
++  "Keep the zram profile supplied by Try Omarchy"
++skip_migration 1795538865 87577a14c95cd7a82e9ba35a746940704239337646e5f5ab9725666b24ddb7b7 \
++  "Keep the Try Omarchy VM memory and CPU profile"
++skip_migration 1795600968 0c39aebd99e0289299c89f9559f0b76fd8266833aa8245ece5db23cfc3f1457e \
++  "Try Omarchy does not preinstall the local model services"
++skip_migration 1795719018 e981c43fb1d335f33cfb8feb7291eef164305c0192e1b595a3526f56f0b8d146 \
++  "Windows manages the laptop lid and suspend policy"
++skip_migration 1795756159 5989c46728cbec22f814a8fffa5f7a2bb237678fdf8936496365e2bdb3f3707d \
++  "Windows manages host CPU power"
++skip_migration 1795770783 f2cf0917929cb0c7f7582aa9a4252970073574222239edb189608d94a5ea4b4c \
++  "Windows manages power profiles"
++skip_migration 1795775300 4c66e97064c960b5708fe5bc520cd9c5df4fabb3075814ef7090aa06816809ef \
++  "Try Omarchy disables the watchdog on the launcher command line"
++skip_migration 1795784791 6ffe24da45393d3e0829828b33fb8b287d9a026707001baa22b9e5d5e9224989 \
++  "Keep the Try Omarchy VM memory and journal profile"
++skip_migration 1795790700 b748622719d2adc8d09f3ea9e60f3cd6541b1683f843abdec3f21288fafff385 \
++  "Keep the Try Omarchy VM memory pressure profile"
++skip_migration 1795944847 38ac9622518d7bd6b944c5035eb0eec263432504d5a0571313a86360d975c3f8 \
++  "Keep the Try Omarchy VM and network settings"
++skip_migration 1795944906 0f88b62e4ae0cd365c7db49b937463d8760785f58ebfc88894c8dc67fa872562 \
++  "Try Omarchy uses a VirtIO disk, with storage managed by Windows"
++skip_migration 1795972629 8f323d3213d083bc0eb9e042ff7599684f88b5c48203865564906bbde31a5673 \
++  "Try Omarchy does not use the bare-metal shutdown splash"
++
+ # The guest ships Chewing and Hangul (selected on Korean Windows) and leaves out
+ # Mozc and the Chinese add-ons. Keep the shared shortcut defaults this migration
+ # applies, without installing the input methods the image does not carry.
+diff --git a/guest/tests/test_omarchy_migrations.py b/guest/tests/test_omarchy_migrations.py
+index 6ea7a22..2bd72e0 100644
+--- a/guest/tests/test_omarchy_migrations.py
++++ b/guest/tests/test_omarchy_migrations.py
+@@ -48,7 +48,9 @@ class SkippedMigrationTests(unittest.TestCase):
+             ['1789325478', '1789294350', '1791147791', '1789764927',
+              '1790539857', '1790542069', '1791403310', '1791542175', '1791708587', '1793563475', '1795023056', '1795191169', '1795354646',
+              '1795004054', '1795093470', '1795354955', '1795602376', '1795834060',
+-             '1796207640', '1796296710'])
++             '1796207640', '1796296710', '1795441583', '1795509904', '1795538865',
++             '1795600968', '1795719018', '1795756159', '1795770783', '1795775300',
++             '1795784791', '1795790700', '1795944847', '1795944906', '1795972629'])
+         with tempfile.TemporaryDirectory() as temporary:
+             root = Path(temporary)
+             (root / 'migrations').mkdir()

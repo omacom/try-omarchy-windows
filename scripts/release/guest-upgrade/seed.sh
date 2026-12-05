@@ -13,6 +13,21 @@ readlink /usr/bin/omarchy-nvim-refresh > "$HOME/upgrade-nvim-link"
 # that nothing else needs; the upgrade must install it again.
 sudo pacman -Rdd --noconfirm noto-fonts-cjk
 if pacman -Q noto-fonts-cjk; then exit 1; fi
+if [[ ${NAUTILUS_DEPENDENT:-0} == 1 ]]; then
+  pacman -Q nautilus
+  mkdir -p "$HOME/upgrade-fixture"
+  cat > "$HOME/upgrade-fixture/.PKGINFO" <<'PACKAGE'
+pkgname = try-omarchy-test-file-manager-consumer
+pkgver = 1-1
+pkgdesc = Upgrade test dependency on Nautilus
+arch = any
+size = 0
+depend = nautilus
+PACKAGE
+  archive="$HOME/upgrade-fixture/try-omarchy-test-file-manager-consumer-1-1-any.pkg.tar.zst"
+  bsdtar -caf "$archive" -C "$HOME/upgrade-fixture" .PKGINFO
+  sudo pacman -U --noconfirm "$archive"
+fi
 pacman -Qqe > "$HOME/upgrade-packages-before.txt"
 # A personal input override that the pinch migration must keep.
 printf '\n-- upgrade preservation fixture\nhl.config({ input = { repeat_rate = 40 } })\n' >> "$HOME/.config/hypr/input.lua"

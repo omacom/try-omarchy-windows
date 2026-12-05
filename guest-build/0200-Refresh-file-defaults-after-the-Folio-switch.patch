@@ -1,0 +1,97 @@
+From 45514731e0e4078ba97a793554e2143401384218 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 17:47:19 -0500
+Subject: [PATCH] Refresh file defaults after the Folio switch
+
+---
+ guest/fragments/folio-cleanup.append.sh       |  3 +++
+ guest/scripts/sync-omarchy-system-files       |  8 +++++++-
+ guest/tests/test_sync_omarchy_system_files.py | 18 ++++++++++++++++--
+ 3 files changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/guest/fragments/folio-cleanup.append.sh b/guest/fragments/folio-cleanup.append.sh
+index 1de9c80..a338667 100644
+--- a/guest/fragments/folio-cleanup.append.sh
++++ b/guest/fragments/folio-cleanup.append.sh
+@@ -1,3 +1,6 @@
++# Publish the new system file associations only after Folio installed.
++sudo /usr/lib/try-omarchy/sync-omarchy-system-files
++
+ # Remove only the old Try Omarchy extension, after Folio has replaced Nautilus.
+ extension=/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+ if ! pacman -Qq nautilus-python >/dev/null 2>&1 &&
+diff --git a/guest/scripts/sync-omarchy-system-files b/guest/scripts/sync-omarchy-system-files
+index 75ca0cd..d0dbf78 100755
+--- a/guest/scripts/sync-omarchy-system-files
++++ b/guest/scripts/sync-omarchy-system-files
+@@ -2,7 +2,7 @@
+ # Bring Omarchy's files outside /usr/share/omarchy up to the runtime package
+ # that was just installed. The image places them where Omarchy's own package
+ # would, but no package owns them, so a runtime update alone leaves an existing
+-# disk with the previous release's icon font, fontconfig rules and user units
++# disk with the previous release's icon font, file associations and user units
+ # while a fresh image has the new ones. The runtime package runs this after
+ # every install and upgrade, so both end up with the same files.
+ #
+@@ -86,6 +86,12 @@ fi
+ place_tree "$omarchy/systemd/user" /usr/lib/systemd/user
+ place_tree "$omarchy/systemd/user@.service.d" /usr/lib/systemd/system/user@.service.d
+ 
++# Until the file-manager migration installs Folio, the old default must
++# still open Nautilus. The migration runs this sync again after the switch.
++if pacman -Qq folio >/dev/null 2>&1; then
++  place "$omarchy/applications/mimeapps.list" /usr/share/applications/mimeapps.list || true
++fi
++
+ fastfetch=$root/etc/fastfetch/config.jsonc
+ if [[ -f $etc_copies/fastfetch/config.jsonc ]]; then
+   current=""
+diff --git a/guest/tests/test_sync_omarchy_system_files.py b/guest/tests/test_sync_omarchy_system_files.py
+index 927bda5..c452a9c 100644
+--- a/guest/tests/test_sync_omarchy_system_files.py
++++ b/guest/tests/test_sync_omarchy_system_files.py
+@@ -28,13 +28,18 @@ class SyncOmarchySystemFilesTests(unittest.TestCase):
+         self.write(self.root / 'usr/lib/systemd/user/omarchy-fcitx5.service', 'unit 4.0.4\n')
+         self.write(self.root / 'usr/lib/systemd/user/omarchy-windows-audio-bridge.service', 'guest unit\n')
+         self.write(self.root / 'usr/lib/systemd/system/user@.service.d/faster-shutdown.conf', 'shutdown\n')
++        self.write(self.default / 'applications/mimeapps.list', 'inode/directory=folio.desktop\n')
++        self.write(self.root / 'usr/share/applications/mimeapps.list', 'inode/directory=org.gnome.Nautilus.desktop\n')
++        self.folio = base / 'folio-installed'
++        self.folio.touch()
+         self.bin = base / 'bin'
+         self.bin.mkdir()
+         self.owned = base / 'owned'
+         self.owned.write_text('')
+         self.queries = base / 'queries'
+         # Fake ownership: -Qqo succeeds only for system paths listed in OWNED.
+-        self.fake('pacman', '[[ $1 == -Qqo && $2 == -- ]] || exit 2\n'
++        self.fake('pacman', 'if [[ $1 == -Qq && $2 == folio ]]; then [[ -f $FOLIO ]]; exit; fi\n'
++                  '[[ $1 == -Qqo && $2 == -- ]] || exit 2\n'
+                   'printf "%s\\n" "$3" >>"$QUERIES"\n'
+                   'grep -qxF -- "$3" "$OWNED"')
+ 
+@@ -50,7 +55,7 @@ class SyncOmarchySystemFilesTests(unittest.TestCase):
+     def run_sync(self):
+         environment = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
+                            TRY_OMARCHY_SYNC_ROOT=str(self.root), OWNED=str(self.owned),
+-                           QUERIES=str(self.queries))
++                           QUERIES=str(self.queries), FOLIO=str(self.folio))
+         return subprocess.run(['bash', str(SYNC)], env=environment, text=True,
+                               capture_output=True, timeout=30)
+ 
+@@ -72,6 +77,15 @@ class SyncOmarchySystemFilesTests(unittest.TestCase):
+         self.assertEqual(mode, 0o644)
+         self.assertIn('Updated /usr/share/fonts/omarchy/omarchy.ttf', result.stdout)
+ 
++    def test_updates_default_associations_only_after_folio_installs(self):
++        self.folio.unlink()
++        target = '/usr/share/applications/mimeapps.list'
++        self.assertEqual(self.run_sync().returncode, 0)
++        self.assertEqual(self.text(target), 'inode/directory=org.gnome.Nautilus.desktop\n')
++        self.folio.touch()
++        self.assertEqual(self.run_sync().returncode, 0)
++        self.assertEqual(self.text(target), 'inode/directory=folio.desktop\n')
++
+     def test_second_run_changes_nothing_and_queries_nothing(self):
+         self.assertEqual(self.run_sync().returncode, 0)
+         self.queries.write_text('')

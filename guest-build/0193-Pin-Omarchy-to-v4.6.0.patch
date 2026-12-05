@@ -1,0 +1,33 @@
+From 4fad62cbd9f3b23516de7fc93a2c239cf7784c6d Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 16:45:33 -0500
+Subject: [PATCH] Pin Omarchy to v4.6.0
+
+---
+ guest/spec.json | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/guest/spec.json b/guest/spec.json
+index 3a18000..e389125 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -23,14 +23,14 @@
+   },
+   "upstream": {
+     "repository": "https://github.com/omacom/omarchy",
+-    "commit": "ac2690cd7be4f47e4a255f5e2e78d904d436b068",
+-    "tree": "43fbdfc8e861ea5a2d9864e9c7cad279da98e974",
+-    "treeSha256": "97b54094f89882d7e9990c9728770c1a6aa9d20452e3bc632964d67153e8ba63",
+-    "version": "4.5.0",
++    "commit": "1b37ae97a9c2f52ed8ad156182f6b6505175d10e",
++    "tree": "d13d094c3d222e1f18609446f40f5067be9b8d01",
++    "treeSha256": "3deaa420f3c4c4be48d3d3a63c6c8ee283ae6677e2300f5c3033a327579ca20f",
++    "version": "4.6.0",
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+-    "packageRelease": 17,
++    "packageRelease": 1,
+     "integrationDepends": [
+       "disktree-bin",
+       "fcitx5",
