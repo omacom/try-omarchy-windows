@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -62,13 +63,37 @@ func TestTaskbarIdentityMatchesLegacyPinTargets(t *testing.T) {
 	stable := filepath.Join(dir, stableLauncherName)
 	current := filepath.Join(root, "Downloads", stableLauncherName)
 	foreign := filepath.Join(root, "Another install", stableLauncherName)
-	for _, path := range []string{stable, current, foreign} {
+	download := filepath.Join(root, "Downloads", "TryOmarchy (1).exe")
+	missing := filepath.Join(root, "Downloads", "missing.exe")
+	for _, path := range []string{stable, current, foreign, download} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("launcher"), 0o600); err != nil {
+	}
+	// The Windows test binary includes the same version resource as the launcher.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{stable, current, download} {
+		if err := os.WriteFile(path, launcher, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	cmd, err := exec.LookPath("cmd.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.ReadFile(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(foreign, exe, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -80,17 +105,22 @@ func TestTaskbarIdentityMatchesLegacyPinTargets(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, link, args, id, installDir string
-		want                             bool
+		afterUpdate, want                bool
 	}{
-		{"stable target", stable, "", legacyTaskbarAppID, dir, true},
-		{"current download with explicit data dir", current, `-dir "` + dir + `" -start`, legacyTaskbarAppID, dir, true},
-		{"current download with default data dir", current, "", legacyTaskbarAppID, filepath.Join(root, defaultDataDirectoryName), true},
-		{"current download defaults elsewhere", current, "", legacyTaskbarAppID, dir, false},
-		{"current download starts another install", current, `-dir "` + filepath.Dir(foreign) + `"`, legacyTaskbarAppID, dir, false},
-		{"current download has an empty explicit dir", current, `--dir=""`, legacyTaskbarAppID, filepath.Join(root, defaultDataDirectoryName), false},
-		{"other executable", foreign, "", legacyTaskbarAppID, dir, false},
-		{"implicit pin", stable, "", "", dir, false},
-		{"current ID pin", stable, "", taskbarAppID, dir, false},
+		{"stable target", stable, "", legacyTaskbarAppID, dir, false, true},
+		{"current download with explicit data dir", current, `-dir "` + dir + `" -start`, legacyTaskbarAppID, dir, false, true},
+		{"current download with default data dir", current, "", legacyTaskbarAppID, filepath.Join(root, defaultDataDirectoryName), false, true},
+		{"current download defaults elsewhere", current, "", legacyTaskbarAppID, dir, false, false},
+		{"current download starts another install", current, `-dir "` + filepath.Dir(foreign) + `"`, legacyTaskbarAppID, dir, false, false},
+		{"current download has an empty explicit dir", current, `--dir=""`, legacyTaskbarAppID, filepath.Join(root, defaultDataDirectoryName), false, false},
+		{"updated stable launcher with download pin", download, `-dir "` + dir + `" -start`, legacyTaskbarAppID, dir, true, true},
+		{"updated stable launcher with default download pin", download, "", legacyTaskbarAppID, filepath.Join(root, defaultDataDirectoryName), true, true},
+		{"updated stable launcher with other installation pin", download, `-dir "` + filepath.Dir(foreign) + `"`, legacyTaskbarAppID, dir, true, false},
+		{"updated stable launcher with foreign pin", foreign, `-dir "` + dir + `"`, legacyTaskbarAppID, dir, true, false},
+		{"updated stable launcher with missing pin target", missing, `-dir "` + dir + `"`, legacyTaskbarAppID, dir, true, false},
+		{"updated stable launcher with new ID download pin", download, `-dir "` + dir + `"`, taskbarAppID, dir, true, false},
+		{"implicit pin", stable, "", "", dir, false, false},
+		{"current ID pin", stable, "", taskbarAppID, dir, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			folder := t.TempDir()
@@ -101,7 +131,11 @@ func TestTaskbarIdentityMatchesLegacyPinTargets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := hasLegacyTaskbarPin(folder, entries, tc.installDir, stable, current); got != tc.want {
+			running := current
+			if tc.afterUpdate {
+				running = stable
+			}
+			if got := hasLegacyTaskbarPin(folder, entries, tc.installDir, stable, running); got != tc.want {
 				t.Fatalf("matching legacy pin = %t, want %t", got, tc.want)
 			}
 		})
