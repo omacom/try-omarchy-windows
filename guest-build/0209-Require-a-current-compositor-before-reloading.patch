@@ -5,12 +5,12 @@ Subject: [PATCH] Keep the upgrade guard paused when a compositor cannot be
  identified
 
 ---
- .../hooks/00-try-omarchy-live-update.hook     |  1 -
- .../usr/local/lib/try-omarchy/live-update     | 69 +++++++-------
- .../defer-replaced-hyprland-reload.patch      |  3 +
- guest/spec.json                               |  4 +-
- guest/tests/test_live_update.py               | 92 ++++++++++++++-----
- 5 files changed, 112 insertions(+), 57 deletions(-)
+ .../hooks/00-try-omarchy-live-update.hook     |   1 -
+ .../usr/local/lib/try-omarchy/live-update     |  69 ++++++------
+ .../defer-replaced-hyprland-reload.patch      |   3 +
+ guest/spec.json                               |   4 +-
+ guest/tests/test_live_update.py               | 106 ++++++++++++++----
+ 5 files changed, 126 insertions(+), 57 deletions(-)
 
 diff --git a/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook b/guest/factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook
 index c6fd6db..a1a1ef5 100644
@@ -180,7 +180,7 @@ index d7be4ce..2560886 100644
          ]
        }
 diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
-index 3e46689..c7c5777 100644
+index 3e46689..11a790e 100644
 --- a/guest/tests/test_live_update.py
 +++ b/guest/tests/test_live_update.py
 @@ -23,14 +23,14 @@ class LiveUpdateTests(unittest.TestCase):
@@ -222,7 +222,7 @@ index 3e46689..c7c5777 100644
                  live.restore(saved)
  
              self.assertEqual(reloads, ['unchanged'])
-@@ -73,12 +77,58 @@ class LiveUpdateTests(unittest.TestCase):
+@@ -73,12 +77,72 @@ class LiveUpdateTests(unittest.TestCase):
  
      def test_only_inspects_proc_for_a_valid_instance_pid(self):
          session = ['alice', '/run/user/1000', 'one', False]
@@ -282,10 +282,24 @@ index 3e46689..c7c5777 100644
 +            sessions.assert_not_called()
 +            restore.assert_called_once()
 +            self.assertTrue((state / 'done').exists())
++
++    def test_unreadable_state_after_ready_restarts_without_restoring(self):
++        with tempfile.TemporaryDirectory() as directory:
++            state = Path(directory)
++            (state / 'sessions.json').touch()
++            (state / 'ready').touch()
++            with (
++                patch.object(Path, 'read_text', side_effect=OSError('cannot read saved sessions')),
++                patch.object(live, 'restore') as restore,
++            ):
++                with self.assertRaisesRegex(OSError, 'cannot read saved sessions'):
++                    live.watch(99, 'start', state)
++            restore.assert_not_called()
++            self.assertFalse((state / 'done').exists())
  
      def test_partial_setup_failure_restores(self):
          saved = [['alice', '/run/user/1000', 'one', 0], ['alice', '/run/user/1000', 'two', 1]]
-@@ -153,19 +203,19 @@ class LiveUpdateTests(unittest.TestCase):
+@@ -153,19 +217,19 @@ class LiveUpdateTests(unittest.TestCase):
              live.main()
          run.assert_not_called()
  
@@ -309,7 +323,7 @@ index 3e46689..c7c5777 100644
          for previous in [False, True]:
              with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
                  saved = [['alice', directory, 'one', previous], ['alice', directory, 'two', not previous]]
-@@ -189,14 +239,14 @@ class LiveUpdateTests(unittest.TestCase):
+@@ -189,14 +253,14 @@ class LiveUpdateTests(unittest.TestCase):
  
                  state = Path(directory) / '99-start'
                  output = io.StringIO()
@@ -327,7 +341,7 @@ index 3e46689..c7c5777 100644
          for previous in [False, True]:
              with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
                  state = Path(directory) / '99-start'
-@@ -216,7 +266,7 @@ class LiveUpdateTests(unittest.TestCase):
+@@ -216,7 +280,7 @@ class LiveUpdateTests(unittest.TestCase):
  
                  output = io.StringIO()
                  with patch.object(live, 'STATE', Path(directory)), patch.object(live, 'transaction', return_value=(99, 'start')), patch.object(live, 'sessions', return_value=[['alice', directory, 'one', previous]]), patch.object(live, 'run', side_effect=launch), patch.object(live, 'wait', side_effect=wait), patch.object(live.sys, 'argv', ['helper', 'pre']), contextlib.redirect_stderr(output):
@@ -336,7 +350,7 @@ index 3e46689..c7c5777 100644
                  self.assertEqual(values, [previous])
                  self.assertEqual(calls, [('ready', 5), ('done', 30)])
                  self.assertIn('timed out', output.getvalue())
-@@ -249,19 +299,19 @@ class LiveUpdateTests(unittest.TestCase):
+@@ -249,19 +313,19 @@ class LiveUpdateTests(unittest.TestCase):
              self.assertTrue((state / 'finish').exists())
              self.assertIn('restore IPC failed', output.getvalue())
  
