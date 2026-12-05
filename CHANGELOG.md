@@ -1,15 +1,34 @@
 # Changelog
 
-## Unreleased
+## v0.17.0 - 2026-12-05
 
-- The guest now ships Omarchy 4.6.0, including Folio Files, Omaview and
-  the native screensaver. New guests use Chrome, and both new and upgraded
-  guests get live theme backgrounds. Existing installs get 4.6 through **Update > Omarchy**
-  after starting with the new launcher.
+- The guest now ships Omarchy 4.6.0, including Folio Files, Omaview, Game
+  Vibes, the display and agents panels, themed app icons and the native
+  screensaver. New guests use Chrome, and both new and upgraded guests get live
+  theme backgrounds. Existing installs get 4.6 through **Update > Omarchy**
+  after starting with the new launcher (#440).
 - Files in the shared folder can open in their Windows app. In Folio, open
   the pinned Windows share and right-click a file to choose **Open in Windows**.
   You can also run `open-in-windows FILE` in a terminal. Windows checks the file
-  type against **Try Omarchy Settings > Apps** (#375).
+  type against **Try Omarchy Settings > Apps** (#436, #440, #375).
+- A scale or rotation chosen in Omarchy's display panel, or with the scale
+  shortcut, applies to the Omarchy window and keeps the window's size, with one
+  display or several. The scale shortcut used to switch Omarchy to a size that
+  did not match the window. A scale has to divide the window's size evenly;
+  when it does not, Omarchy says so and applies the choice at the next size
+  that fits, which full screen usually does. The panel's resolution choice is
+  hidden because the window sets the resolution (#440, #441).
+- Switching to or from full screen keeps the picture up. The window went black
+  for about five seconds each way while Omarchy caught up with the new size.
+  The runtime now sends the new size at once and holds the last frame until the
+  matching one arrives, and the desktop wallpaper stays visible while it
+  reloads (#439).
+- When the launcher is closed from Task Manager or crashes, Omarchy shuts down
+  by itself. The runtime used to stop a few seconds later without a shutdown,
+  sometimes with a crash report. It now asks Omarchy to shut down and waits;
+  if Omarchy has not answered after 90 seconds it saves the disk and quits.
+  The next start offers snapshot recovery only when Omarchy did not shut down
+  cleanly (#439).
 
 ## v0.16.0 - 2026-11-28
 

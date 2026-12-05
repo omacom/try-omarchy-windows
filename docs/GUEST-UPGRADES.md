@@ -218,8 +218,10 @@ still offers refresh rates advertised for the active size. Display sync uses the
 nearest valid scale for those dimensions when Hyprland cannot use the exact
 saved scale. The panel's position and rotation still apply. A scale that does
 not fit the current window is saved and applies once the window size allows
-it. After a scale or rotation change the display keeps following the window
-size, even when display sync cannot read the user's monitor config.
+it. After a scale or rotation change a single display keeps following the
+window size, even when display sync cannot read the user's monitor config.
+With two or more displays and an unreadable config, display sync leaves every
+output alone.
 
 Fresh and upgraded disks use Omarchy's signed theme backgrounds and live
 loops. Both paths install the UWSM environment that puts the agent account
