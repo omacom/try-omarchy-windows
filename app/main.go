@@ -434,11 +434,10 @@ func main() {
 			return
 		}
 	}
-	// Start Windows branding before the launcher menu or boot splash. Only a
-	// standard installation has a stable shortcut target we can verify.
+	// Start Windows branding before the launcher menu or boot splash.
 	appID := taskbarAppID
 	if !cfg.portable {
-		appID = installationTaskbarAppID(filepath.Join(cfg.dir, stableLauncherName))
+		appID = installationTaskbarAppID(cfg.dir)
 	}
 	setProcessTaskbarIdentity(appID)
 	if validUninstallState(cfg.dir) && !*uninstall && *recoveryAction != "uninstall" {
@@ -995,7 +994,7 @@ func main() {
 	// payload and defeat portability. The USB launcher remains the entrypoint.
 	var taskbarTarget string
 	if !cfg.portable {
-		taskbarTarget = offerLauncherShortcuts(cfg.dir)
+		taskbarTarget = offerLauncherShortcuts(cfg.dir, appID)
 	}
 	if finishSetupCancellation(cfg, checkSetupCancelled()) {
 		return

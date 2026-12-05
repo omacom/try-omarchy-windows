@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"unsafe"
@@ -80,7 +81,11 @@ func (launch taskbarLaunch) command(target string) string {
 	if launch.portable {
 		return command + " -portable"
 	}
-	if args := shortcutArguments(launch.dir); args != "" {
+	dir := launch.dir
+	if absolute, err := filepath.Abs(dir); err == nil {
+		dir = absolute
+	}
+	if args := shortcutArguments(dir); args != "" {
 		return command + " " + args
 	}
 	return command
@@ -117,14 +122,7 @@ func setTaskbarIdentity(hwnd uintptr, launch taskbarLaunch) {
 	}
 	defer comCall(ps, 2) // Release
 	set := func(pid uint32, text string) {
-		u, _ := syscall.UTF16PtrFromString(text)
-		var value propVariant
-		value.vt = vtLpwstr
-		*(*uintptr)(unsafe.Pointer(&value.val[0])) = uintptr(unsafe.Pointer(u))
-		key := propertyKey{appUserModelFmtid, pid}
-		hr := comCall(ps, 6, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&value))) // SetValue
-		runtime.KeepAlive(u)
-		if int32(hr) < 0 {
+		if hr := setAppModelString(ps, pid, text); int32(hr) < 0 {
 			logf("taskbar identity: property %d HRESULT %#x", pid, uint32(hr))
 		}
 	}
@@ -138,4 +136,15 @@ func setTaskbarIdentity(hwnd uintptr, launch taskbarLaunch) {
 	set(pidAppUserModelID, launch.appID)
 
 	logf("taskbar identity %s set on window %#x", launch.appID, hwnd)
+}
+
+func setAppModelString(ps uintptr, pid uint32, text string) uintptr {
+	u, _ := syscall.UTF16PtrFromString(text)
+	var value propVariant
+	value.vt = vtLpwstr
+	*(*uintptr)(unsafe.Pointer(&value.val[0])) = uintptr(unsafe.Pointer(u))
+	key := propertyKey{appUserModelFmtid, pid}
+	hr := comCall(ps, 6, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&value))) // SetValue
+	runtime.KeepAlive(u)
+	return hr
 }

@@ -3,6 +3,8 @@
 package main
 
 import (
+	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,10 +26,12 @@ const legacyTaskbarAppID = "SouthForge.TryOmarchy"
 // Existing pins with the previous explicit ID keep that group. Windows can
 // merge a pin into the new group after a property edit yet fail to relaunch
 // it. Leave the link and Explorer's pin state alone.
-func installationTaskbarAppID(target string) string {
-	if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
-		return taskbarAppID
+func installationTaskbarAppID(dir string) string {
+	stable := filepath.Join(dir, stableLauncherName)
+	if info, err := os.Stat(stable); err != nil || !info.Mode().IsRegular() {
+		stable = ""
 	}
+	current, _ := os.Executable()
 	var path *uint16
 	hr, _, _ := procSHGetKnownFolder.Call(uintptr(unsafe.Pointer(&folderIDUserPinned)), 0, 0, uintptr(unsafe.Pointer(&path)))
 	if int32(hr) < 0 || path == nil {
@@ -47,13 +51,13 @@ func installationTaskbarAppID(target string) string {
 	} else if uint32(hr) != 0x80010106 { // An existing MTA is also usable.
 		return taskbarAppID
 	}
-	if hasLegacyTaskbarPin(folder, entries, target) {
+	if hasLegacyTaskbarPin(folder, entries, dir, stable, current) {
 		return legacyTaskbarAppID
 	}
 	return taskbarAppID
 }
 
-func hasLegacyTaskbarPin(folder string, entries []os.DirEntry, target string) bool {
+func hasLegacyTaskbarPin(folder string, entries []os.DirEntry, dir, stable, current string) bool {
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() || !strings.EqualFold(filepath.Ext(entry.Name()), ".lnk") {
 			continue
@@ -62,12 +66,52 @@ func hasLegacyTaskbarPin(folder string, entries []os.DirEntry, target string) bo
 		if shortcutAppID(path) != legacyTaskbarAppID {
 			continue
 		}
-		linkTarget, _, err := readShellLink(path)
-		if err == nil && sameShortcutTarget(linkTarget, target) {
+		target, arguments, err := readShellLink(path)
+		if err != nil {
+			continue
+		}
+		if stable != "" && sameShortcutTarget(target, stable) {
+			return true
+		}
+		// The old release also used the running executable in pin metadata.
+		// A download can start several installations, so verify where this
+		// shortcut would launch before letting it choose the group.
+		if current != "" && sameShortcutTarget(target, current) && pinnedDownloadStartsIn(arguments, dir) {
 			return true
 		}
 	}
 	return false
+}
+
+func pinnedDownloadStartsIn(arguments, dir string) bool {
+	command, err := syscall.UTF16PtrFromString(`"TryOmarchy.exe" ` + arguments)
+	if err != nil {
+		return false
+	}
+	var count int32
+	argv, err := syscall.CommandLineToArgv(command, &count)
+	if err != nil {
+		return false
+	}
+	defer syscall.LocalFree(syscall.Handle(uintptr(unsafe.Pointer(argv))))
+	if count < 1 || int(count) > len(argv) {
+		return false
+	}
+	args := make([]string, 0, count-1)
+	for _, arg := range argv[1:count] {
+		args = append(args, syscall.UTF16ToString(arg[:]))
+	}
+	flags := flag.NewFlagSet("taskbar shortcut", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	defaultDir := defaultDataDirectory()
+	selected, _, _ := resolveStandardDataDirectory(defaultDir, defaultDir, false, false, nil)
+	requested := flags.String("dir", selected, "")
+	flags.Bool("start", false, "")
+	flags.Bool("launcher", false, "")
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
+		return false
+	}
+	return filepath.IsAbs(*requested) && sameShortcutTarget(*requested, dir)
 }
 
 func shortcutAppID(path string) string {
