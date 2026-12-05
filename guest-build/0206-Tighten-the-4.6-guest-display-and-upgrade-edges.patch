@@ -1,6 +1,6 @@
-From 6b95721bbddeb4e2d660461f6ec6951cac04b21f Mon Sep 17 00:00:00 2001
+From f34f428dbb08d4ff741edfb6b232655ae7b28add Mon Sep 17 00:00:00 2001
 From: Try Omarchy Release <actions@users.noreply.github.com>
-Date: Fri, 4 Dec 2026 22:17:29 -0500
+Date: Fri, 4 Dec 2026 22:19:48 -0500
 Subject: [PATCH] Tighten the 4.6 guest display and upgrade edges
 
 ---
@@ -8,8 +8,8 @@ Subject: [PATCH] Tighten the 4.6 guest display and upgrade edges
  guest/fragments/monitor-scale-failure.sh      |   4 +
  .../usr/local/bin/omarchy-native-display-sync |  30 ++-
  guest/scripts/finalize-rootfs.sh              |   3 +-
- guest/scripts/materialize-omarchy.sh          |  77 ++++---
- guest/scripts/patch-monitor-scales.py         |  35 ++++
+ guest/scripts/materialize-omarchy.sh          |  74 ++++--
+ guest/scripts/patch-monitor-scales.py         |  35 +++
  guest/scripts/sync-omarchy-system-files       |  26 ++-
  guest/tests/test_aquamarine_contract.py       |   2 +-
  guest/tests/test_battery_details.py           |   2 +-
@@ -25,11 +25,12 @@ Subject: [PATCH] Tighten the 4.6 guest display and upgrade edges
  guest/tests/test_qt612_palette.py             |   2 +-
  guest/tests/test_refresh_pacman.py            |   2 +-
  guest/tests/test_snapper_guest.py             |   2 +-
+ guest/tests/test_sync_omarchy_system_files.py |   3 +-
  guest/tests/test_url_schemes.py               |   2 +-
  guest/tests/test_windows_volume_sync.py       |   2 +-
- guest/tests/verify-materialized.py            | 192 +++++++++++++++++-
+ guest/tests/verify-materialized.py            | 210 +++++++++++++++++-
  guest/tests/verify.py                         |   2 +-
- 25 files changed, 360 insertions(+), 55 deletions(-)
+ 26 files changed, 380 insertions(+), 53 deletions(-)
  create mode 100644 guest/fragments/monitor-scale-failure.sh
  create mode 100755 guest/scripts/patch-monitor-scales.py
 
@@ -132,7 +133,7 @@ index a4605de..4ff1d07 100755
  
  # Fail the build if DKMS or networking modules were not packaged for this kernel.
 diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
-index 7c01c4e..5cf62b9 100755
+index 7c01c4e..da626ec 100755
 --- a/guest/scripts/materialize-omarchy.sh
 +++ b/guest/scripts/materialize-omarchy.sh
 @@ -347,31 +347,60 @@ if [[ $output == Virtual-* ]]; then
@@ -216,14 +217,11 @@ index 7c01c4e..5cf62b9 100755
  
  # Sync the repository metadata before deciding whether an update would
  # replace the Windows cursor/display rebuild with another pkgrel.
-@@ -452,9 +481,11 @@ ln -sfn /usr/share/omarchy "$root/etc/skel/.local/share/omarchy"
- sed 's/^inode\/directory=folio.desktop$/inode\/directory=org.gnome.Nautilus.desktop/' \
-   "$omarchy_root/default/applications/mimeapps.list" \
-   >"$omarchy_root/default/applications/mimeapps-nautilus.list"
--fastfetch_digest=$(sha256sum "$source_dir/etc/fastfetch/config.jsonc" | cut -d' ' -f1)
--grep -qxF "  $fastfetch_digest" "$guest_dir/scripts/sync-omarchy-system-files" ||
--  fail "add Omarchy's fastfetch layout $fastfetch_digest to sync-omarchy-system-files"
-+for shipped_default in etc/fastfetch/config.jsonc etc/profile.d/omarchy.sh default/systemd/faster-shutdown.conf; do
+@@ -455,6 +484,11 @@ sed 's/^inode\/directory=folio.desktop$/inode\/directory=org.gnome.Nautilus.desk
+ fastfetch_digest=$(sha256sum "$source_dir/etc/fastfetch/config.jsonc" | cut -d' ' -f1)
+ grep -qxF "  $fastfetch_digest" "$guest_dir/scripts/sync-omarchy-system-files" ||
+   fail "add Omarchy's fastfetch layout $fastfetch_digest to sync-omarchy-system-files"
++for shipped_default in etc/profile.d/omarchy.sh default/systemd/faster-shutdown.conf; do
 +  digest=$(sha256sum "$source_dir/$shipped_default" | cut -d' ' -f1)
 +  grep -qxF "  $digest" "$guest_dir/scripts/sync-omarchy-system-files" ||
 +    fail "add Omarchy's $shipped_default digest $digest to sync-omarchy-system-files"
@@ -500,6 +498,20 @@ index 7950b0e..6eadde7 100644
 -        self.assertIn('compat_revision=80', finalizer)
 +        self.assertIn('compat_revision=82', finalizer)
          self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 1)
+diff --git a/guest/tests/test_sync_omarchy_system_files.py b/guest/tests/test_sync_omarchy_system_files.py
+index b77fffb..f35b5bd 100644
+--- a/guest/tests/test_sync_omarchy_system_files.py
++++ b/guest/tests/test_sync_omarchy_system_files.py
+@@ -185,7 +185,8 @@ class SyncOmarchySystemFilesTests(unittest.TestCase):
+         self.assertEqual(lines, ['  ' + OMARCHY_4_0_4_FASTFETCH])
+ 
+     def test_shipped_fastfetch_hashes_are_well_formed(self):
+-        hashes = [line.strip() for line in SYNC.read_text().splitlines()
++        shipped = SYNC.read_text().split('fastfetch_shipped=(', 1)[1].split(')', 1)[0]
++        hashes = [line.strip() for line in shipped.splitlines()
+                   if len(line.strip()) == 64 and all(c in '0123456789abcdef' for c in line.strip())]
+         self.assertEqual(len(hashes), 8)
+         self.assertEqual(len(set(hashes)), 8)
 diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
 index 2726eb9..aca298e 100644
 --- a/guest/tests/test_url_schemes.py
@@ -527,7 +539,7 @@ index 3bd82d0..b9f6005 100644
  
  
 diff --git a/guest/tests/verify-materialized.py b/guest/tests/verify-materialized.py
-index d3f7bbf..21c323d 100644
+index d3f7bbf..b589e88 100644
 --- a/guest/tests/verify-materialized.py
 +++ b/guest/tests/verify-materialized.py
 @@ -169,7 +169,7 @@ export -f install find rm
@@ -693,7 +705,7 @@ index d3f7bbf..21c323d 100644
      def test_materialize_rejects_an_upstream_files_launcher_that_changed(self):
          source = self.scratch / "source"
          shutil.copytree(SOURCE, source, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-@@ -311,10 +408,93 @@ esac
+@@ -311,10 +408,111 @@ esac
                                   "--source", str(source), "--skip-git-check", status=1)
          self.assertIn("Omarchy's Files launcher changed", result.stderr)
  
@@ -706,6 +718,24 @@ index d3f7bbf..21c323d 100644
 +                                capture_output=True, timeout=15)
 +        self.assertEqual(result.returncode, 0, result.stderr)
 +        return json.loads(result.stdout)
++
++    def test_scale_patcher_refuses_changed_upstream_algorithms(self):
++        patcher = GUEST / "scripts/patch-monitor-scales.py"
++        for changed in ("shell", "panel"):
++            with self.subTest(changed=changed):
++                scale = self.scratch / "scale"
++                model = self.scratch / "Model.js"
++                scale.write_bytes((SOURCE / "bin/omarchy-hyprland-monitor-scaling").read_bytes())
++                model.write_bytes((SOURCE / "shell/plugins/panels/monitor/Model.js").read_bytes())
++                target, marker = ((scale, "while (g % k != 0) k++") if changed == "shell" else
++                                  (model, "while (divisor % scaleUnits !== 0) scaleUnits++"))
++                before = target.read_text()
++                self.assertIn(marker, before)
++                target.write_text(before.replace(marker, "/* upstream rewrote this search */", 1))
++                result = subprocess.run([sys.executable, str(patcher), str(scale), str(model)],
++                                        capture_output=True, text=True, timeout=10)
++                self.assertNotEqual(result.returncode, 0)
++                self.assertIn("clean scale search changed", result.stderr)
 +
 +    def test_panel_and_hotkey_choose_the_nearest_live_scale(self):
 +        values = self.run_panel_js("""
