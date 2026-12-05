@@ -1,14 +1,14 @@
-From 7cd2b7fcf51e2378870e742d6e98cf902b5d6757 Mon Sep 17 00:00:00 2001
+From 6b95721bbddeb4e2d660461f6ec6951cac04b21f Mon Sep 17 00:00:00 2001
 From: Try Omarchy Release <actions@users.noreply.github.com>
-Date: Fri, 4 Dec 2026 22:16:54 -0500
+Date: Fri, 4 Dec 2026 22:17:29 -0500
 Subject: [PATCH] Tighten the 4.6 guest display and upgrade edges
 
 ---
  guest/fragments/folio-cleanup.append.sh       |  14 +-
  guest/fragments/monitor-scale-failure.sh      |   4 +
- .../usr/local/bin/omarchy-native-display-sync |  30 +++-
+ .../usr/local/bin/omarchy-native-display-sync |  30 ++-
  guest/scripts/finalize-rootfs.sh              |   3 +-
- guest/scripts/materialize-omarchy.sh          |  77 +++++---
+ guest/scripts/materialize-omarchy.sh          |  77 ++++---
  guest/scripts/patch-monitor-scales.py         |  35 ++++
  guest/scripts/sync-omarchy-system-files       |  26 ++-
  guest/tests/test_aquamarine_contract.py       |   2 +-
@@ -27,9 +27,9 @@ Subject: [PATCH] Tighten the 4.6 guest display and upgrade edges
  guest/tests/test_snapper_guest.py             |   2 +-
  guest/tests/test_url_schemes.py               |   2 +-
  guest/tests/test_windows_volume_sync.py       |   2 +-
- guest/tests/verify-materialized.py            | 169 +++++++++++++++++-
+ guest/tests/verify-materialized.py            | 192 +++++++++++++++++-
  guest/tests/verify.py                         |   2 +-
- 25 files changed, 339 insertions(+), 53 deletions(-)
+ 25 files changed, 360 insertions(+), 55 deletions(-)
  create mode 100644 guest/fragments/monitor-scale-failure.sh
  create mode 100755 guest/scripts/patch-monitor-scales.py
 
@@ -527,7 +527,7 @@ index 3bd82d0..b9f6005 100644
  
  
 diff --git a/guest/tests/verify-materialized.py b/guest/tests/verify-materialized.py
-index d3f7bbf..656bebd 100644
+index d3f7bbf..21c323d 100644
 --- a/guest/tests/verify-materialized.py
 +++ b/guest/tests/verify-materialized.py
 @@ -169,7 +169,7 @@ export -f install find rm
@@ -693,7 +693,7 @@ index d3f7bbf..656bebd 100644
      def test_materialize_rejects_an_upstream_files_launcher_that_changed(self):
          source = self.scratch / "source"
          shutil.copytree(SOURCE, source, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-@@ -311,11 +408,75 @@ esac
+@@ -311,10 +408,93 @@ esac
                                   "--source", str(source), "--skip-git-check", status=1)
          self.assertIn("Omarchy's Files launcher changed", result.stderr)
  
@@ -738,9 +738,30 @@ index d3f7bbf..656bebd 100644
 +
      def test_materialized_panel_leaves_window_resolution_to_windows(self):
          panel = (UPSTREAM / "shell/plugins/panels/monitor/Panel.qml").read_text()
-         self.assertIn("resolutions: !/^Virtual-[0-9]+$/.test(display.name) && resolutions.length > 1", panel)
-         self.assertIn("refreshes: Model.refreshOptions(display.availableModes, display.width, display.height)", panel)
- 
+-        self.assertIn("resolutions: !/^Virtual-[0-9]+$/.test(display.name) && resolutions.length > 1", panel)
+-        self.assertIn("refreshes: Model.refreshOptions(display.availableModes, display.width, display.height)", panel)
++        segment_body = panel.split("readonly property var segments: {", 1)[1].split(
++            "\n  }\n", 1)[0]
++        displays = self.run_panel_js("""
++const Model = {availableScales, resolutionOptions, refreshOptions, displayTitle,
++               matchingScaleIndex, displaySpecs};
++const scalePresets = [1, 1.25, 1.6, 2, 3, 4];
++const Commons = {I18n: {t: key => key, formatNumber: String}};
++const model = {
++    enabled: true, width: 1920, height: 1080, refreshRate: 60, scale: 1,
++    availableModes: ["3840x2160@60Hz", "2560x1440@60Hz", "1920x1080@60Hz", "1920x1080@75Hz"]
++};
++const displays = [{...model, name: "Virtual-1"}, {...model, name: "DP-1"}];
++const segments = (function () {""" + segment_body + """})();
++console.log(JSON.stringify(segments.map(({name, resolutions, refreshes}) => ({
++    name, resolutions, refreshes: refreshes.map(option => option.label)
++}))));
++""")
++        virtual, physical = displays
++        self.assertEqual(virtual, {"name": "Virtual-1", "resolutions": [], "refreshes": ["60", "75"]})
++        self.assertEqual(physical, {"name": "DP-1", "resolutions": ["1920x1080", "2560x1440", "3840x2160"],
++                                    "refreshes": ["60", "75"]})
++
 +    def test_upgrading_replaces_shipped_etc_defaults_and_preserves_edits(self):
 +        pairs = (
 +            ("etc/profile.d/omarchy.sh", "usr/lib/try-omarchy/omarchy-etc/profile.d/omarchy.sh",
@@ -765,10 +786,9 @@ index d3f7bbf..656bebd 100644
 +            installed.write_bytes(pristine + b"\n# edited by admin\n")
 +            self.run_script(sync)
 +            self.assertEqual(installed.read_bytes(), pristine + b"\n# edited by admin\n")
-+
+ 
      def test_all_unowned_system_defaults_materialized_on_fresh_and_upgraded_disks_match(self):
          fresh = self.scratch / "fresh"
-         (fresh / "etc/skel/.config/nvim").mkdir(parents=True)
 diff --git a/guest/tests/verify.py b/guest/tests/verify.py
 index 2401e13..acaef5f 100755
 --- a/guest/tests/verify.py
