@@ -1,16 +1,16 @@
-From 5aa3f1ed1f859c47cea8d71d10d96c2dcfcbc469 Mon Sep 17 00:00:00 2001
+From 38d9047b435b0b40e7cd3e31aec2d773d0770848 Mon Sep 17 00:00:00 2001
 From: Try Omarchy Release <actions@users.noreply.github.com>
-Date: Fri, 4 Dec 2026 22:15:02 -0500
+Date: Fri, 4 Dec 2026 22:15:45 -0500
 Subject: [PATCH] Tighten the 4.6 guest display and upgrade edges
 
 ---
- guest/fragments/folio-cleanup.append.sh       | 14 ++-
- guest/fragments/monitor-scale-failure.sh      |  4 +
- .../usr/local/bin/omarchy-native-display-sync | 30 +++++-
- guest/scripts/materialize-omarchy.sh          | 40 ++++----
- guest/scripts/patch-monitor-scales.py         | 35 +++++++
- guest/tests/verify-materialized.py            | 97 ++++++++++++++++++-
- 6 files changed, 197 insertions(+), 23 deletions(-)
+ guest/fragments/folio-cleanup.append.sh       |  14 +-
+ guest/fragments/monitor-scale-failure.sh      |   4 +
+ .../usr/local/bin/omarchy-native-display-sync |  30 ++++-
+ guest/scripts/materialize-omarchy.sh          |  62 ++++++---
+ guest/scripts/patch-monitor-scales.py         |  35 +++++
+ guest/tests/verify-materialized.py            | 122 +++++++++++++++++-
+ 6 files changed, 242 insertions(+), 25 deletions(-)
  create mode 100644 guest/fragments/monitor-scale-failure.sh
  create mode 100755 guest/scripts/patch-monitor-scales.py
 
@@ -99,10 +99,10 @@ index 81ae906..8d52442 100755
    locked apply_preferred_modes cache-panel
    exit 0
 diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
-index 7c01c4e..ea526fb 100755
+index 7c01c4e..eab2b3e 100755
 --- a/guest/scripts/materialize-omarchy.sh
 +++ b/guest/scripts/materialize-omarchy.sh
-@@ -347,32 +347,36 @@ if [[ $output == Virtual-* ]]; then
+@@ -347,31 +347,53 @@ if [[ $output == Virtual-* ]]; then
  fi
  PANEL_CACHE
  
@@ -112,13 +112,12 @@ index 7c01c4e..ea526fb 100755
 +# the preferred mode. Layout can also apply a validated modeline atomically.
  scaling="$root/usr/bin/omarchy-hyprland-monitor-scaling"
  layout="$root/usr/bin/omarchy-hyprland-monitor-layout"
++rotate="$root/usr/bin/omarchy-hyprland-monitor-rotate"
  [[ $(grep -c '^    omarchy-hyprland-monitor-layout --resized ' "$scaling") == 1 &&
     $(grep -c '^    hyprctl eval "hl.monitor' "$scaling") == 1 &&
 -   $(grep -cF 'if [[ $name == "$resized_name" && -n $resized_mode ]]; then' "$layout") == 1 &&
-+   $(grep -c '^  omarchy-hyprland-monitor-persist ' "$scaling") == 1 &&
-+   $(grep -cF '[[ -n ${7:-} && ! $7 =~' "$layout") == 1 &&
-    $(grep -c '^hyprctl eval "\$expr" >/dev/null$' "$layout") == 1 ]] ||
-   fail "Omarchy's display scaling or layout command changed"
+-   $(grep -c '^hyprctl eval "\$expr" >/dev/null$' "$layout") == 1 ]] ||
+-  fail "Omarchy's display scaling or layout command changed"
 -sed -i -e '/^    omarchy-hyprland-monitor-layout --resized /i\
 -    if [[ $active_monitor =~ ^Virtual-[0-9]+$ ]]; then mode=""; fi' \
 -  -e '/^    omarchy-hyprland-monitor-layout --resized /s/$/ || return $?/' \
@@ -134,6 +133,11 @@ index 7c01c4e..ea526fb 100755
 -    timing=""\
 -    [[ -z $resized_mode ]] || timing=", mode = \\"$resized_mode\\""' \
 -  -e 's/, mode = \\"\$resized_mode\\"\(, position\)/$timing\1/' \
++   $(grep -c '^  omarchy-hyprland-monitor-persist ' "$scaling") == 1 &&
++   $(grep -cF '[[ -n ${7:-} && ! $7 =~' "$layout") == 1 &&
++   $(grep -c '^hyprctl eval "\$expr" >/dev/null$' "$layout") == 1 &&
++   $(grep -c '^omarchy-hyprland-monitor-persist ' "$rotate") == 1 ]] ||
++  fail "Omarchy's display scaling, rotation or layout command changed"
 +sed -i -e '/^set_scale() {/e cat '"$guest_dir/fragments/monitor-scale-failure.sh" \
 +  -e '/^  omarchy-hyprland-monitor-persist /c\
 +  if [[ $active_monitor =~ ^Virtual-[0-9]+$ ]] \&\&\
@@ -149,14 +153,29 @@ index 7c01c4e..ea526fb 100755
 +modeline_pattern="^modeline ([0-9]+ ){9}[+-]hsync [+-]vsync$"\n' \
 +  -e '/\[\[ -n \${7:-} \&\& ! \$7 =~/s/ \]\] ||/ \&\& ! $7 =~ $modeline_pattern ]] ||/' \
    -e '/^hyprctl eval "\$expr" >\/dev\/null$/s/$/ || exit $?/' "$layout"
- 
++sed -i -e '/^omarchy-hyprland-monitor-persist /c\
++if [[ $active_monitor =~ ^Virtual-[0-9]+$ ]]; then\
++  refresh=$(jq -r ".refreshRate" <<<"$monitor_info")\
++  if ! mode=$(omarchy-native-display-sync --live-mode "$active_monitor" "$width" "$height" "$refresh"); then\
++    message="The Windows display mode is not ready. Try again after resizing the window."\
++    echo "$message" >\&2\
++    hyprctl notify -1 5000 "rgb(ff5555)" "$message" >/dev/null 2>\&1 || true\
++    exit 1\
++  fi\
++fi' \
++  -e '/^  omarchy-hyprland-monitor-layout --resized /s/$/ || exit $?/' \
++  -e '/^  hyprctl eval "hl.monitor/s/$/ || exit $?/' \
++  "$rotate"
++cat >>"$rotate" <<'ROTATION_SAVE'
++omarchy-hyprland-monitor-persist "$active_monitor" "$scale" "" "" "$transform"
++ROTATION_SAVE
++
 +# Keep the effective scale in the panel, the hotkeys and the live command
 +# consistent with the nearest valid scale that display sync applies on resize.
 +"$guest_dir/scripts/patch-monitor-scales.py" "$scaling" "${monitor_panel%/*}/Model.js"
-+
+ 
  # Sync the repository metadata before deciding whether an update would
  # replace the Windows cursor/display rebuild with another pkgrel.
- update_packages="$root/usr/bin/omarchy-update-system-pkgs"
 diff --git a/guest/scripts/patch-monitor-scales.py b/guest/scripts/patch-monitor-scales.py
 new file mode 100755
 index 0000000..f6e33c9
@@ -199,7 +218,7 @@ index 0000000..f6e33c9
 +  return "" """
 +model.write_text(source.replace(upward, nearest.rstrip()))
 diff --git a/guest/tests/verify-materialized.py b/guest/tests/verify-materialized.py
-index d3f7bbf..d115c50 100644
+index d3f7bbf..00e2272 100644
 --- a/guest/tests/verify-materialized.py
 +++ b/guest/tests/verify-materialized.py
 @@ -186,7 +186,8 @@ fi
@@ -224,7 +243,7 @@ index d3f7bbf..d115c50 100644
          self.assertEqual((runtime / "try-omarchy/panel-window-modes").read_text().split("\t")[4], timing)
  
          # Replay the shipped Lua at reload, before a DRM event has a chance
-@@ -257,10 +259,25 @@ dofile(arg[1])
+@@ -257,10 +259,50 @@ dofile(arg[1])
          self.assertEqual(cold.returncode, 0, cold.stderr)
          self.assertEqual(cold.stdout, "\t\n")
  
@@ -242,6 +261,31 @@ index d3f7bbf..d115c50 100644
 +        self.assertNotIn("hl.monitor(", self.log.read_text())
 +        self.assertEqual(settings.read_text(), profile)
 +
++    def test_virtual_rotation_uses_the_active_timing_with_one_or_two_displays(self):
++        timing = "modeline 107 1600 1688 1732 1880 900 904 909 945 -hsync -vsync"
++        self.stub("omarchy-native-display-sync",
++                  f'[[ "$*" == "--live-mode Virtual-1 1600 900 60" ]] && echo "{timing}"')
++        self.stub("omarchy-hyprland-monitor-persist", 'echo "save $*" >>"$COMMANDS"')
++        (self.bin / "omarchy-hyprland-monitor-layout").symlink_to(
++            BUILT / "usr/bin/omarchy-hyprland-monitor-layout")
++        self.stub("hyprctl", """
++if [[ $1 == eval ]]; then echo "$2" >>"$COMMANDS"; else echo "$MONITORS"; fi
++""")
++        rotate = BUILT / "usr/bin/omarchy-hyprland-monitor-rotate"
++        displays = [dict(name="Virtual-1", width=1600, height=900, scale=1, refreshRate=60, x=0, y=0)]
++        for count in (1, 2):
++            with self.subTest(displays=count):
++                self.environment["MONITORS"] = json.dumps(displays)
++                self.log.write_text("")
++                self.run_script(rotate, "--monitor", "Virtual-1", "90")
++                live, *saves = self.log.read_text().splitlines()
++                self.assertIn(f'mode = "{timing}"', live)
++                self.assertIn("transform = 1", live)
++                self.assertEqual(saves[-1], "save Virtual-1 1   1")
++                if count == 2:
++                    self.assertIn('output = "Virtual-2", position = "900x0"', live)
++            displays.append(dict(name="Virtual-2", width=1280, height=800, scale=1, refreshRate=60, x=1600, y=0))
++
      def test_folio_migration_retries_download_and_keeps_nautilus_when_required(self):
          self.stub("pacman", '''
  case "$1:$2" in
@@ -250,7 +294,7 @@ index d3f7bbf..d115c50 100644
    -Rc:--print) printf 'nautilus\\n'; if [[ -f "$SCRATCH/dependent" ]]; then echo xdg-desktop-portal-gnome; fi ;;
    -Sw:--noconfirm) [[ -f "$SCRATCH/download-ok" ]] ;;
    -Rn:--noconfirm) rm "$SCRATCH/nautilus" ;;
-@@ -282,6 +299,7 @@ esac
+@@ -282,6 +324,7 @@ esac
          self.assertTrue((self.scratch / "nautilus").is_file())
          self.assertFalse((self.scratch / "folio").exists())
          (self.scratch / "dependent").touch()
@@ -258,7 +302,7 @@ index d3f7bbf..d115c50 100644
          self.migration(1794330979, status=75)
          self.assertTrue((self.scratch / "nautilus").is_file())
          self.assertFalse((self.scratch / "nautilus-python").exists())
-@@ -300,6 +318,40 @@ esac
+@@ -300,6 +343,40 @@ esac
          self.assertTrue((self.scratch / "folio").is_file())
          self.assertEqual((self.scratch / "handler").read_text().strip(), "folio.desktop")
  
@@ -299,7 +343,7 @@ index d3f7bbf..d115c50 100644
      def test_materialize_rejects_an_upstream_files_launcher_that_changed(self):
          source = self.scratch / "source"
          shutil.copytree(SOURCE, source, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-@@ -311,6 +363,45 @@ esac
+@@ -311,6 +388,45 @@ esac
                                   "--source", str(source), "--skip-git-check", status=1)
          self.assertIn("Omarchy's Files launcher changed", result.stderr)
  
