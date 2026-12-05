@@ -10,8 +10,8 @@ scripts/release/build-guest.sh --contract-only
 scripts/release/build-guest.sh --output /path/to/artifacts
 ```
 
-Patches 0193 to 0203 move the guest to Omarchy 4.6.0 (upstream
-`v4.6.0`, `1b37ae97`), compatibility revision 79 and runtime `4.6.0-1`.
+Patches 0193 to 0204 move the guest to Omarchy 4.6.0 (upstream
+`v4.6.0`, `1b37ae97`), compatibility revision 80 and runtime `4.6.0-1`.
 Fresh users get Chrome with Wayland IME and machine browser policies. Existing
 users keep their browser and editor choices. The image ships Folio, Omaview,
 Plain, Omawrite, Papers, Game Vibes, the native screensaver, icon sets and
@@ -259,8 +259,8 @@ are ignored, so the stock config with the QEMU profile runs clean. A rule for on
 defaults, so it carries every other field of the catch-all, except a mirror of
 that output itself. The display panel of newer Omarchy keeps its choices by
 monitor in `~/.local/state/omarchy/monitors/settings` and applies them as rules
-for the connector; a mode or scale chosen there is kept, and only what the
-panel left open follows the window. An output left with a rule of its own
+for the connector. Windows supplies the dimensions of virtual displays, and
+the panel still controls their scale, refresh, position and rotation. An output left with a rule of its own
 after the other displays go away keeps following its window with only the
 fields display sync set there. One display keeps the catch-all rule and the
 mode recorded for config reloads. The contract tests need a Lua interpreter on
