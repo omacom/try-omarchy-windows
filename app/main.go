@@ -1398,7 +1398,7 @@ func supervise(cfg *config, cmdline string) bool {
 			// update components rollback-capable until the in-guest readiness
 			// service reaches userspace and networking.
 			defer qmp.close()
-			return watch(cfg, qmp, exited)
+			return watch(cfg, qmp, exited, runID)
 		}
 		qemuPid.Store(0)
 		if !startupDead {
@@ -1417,7 +1417,7 @@ func supervise(cfg *config, cmdline string) bool {
 	return false
 }
 
-func watch(cfg *config, qmp *qmpConn, exited <-chan error) bool {
+func watch(cfg *config, qmp *qmpConn, exited <-chan error, runID string) bool {
 	logf("supervisor: watching guest lifecycle and file drops")
 	lines := qmp.readLines()
 	reason := ""
@@ -1733,7 +1733,7 @@ drained:
 	if !cleanExit && cancelledStartup && !postReady && reason != "reboot" {
 		reason = guestExitCancelled
 	}
-	if err := recordGuestExit(cfg.dir, cleanExit, reason); err != nil {
+	if err := writeGuestExit(cfg.dir, guestExitRecord{Clean: cleanExit, Reason: reason, RunID: runID}); err != nil {
 		logf("could not record guest exit: %v", err)
 	}
 	guestExitedCleanly.Store(cleanExit)
