@@ -1,0 +1,99 @@
+From 2ae5b01b6225fd94ffd6a010626dd344f369afe6 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:11:38 -0500
+Subject: [PATCH] Tighten the 4.6 guest display and upgrade edges
+
+---
+ guest/fragments/folio-cleanup.append.sh | 14 +++++++++-
+ guest/tests/verify-materialized.py      | 36 +++++++++++++++++++++++++
+ 2 files changed, 49 insertions(+), 1 deletion(-)
+
+diff --git a/guest/fragments/folio-cleanup.append.sh b/guest/fragments/folio-cleanup.append.sh
+index ee0dad5..2e5bd20 100644
+--- a/guest/fragments/folio-cleanup.append.sh
++++ b/guest/fragments/folio-cleanup.append.sh
+@@ -3,7 +3,19 @@
+ # received the unpublished 4.5.0-17 package.
+ extension=/usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
+ if [[ -n $needed_by ]]; then
+-  omarchy-pkg-add nautilus-python || exit 75
++  retry="${OMARCHY_MIGRATION_STATE:-$HOME/.local/state/omarchy/migrations}/1794330979.nautilus-python-retry"
++  if ! omarchy-pkg-add nautilus-python; then
++    # Give a transient download failure one retry. A missing or permanently
++    # incompatible optional extension must never hold up later migrations.
++    if pacman -Si -- nautilus-python >/dev/null 2>&1 &&
++      mkdir -p -- "${retry%/*}" && (set -o noclobber; : >"$retry") 2>/dev/null; then
++      exit 75
++    fi
++    rm -f -- "$retry"
++    echo "Keeping Nautilus without the optional Open in Windows extension." >&2
++    exit 0
++  fi
++  rm -f -- "$retry"
+   if [[ ! -e $extension && ! -L $extension ]]; then
+     sudo install -Dm644 "$OMARCHY_PATH/install/try-omarchy-nautilus-open-in-windows.py" "$extension"
+   fi
+diff --git a/guest/tests/verify-materialized.py b/guest/tests/verify-materialized.py
+index d3f7bbf..d9acf92 100644
+--- a/guest/tests/verify-materialized.py
++++ b/guest/tests/verify-materialized.py
+@@ -261,6 +261,7 @@ dofile(arg[1])
+         self.stub("pacman", '''
+ case "$1:$2" in
+   -Qq:nautilus) [[ -f "$SCRATCH/nautilus" ]] && echo nautilus ;;
++  -Si:--) [[ -f "$SCRATCH/extension-available" ]] ;;
+   -Rc:--print) printf 'nautilus\\n'; if [[ -f "$SCRATCH/dependent" ]]; then echo xdg-desktop-portal-gnome; fi ;;
+   -Sw:--noconfirm) [[ -f "$SCRATCH/download-ok" ]] ;;
+   -Rn:--noconfirm) rm "$SCRATCH/nautilus" ;;
+@@ -282,6 +283,7 @@ esac
+         self.assertTrue((self.scratch / "nautilus").is_file())
+         self.assertFalse((self.scratch / "folio").exists())
+         (self.scratch / "dependent").touch()
++        (self.scratch / "extension-available").touch()
+         self.migration(1794330979, status=75)
+         self.assertTrue((self.scratch / "nautilus").is_file())
+         self.assertFalse((self.scratch / "nautilus-python").exists())
+@@ -300,6 +302,40 @@ esac
+         self.assertTrue((self.scratch / "folio").is_file())
+         self.assertEqual((self.scratch / "handler").read_text().strip(), "folio.desktop")
+ 
++    def test_optional_nautilus_extension_cannot_hold_the_migration_queue(self):
++        self.stub("omarchy-i18n", 'echo "$@"')
++        self.stub("omarchy-notification-dismiss", "exit 0")
++        self.stub("xdg-mime", 'echo "$2" >"$SCRATCH/handler"')
++        self.stub("omarchy-pkg-add", "exit 1")
++        self.stub("pacman", """
++case "$1:$2" in
++  -Qq:nautilus) echo nautilus ;;
++  -Rc:--print) printf 'nautilus\\nxdg-desktop-portal-gnome\\n' ;;
++  -Si:--) [[ -f "$SCRATCH/extension-available" ]] ;;
++  *) exit 1 ;;
++esac
++""")
++        runtime = self.scratch / "omarchy"
++        migrations = runtime / "migrations"
++        migrations.mkdir(parents=True)
++        shutil.copyfile(UPSTREAM / "migrations/1794330979.sh", migrations / "1794330979.sh")
++        (migrations / "1794330980.sh").write_text('touch "$SCRATCH/later-migration"\n')
++        self.environment["OMARCHY_PATH"] = str(runtime)
++        runner = BUILT / "usr/bin/omarchy-migrate"
++        available = self.scratch / "extension-available"
++        later = self.scratch / "later-migration"
++        for in_repo in (False, True):
++            with self.subTest(in_repo=in_repo):
++                self.environment["OMARCHY_MIGRATION_STATE"] = str(self.scratch / str(in_repo))
++                later.unlink(missing_ok=True)
++                if in_repo:
++                    available.touch()
++                    self.run_script(runner)
++                    self.assertFalse(later.exists())
++                self.run_script(runner)
++                self.assertTrue(later.exists(), "A permanent package failure held the migration queue")
++                self.assertEqual((self.scratch / "handler").read_text().strip(), "org.gnome.Nautilus.desktop")
++
+     def test_materialize_rejects_an_upstream_files_launcher_that_changed(self):
+         source = self.scratch / "source"
+         shutil.copytree(SOURCE, source, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+-- 
+2.56.1
+
