@@ -267,6 +267,16 @@ func TestRuntimeReportedCleanExitRejectsStaleMarker(t *testing.T) {
 	if runtimeReportedCleanExit(writeRuntimeExitLog(t, "NEW", log)) {
 		t.Fatal("an earlier run's clean-exit marker suppressed recovery for the running guest")
 	}
+
+	vm := writeRuntimeExitLog(t, "NEW", "Try Omarchy: guest shutdown completed OLD\n")
+	// The decoder can extract a run ID even when another field is invalid.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(vm), guestExitFilename),
+		[]byte(`{"clean":"invalid","reason":"running","runId":"OLD"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if runtimeReportedCleanExit(vm) {
+		t.Fatal("a malformed exit record validated a clean-exit marker")
+	}
 }
 
 // main must look for a leftover runtime as soon as it owns the lifecycle
