@@ -101,8 +101,13 @@ jobs:
         id: go-cache-paths
         shell: pwsh
         run: |
-          "gocache=$(go env GOCACHE)" >> $env:GITHUB_OUTPUT
-          "gomodcache=$(go env GOMODCACHE)" >> $env:GITHUB_OUTPUT
+          $gocache = go env GOCACHE
+          $gomodcache = go env GOMODCACHE
+          "gocache=$gocache" >> $env:GITHUB_OUTPUT
+          "gomodcache=$gomodcache" >> $env:GITHUB_OUTPUT
+          # Exclude ephemeral build, cache, and test temp paths from Defender
+          # real-time scanning on the hosted Windows runner.
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $gocache, $gomodcache
 
       - name: Cache Go build and module outputs
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
