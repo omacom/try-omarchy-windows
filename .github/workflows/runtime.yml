@@ -34,7 +34,6 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          cache: true
           install: >-
             bison
             diffutils
@@ -57,11 +56,13 @@ jobs:
             mingw-w64-ucrt-x86_64-vulkan-loader
             mingw-w64-ucrt-x86_64-zstd
 
-      - name: Locate MSYS2 root
+      - name: Inspect MSYS2 toolchain
         id: msys2-paths
         shell: msys2 {0}
         run: |
           echo "root=$(cygpath -w /)" >> "$GITHUB_OUTPUT"
+          toolchain_hash=$(pacman -Q | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          echo "toolchain-hash=${toolchain_hash:0:16}" >> "$GITHUB_OUTPUT"
 
       - name: Exclude MSYS2 root from Windows Defender
         shell: pwsh
@@ -73,8 +74,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ccache
-          key: runtime-ccache-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-${{ hashFiles('runtime-build/sources.lock.json', 'runtime-build/patches/**') }}
+          key: runtime-ccache-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-${{ steps.msys2-paths.outputs.toolchain-hash }}-${{ hashFiles('runtime-build/build.sh', 'runtime-build/build-renderer.sh', 'runtime-build/install-sdl2.sh', 'runtime-build/sources.lock.json', 'runtime-build/patches/**') }}
           restore-keys: |
+            runtime-ccache-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-${{ steps.msys2-paths.outputs.toolchain-hash }}-
             runtime-ccache-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-
             runtime-ccache-windows-2025-
 

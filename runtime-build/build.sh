@@ -138,6 +138,7 @@ python "$recipe/test-sdl-endpoint.py" "$qemu_source/audio/sdlaudio.c"
 python "$recipe/test-windows-pinch.py"
 python "$qemu_source/scripts/qapi-gen.py" -o "$work/qapi-validation" -b "$qemu_source/qapi/qapi-schema.json"
 
+qemu_ccache_args=()
 if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache >/dev/null 2>&1; then
     if command -v cygpath >/dev/null 2>&1; then
         CCACHE_DIR=$(cygpath -u "$CCACHE_DIR")
@@ -146,6 +147,9 @@ if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache >/dev/null 2>&1; then
     export CCACHE_DIR
     export CCACHE_BASEDIR="$work"
     ccache --zero-stats >/dev/null 2>&1 || true
+    # QEMU's configure writes explicit compiler entries into Meson's machine
+    # file, bypassing Meson's automatic ccache detection unless wrapped here.
+    qemu_ccache_args=(--cc="ccache cc" --cxx="ccache c++")
 fi
 
 virgl_build="$work/virgl-build"
@@ -171,7 +175,8 @@ mkdir -p "$qemu_build"
         --enable-slirp \
         --enable-libusb \
         --disable-docs \
-        --disable-plugins
+        --disable-plugins \
+        ${qemu_ccache_args[@]+"${qemu_ccache_args[@]}"}
 )
 meson compile -C "$qemu_build"
 if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache >/dev/null 2>&1; then

@@ -46,9 +46,10 @@ jobs:
           path: |
             ${{ steps.go-cache-paths.outputs.gocache }}
             ${{ steps.go-cache-paths.outputs.gomodcache }}
-          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-${{ hashFiles('app/**/*.go', 'app/ui-locales/**', 'app/testdata/**') }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-ci-${{ hashFiles('app/go.mod', 'app/go.sum') }}-${{ hashFiles('app/**/*.go', 'app/ui-locales/**', 'app/testdata/**') }}
           restore-keys: |
-            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-ci-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-ci-
             go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Test release helpers
@@ -116,9 +117,10 @@ jobs:
           path: |
             ${{ steps.go-cache-paths.outputs.gocache }}
             ${{ steps.go-cache-paths.outputs.gomodcache }}
-          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-${{ hashFiles('app/**/*.go', 'app/ui-locales/**', 'app/testdata/**') }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-ci-${{ hashFiles('app/go.mod', 'app/go.sum') }}-${{ hashFiles('app/**/*.go', 'app/ui-locales/**', 'app/testdata/**') }}
           restore-keys: |
-            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-ci-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-ci-
             go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Test public release verification
