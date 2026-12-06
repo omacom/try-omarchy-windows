@@ -138,6 +138,16 @@ python "$recipe/test-sdl-endpoint.py" "$qemu_source/audio/sdlaudio.c"
 python "$recipe/test-windows-pinch.py"
 python "$qemu_source/scripts/qapi-gen.py" -o "$work/qapi-validation" -b "$qemu_source/qapi/qapi-schema.json"
 
+if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache >/dev/null 2>&1; then
+    if command -v cygpath >/dev/null 2>&1; then
+        CCACHE_DIR=$(cygpath -u "$CCACHE_DIR")
+    fi
+    mkdir -p "$CCACHE_DIR"
+    export CCACHE_DIR
+    export CCACHE_BASEDIR="$work"
+    ccache --zero-stats >/dev/null 2>&1 || true
+fi
+
 virgl_build="$work/virgl-build"
 meson setup "$virgl_build" "$virgl_source" \
     --buildtype=release \
@@ -164,6 +174,9 @@ mkdir -p "$qemu_build"
         --disable-plugins
 )
 meson compile -C "$qemu_build"
+if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache >/dev/null 2>&1; then
+    ccache --show-stats || true
+fi
 
 stage="$work/install"
 DESTDIR="$stage" meson install -C "$qemu_build"

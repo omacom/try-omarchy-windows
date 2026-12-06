@@ -72,6 +72,7 @@ func TestUninstallRefusesJunctionAndLinkedMarkerAncestor(t *testing.T) {
 }
 
 func TestWindowsUninstallFailureKeepsRetryStateAndBlocksSettings(t *testing.T) {
+	useFastRetryDelays(t)
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	dir := t.TempDir()
 	for _, name := range []string{provisionModeFilename, stableLauncherName, "locked.txt"} {

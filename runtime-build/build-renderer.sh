@@ -14,8 +14,20 @@ python "$recipe/test-image-pitch.py" "$source"
 python "$recipe/test-bgra-swap.py" "$source"
 python "$recipe/test-ssbo-glsl430.py" "$source"
 python "$recipe/test-venus-worker-destroy.py" "$source"
+if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache >/dev/null 2>&1; then
+    if command -v cygpath >/dev/null 2>&1; then
+        CCACHE_DIR=$(cygpath -u "$CCACHE_DIR")
+    fi
+    mkdir -p "$CCACHE_DIR"
+    export CCACHE_DIR
+    export CCACHE_BASEDIR="$output"
+    ccache --zero-stats >/dev/null 2>&1 || true
+fi
 meson setup "$output/build" "$source" --buildtype=release --prefix=/ucrt64 -Dvenus=true -Dvideo=true -Dtests=false
 meson compile -C "$output/build"
+if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache >/dev/null 2>&1; then
+    ccache --show-stats || true
+fi
 meson install -C "$output/build"
 mkdir -p "$output/bin" "$output/source/build-recipe"
 cp /ucrt64/bin/libvirglrenderer-1.dll "$output/bin/"

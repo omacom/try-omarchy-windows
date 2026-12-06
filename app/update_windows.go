@@ -320,10 +320,14 @@ func commitLauncherUpdate(dir string) {
 	logf("launcher update %s confirmed after healthy boot", currentVersion)
 }
 
+var processWaitFallbackDelay = 2 * time.Second
+
 func waitForProcess(pid int) {
 	handle, _, _ := procOpenProcess.Call(synchronizeProcess, 0, uintptr(uint32(pid)))
 	if handle == 0 {
-		time.Sleep(2 * time.Second)
+		if processWaitFallbackDelay > 0 {
+			time.Sleep(processWaitFallbackDelay)
+		}
 		return
 	}
 	defer procCloseHandle.Call(handle)

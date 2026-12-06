@@ -161,10 +161,33 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Go
+        id: go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: app/go.mod
-          cache-dependency-path: app/go.sum
+          cache: false
+
+      - name: Locate Go caches
+        id: go-cache-paths
+        shell: pwsh
+        run: |
+          $gocache = go env GOCACHE
+          $gomodcache = go env GOMODCACHE
+          $goroot = go env GOROOT
+          "gocache=$gocache" >> $env:GITHUB_OUTPUT
+          "gomodcache=$gomodcache" >> $env:GITHUB_OUTPUT
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:TMP, $gocache, $gomodcache, $goroot
+
+      - name: Cache Go build and module outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-cache-paths.outputs.gocache }}
+            ${{ steps.go-cache-paths.outputs.gomodcache }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-${{ hashFiles('app/**/*.go', 'app/ui-locales/**', 'app/testdata/**') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Validate test release pin
         run: python scripts/release/validate-pin.py $env:RELEASE_TAG
@@ -218,7 +241,7 @@ jobs:
           "$hash  TryOmarchy.exe" | Set-Content app/TryOmarchy.exe.sha256 -Encoding ascii
 
       - name: Upload signed test launcher
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: TryOmarchy-signing-check-${{ github.sha }}
           path: |
@@ -254,10 +277,33 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Go
+        id: go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: app/go.mod
-          cache-dependency-path: app/go.sum
+          cache: false
+
+      - name: Locate Go caches
+        id: go-cache-paths
+        shell: pwsh
+        run: |
+          $gocache = go env GOCACHE
+          $gomodcache = go env GOMODCACHE
+          $goroot = go env GOROOT
+          "gocache=$gocache" >> $env:GITHUB_OUTPUT
+          "gomodcache=$gomodcache" >> $env:GITHUB_OUTPUT
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP, $env:TMP, $gocache, $gomodcache, $goroot
+
+      - name: Cache Go build and module outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-cache-paths.outputs.gocache }}
+            ${{ steps.go-cache-paths.outputs.gomodcache }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-${{ hashFiles('app/**/*.go', 'app/ui-locales/**', 'app/testdata/**') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Validate source pin and draft payloads
         shell: pwsh
