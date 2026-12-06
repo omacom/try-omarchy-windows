@@ -1,8 +1,11 @@
 import importlib.util
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -262,6 +265,35 @@ class RunGuestTestsTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Ran 1 tests across 1 modules plus verify.py", result.stdout)
             self.assertIn("(skipped=1)", result.stdout)
+
+    def test_sigint_terminates_active_workers_promptly(self):
+        with tempfile.TemporaryDirectory() as td:
+            guest = self.make_guest(Path(td))
+            pid_file = Path(td) / "worker.pid"
+            (guest / "tests" / "test_slow.py").write_text(
+                "import os, pathlib, time, unittest\n"
+                "class Slow(unittest.TestCase):\n"
+                f"    def test_sleep(self):\n"
+                f"        pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+                "        time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.Popen(
+                [sys.executable, str(SCRIPT), str(guest), "--jobs", "2"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            deadline = time.monotonic() + 5.0
+            while not pid_file.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(pid_file.is_file(), "slow worker did not start")
+            worker_pid = int(pid_file.read_text().strip())
+            proc.send_signal(signal.SIGINT)
+            proc.communicate(timeout=5.0)
+            self.assertEqual(proc.returncode, 130)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(worker_pid, 0)
 
 
 if __name__ == "__main__":

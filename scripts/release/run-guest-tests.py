@@ -5,8 +5,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -119,7 +121,63 @@ def module_name_for(tests_dir: Path, test_file: Path) -> str:
     return ".".join(rel.parts)
 
 
-def run_unittest_file(tests_dir: Path, test_file: Path) -> tuple[str, int, str, str, float]:
+def run_subprocess(
+    cmd: list[str],
+    env: dict[str, str],
+    active: set[subprocess.Popen[str]],
+    lock: threading.Lock,
+    cancelled: threading.Event,
+) -> tuple[int, str, str, float]:
+    start = time.monotonic()
+    with lock:
+        if cancelled.is_set():
+            return 130, "", "cancelled\n", 0.0
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        active.add(proc)
+    try:
+        stdout, stderr = proc.communicate()
+    finally:
+        with lock:
+            active.discard(proc)
+    elapsed = time.monotonic() - start
+    return proc.returncode, stdout, stderr, elapsed
+
+
+def terminate_active(active: set[subprocess.Popen[str]], lock: threading.Lock, cancelled: threading.Event) -> None:
+    cancelled.set()
+    with lock:
+        procs = list(active)
+    for proc in procs:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 2.0
+    for proc in procs:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def run_unittest_file(
+    tests_dir: Path,
+    test_file: Path,
+    active: set[subprocess.Popen[str]],
+    lock: threading.Lock,
+    cancelled: threading.Event,
+) -> tuple[str, int, str, str, float]:
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     cmd = [
         sys.executable,
@@ -128,22 +186,24 @@ def run_unittest_file(tests_dir: Path, test_file: Path) -> tuple[str, int, str, 
         str(tests_dir),
         module_name_for(tests_dir, test_file),
     ]
-    start = time.monotonic()
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True, start_new_session=True)
-    elapsed = time.monotonic() - start
+    rc, stdout, stderr, elapsed = run_subprocess(cmd, env, active, lock, cancelled)
     rel = str(test_file.relative_to(tests_dir))
-    return rel, result.returncode, result.stdout, result.stderr, elapsed
+    return rel, rc, stdout, stderr, elapsed
 
 
-def run_verify(tests_dir: Path, source_dir: Path | None) -> tuple[str, int, str, str, float]:
+def run_verify(
+    tests_dir: Path,
+    source_dir: Path | None,
+    active: set[subprocess.Popen[str]],
+    lock: threading.Lock,
+    cancelled: threading.Event,
+) -> tuple[str, int, str, str, float]:
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     cmd = [sys.executable, str(tests_dir / "verify.py")]
     if source_dir is not None:
         cmd.extend(["--source", str(source_dir)])
-    start = time.monotonic()
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True, start_new_session=True)
-    elapsed = time.monotonic() - start
-    return "verify.py", result.returncode, result.stdout, result.stderr, elapsed
+    rc, stdout, stderr, elapsed = run_subprocess(cmd, env, active, lock, cancelled)
+    return "verify.py", rc, stdout, stderr, elapsed
 
 
 def parse_counts(stderr: str) -> tuple[int, int]:
@@ -203,11 +263,15 @@ def main(argv: list[str] | None = None) -> int:
     failures: list[tuple[str, int, str, str]] = []
     verify_output: tuple[int, str, str] | None = None
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    active: set[subprocess.Popen[str]] = set()
+    active_lock = threading.Lock()
+    cancelled = threading.Event()
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
         future_map = {}
-        future_map[pool.submit(run_verify, tests_dir, source_dir)] = "verify.py"
+        future_map[pool.submit(run_verify, tests_dir, source_dir, active, active_lock, cancelled)] = "verify.py"
         for test_file in test_files:
-            future_map[pool.submit(run_unittest_file, tests_dir, test_file)] = str(
+            future_map[pool.submit(run_unittest_file, tests_dir, test_file, active, active_lock, cancelled)] = str(
                 test_file.relative_to(tests_dir)
             )
         for future in as_completed(future_map):
@@ -223,6 +287,12 @@ def main(argv: list[str] | None = None) -> int:
             ran, skipped = parse_counts(stderr)
             total_tests += ran
             total_skipped += skipped
+    except KeyboardInterrupt:
+        terminate_active(active, active_lock, cancelled)
+        pool.shutdown(wait=True, cancel_futures=True)
+        return 130
+    else:
+        pool.shutdown(wait=True)
 
     wall = time.monotonic() - started
     if verify_output is not None and verify_output[0] == 0:
