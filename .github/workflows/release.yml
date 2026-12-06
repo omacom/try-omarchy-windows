@@ -188,7 +188,6 @@ jobs:
           restore-keys: |
             go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-release-signing-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
             go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-release-signing-
-            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Validate test release pin
         run: python scripts/release/validate-pin.py $env:RELEASE_TAG
@@ -305,7 +304,6 @@ jobs:
           restore-keys: |
             go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-release-publish-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
             go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-release-publish-
-            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Validate source pin and draft payloads
         shell: pwsh
