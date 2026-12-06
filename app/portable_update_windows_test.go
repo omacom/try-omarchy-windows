@@ -25,6 +25,7 @@ func TestPortableUpdateHelperProcess(t *testing.T) {
 }
 
 func TestPortableLauncherReplacementUsesBundleRoot(t *testing.T) {
+	useFastProcessWaitDelay(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "data")
 	if err := os.Mkdir(dir, 0700); err != nil {

@@ -14,7 +14,23 @@ temp_root=${RUNNER_TEMP:-/tmp}
 if command -v cygpath >/dev/null 2>&1; then
     temp_root=$(cygpath -u "$temp_root")
 fi
-work=$(mktemp -d "$temp_root/try-omarchy-runtime.XXXXXX")
+if [[ -n "${RUNTIME_BUILD_WORK_DIR:-}" ]]; then
+    work=$RUNTIME_BUILD_WORK_DIR
+    if command -v cygpath >/dev/null 2>&1; then
+        work=$(cygpath -u "$work")
+    fi
+    while [[ "$work" != "/" && "$work" == */ ]]; do
+        work=${work%/}
+    done
+    mkdir -p "$(dirname "$work")"
+    if ! mkdir "$work"; then
+        echo "RUNTIME_BUILD_WORK_DIR already exists or cannot be created: $work" >&2
+        exit 1
+    fi
+    work=$(cd "$work" && pwd)
+else
+    work=$(mktemp -d "$temp_root/try-omarchy-runtime.XXXXXX")
+fi
 trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf -- "$work"' EXIT
 
 python "$recipe/validate-lock.py" "$lock"
@@ -138,6 +154,20 @@ python "$recipe/test-sdl-endpoint.py" "$qemu_source/audio/sdlaudio.c"
 python "$recipe/test-windows-pinch.py"
 python "$qemu_source/scripts/qapi-gen.py" -o "$work/qapi-validation" -b "$qemu_source/qapi/qapi-schema.json"
 
+qemu_ccache_args=()
+if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache >/dev/null 2>&1; then
+    if command -v cygpath >/dev/null 2>&1; then
+        CCACHE_DIR=$(cygpath -u "$CCACHE_DIR")
+    fi
+    mkdir -p "$CCACHE_DIR"
+    export CCACHE_DIR
+    export CCACHE_BASEDIR="$work"
+    ccache --zero-stats >/dev/null 2>&1 || true
+    # QEMU's configure writes explicit compiler entries into Meson's machine
+    # file, bypassing Meson's automatic ccache detection unless wrapped here.
+    qemu_ccache_args=(--cc="ccache cc" --cxx="ccache c++")
+fi
+
 virgl_build="$work/virgl-build"
 meson setup "$virgl_build" "$virgl_source" \
     --buildtype=release \
@@ -161,9 +191,13 @@ mkdir -p "$qemu_build"
         --enable-slirp \
         --enable-libusb \
         --disable-docs \
-        --disable-plugins
+        --disable-plugins \
+        ${qemu_ccache_args[@]+"${qemu_ccache_args[@]}"}
 )
 meson compile -C "$qemu_build"
+if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache >/dev/null 2>&1; then
+    ccache --show-stats || true
+fi
 
 stage="$work/install"
 DESTDIR="$stage" meson install -C "$qemu_build"

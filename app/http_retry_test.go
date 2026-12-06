@@ -17,13 +17,16 @@ func useFastRetryDelays(t *testing.T) {
 	oldDownload := downloadRetryDelay
 	oldSetup := setupRetryDelay
 	oldRename := directoryRenameRetryDelay
+	oldRemove := removeAllRetryDelay
 	downloadRetryDelay = func(int) time.Duration { return 0 }
 	setupRetryDelay = func(int) time.Duration { return 0 }
 	directoryRenameRetryDelay = 0
+	removeAllRetryDelay = 0
 	t.Cleanup(func() {
 		downloadRetryDelay = oldDownload
 		setupRetryDelay = oldSetup
 		directoryRenameRetryDelay = oldRename
+		removeAllRetryDelay = oldRemove
 	})
 }
 
@@ -42,6 +45,9 @@ func TestDefaultRetryDelays(t *testing.T) {
 	}
 	if directoryRenameRetryDelay != 200*time.Millisecond {
 		t.Fatalf("directoryRenameRetryDelay = %v, want 200ms", directoryRenameRetryDelay)
+	}
+	if removeAllRetryDelay != 200*time.Millisecond {
+		t.Fatalf("removeAllRetryDelay = %v, want 200ms", removeAllRetryDelay)
 	}
 }
 

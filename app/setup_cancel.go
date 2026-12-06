@@ -260,13 +260,17 @@ func pathsEqual(a, b string) bool {
 	return a == b
 }
 
+var removeAllRetryDelay = 200 * time.Millisecond
+
 func removeAllWithRetry(path string) error {
 	var err error
 	for attempt := 0; attempt < 15; attempt++ {
 		if err = os.RemoveAll(path); err == nil {
 			return nil
 		}
-		time.Sleep(200 * time.Millisecond)
+		if attempt < 14 && removeAllRetryDelay > 0 {
+			time.Sleep(removeAllRetryDelay)
+		}
 	}
 	return err
 }

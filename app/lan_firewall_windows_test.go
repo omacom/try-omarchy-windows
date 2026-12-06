@@ -229,6 +229,7 @@ func TestPortableFirewallProcessRunning(t *testing.T) {
 }
 
 func TestLANFirewallCleanupQueryErrors(t *testing.T) {
+	t.Parallel()
 	owner := testPortableFirewallOwner(t)
 	data, err := json.Marshal(owner.Plan)
 	if err != nil {
@@ -239,6 +240,7 @@ func TestLANFirewallCleanupQueryErrors(t *testing.T) {
 		success  bool
 	}{{"ObjectNotFound", true}, {"ResourceUnavailable", false}, {"PermissionDenied", false}} {
 		t.Run(test.category, func(t *testing.T) {
+			t.Parallel()
 			// Exercise the actual script without modifying this machine's firewall.
 			mock := `function Get-NetFirewallRule { Write-Error -Message 'mock query failure' -Category ` + test.category + ` };` + "\n"
 			cmd := exec.Command(system32("WindowsPowerShell\\v1.0\\powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", mock+lanFirewallScript)

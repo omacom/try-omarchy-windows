@@ -19,6 +19,19 @@ import (
 	"time"
 )
 
+func useFastProcessWaitDelay(t *testing.T) {
+	t.Helper()
+	old := processWaitFallbackDelay
+	processWaitFallbackDelay = 0
+	t.Cleanup(func() { processWaitFallbackDelay = old })
+}
+
+func TestDefaultProcessWaitFallbackDelay(t *testing.T) {
+	if processWaitFallbackDelay != 2*time.Second {
+		t.Fatalf("processWaitFallbackDelay = %v, want 2s", processWaitFallbackDelay)
+	}
+}
+
 func TestNativeStableRestartHelper(t *testing.T) {
 	marker := os.Getenv("TRYOMARCHY_STABLE_MARKER")
 	if marker == "" {
@@ -46,6 +59,7 @@ func TestNativeStableRollbackHelper(t *testing.T) {
 	if dir == "" {
 		return
 	}
+	useFastProcessWaitDelay(t)
 	args, err := encodeRestartArgs([]string{"-test.run=^TestNativeStableRestartHelper$"})
 	if err != nil {
 		os.Exit(2)
@@ -60,6 +74,7 @@ func TestNativeStableRollbackHelper(t *testing.T) {
 // The signed feed uses a throwaway test key and native test executables. This
 // verifies publication/rollback mechanics, not a public stable release or guest boot.
 func TestNativeSignedStableUpdateAndRollback(t *testing.T) {
+	useFastProcessWaitDelay(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -180,6 +195,7 @@ func TestNativeSignedStableUpdateAndRollback(t *testing.T) {
 }
 
 func TestNativeBootFirstChannelAppliesOnlyOnNextStart(t *testing.T) {
+	useFastProcessWaitDelay(t)
 	configureSetupCancellation(false)
 	self, err := os.Executable()
 	if err != nil {
@@ -355,6 +371,7 @@ func TestNativeBootFirstApplyHelper(t *testing.T) {
 	if dir == "" {
 		return
 	}
+	useFastProcessWaitDelay(t)
 	if err := applyLauncherUpdate(dir, 2147483647, os.Getenv("TRYOMARCHY_BOOT_FIRST_ARGS"), false); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
