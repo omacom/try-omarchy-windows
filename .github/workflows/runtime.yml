@@ -56,13 +56,10 @@ jobs:
             mingw-w64-ucrt-x86_64-vulkan-loader
             mingw-w64-ucrt-x86_64-zstd
 
-      - name: Inspect MSYS2 toolchain
+      - name: Locate MSYS2 root
         id: msys2-paths
         shell: msys2 {0}
-        run: |
-          echo "root=$(cygpath -w /)" >> "$GITHUB_OUTPUT"
-          toolchain_hash=$(pacman -Q | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
-          echo "toolchain-hash=${toolchain_hash:0:16}" >> "$GITHUB_OUTPUT"
+        run: echo "root=$(cygpath -w /)" >> "$GITHUB_OUTPUT"
 
       - name: Exclude MSYS2 root from Windows Defender
         shell: pwsh
@@ -70,18 +67,25 @@ jobs:
           MSYS2_ROOT: ${{ steps.msys2-paths.outputs.root }}
         run: Add-MpPreference -ExclusionPath $env:MSYS2_ROOT
 
-      - name: Cache compiler outputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ccache
-          key: runtime-ccache-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-${{ steps.msys2-paths.outputs.toolchain-hash }}-${{ hashFiles('runtime-build/build.sh', 'runtime-build/build-renderer.sh', 'runtime-build/install-sdl2.sh', 'runtime-build/sources.lock.json', 'runtime-build/patches/**') }}
-          restore-keys: |
-            runtime-ccache-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-${{ steps.msys2-paths.outputs.toolchain-hash }}-
-
       - name: Install native SDL2
         if: ${{ !inputs.renderer_only }}
         shell: msys2 {0}
         run: bash runtime-build/install-sdl2.sh
+
+      - name: Fingerprint MSYS2 toolchain
+        id: msys2-toolchain
+        shell: msys2 {0}
+        run: |
+          toolchain_hash=$(pacman -Q | LC_ALL=C sort | sha256sum | cut -d' ' -f1)
+          echo "hash=${toolchain_hash:0:16}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache compiler outputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: runtime-ccache-v2-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-${{ steps.msys2-toolchain.outputs.hash }}-${{ hashFiles('runtime-build/build.sh', 'runtime-build/build-renderer.sh', 'runtime-build/install-sdl2.sh', 'runtime-build/sources.lock.json', 'runtime-build/patches/**') }}
+          restore-keys: |
+            runtime-ccache-v2-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-${{ steps.msys2-toolchain.outputs.hash }}-
 
       - name: Build runtime and corresponding source
         if: ${{ !inputs.renderer_only }}
