@@ -96,9 +96,76 @@ func assertGuestBatteryPercentage(t *testing.T, line string) {
 	}
 }
 
+type batterySnapshotKey struct {
+	typ         string
+	present     bool
+	hasPercent  bool
+	percent     int
+	state       string
+	acConnected bool
+	hasEmpty    bool
+	emptySec    int
+	hasFull     bool
+	fullSec     int
+}
+
+func snapshotKey(s batterySnapshot) batterySnapshotKey {
+	k := batterySnapshotKey{
+		typ:         s.Type,
+		present:     s.Present,
+		state:       s.State,
+		acConnected: s.ACConnected,
+	}
+	if s.Percentage != nil {
+		k.hasPercent = true
+		k.percent = *s.Percentage
+	}
+	if s.TimeToEmptySeconds != nil {
+		k.hasEmpty = true
+		k.emptySec = *s.TimeToEmptySeconds
+	}
+	if s.TimeToFullSeconds != nil {
+		k.hasFull = true
+		k.fullSec = *s.TimeToFullSeconds
+	}
+	return k
+}
+
 func TestBatterySnapshotsSatisfyGuestPercentageRules(t *testing.T) {
+	t.Parallel()
+	// Check encodeBatteryLine across all 256*256*3 raw inputs directly, sharded
+	// across 4 parallel subtests, and unmarshal every distinct wire line once
+	// (assertGuestBatteryPercentage is a pure function of the encoded line).
+	for shard := 0; shard < 4; shard++ {
+		startFlag, endFlag := shard*64, (shard+1)*64-1
+		t.Run(fmt.Sprintf("raw-%03d-%03d", startFlag, endFlag), func(t *testing.T) {
+			t.Parallel()
+			seenLines := make(map[string]struct{}, 512)
+			for flag := startFlag; flag <= endFlag; flag++ {
+				for percent := 0; percent <= 255; percent++ {
+					for _, ac := range []byte{0, 1, 255} {
+						status := systemPowerStatus{ACLineStatus: ac, BatteryFlag: byte(flag), BatteryLifePercent: byte(percent)}
+						line, err := encodeBatteryLine(status)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, ok := seenLines[line]; ok {
+							continue
+						}
+						seenLines[line] = struct{}{}
+						assertGuestBatteryPercentage(t, line)
+					}
+				}
+			}
+			if len(seenLines) == 0 {
+				t.Fatal("no raw lines checked")
+			}
+		})
+	}
 	for _, initial := range []string{"none", "present", "absent"} {
 		t.Run(initial, func(t *testing.T) {
+			t.Parallel()
+			seen := make(map[batterySnapshotKey]struct{}, 512)
 			for flag := 0; flag <= 255; flag++ {
 				for percent := 0; percent <= 255; percent++ {
 					for _, ac := range []byte{0, 1, 255} {
@@ -110,20 +177,25 @@ func TestBatterySnapshotsSatisfyGuestPercentageRules(t *testing.T) {
 							cache.snapshot(systemPowerStatus{BatteryFlag: 128})
 						}
 						status := systemPowerStatus{ACLineStatus: ac, BatteryFlag: byte(flag), BatteryLifePercent: byte(percent)}
-						line, err := encodeBatteryLine(status)
-						if err != nil {
-							t.Fatal(err)
+						snapshot := cache.snapshot(status)
+						if snapshot == nil {
+							continue
+						}
+						key := snapshotKey(*snapshot)
+						if _, ok := seen[key]; ok {
+							continue
+						}
+						seen[key] = struct{}{}
+						line, err := encodeBatterySnapshot(*snapshot)
+						if err != nil || line == "" {
+							t.Fatal(fmt.Sprintf("cached snapshot not usable: %+v, %v", snapshot, err))
 						}
 						assertGuestBatteryPercentage(t, line)
-						if snapshot := cache.snapshot(status); snapshot != nil {
-							line, err = encodeBatterySnapshot(*snapshot)
-							if err != nil || line == "" {
-								t.Fatal(fmt.Sprintf("cached snapshot not usable: %+v, %v", snapshot, err))
-							}
-							assertGuestBatteryPercentage(t, line)
-						}
 					}
 				}
+			}
+			if len(seen) == 0 {
+				t.Fatal("no cached snapshots checked")
 			}
 		})
 	}

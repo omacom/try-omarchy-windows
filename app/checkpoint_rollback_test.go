@@ -161,10 +161,12 @@ func TestCheckpointRollbackRetainsCurrentAndUnmanagedFiles(t *testing.T) {
 // Crash at every publication rename, then crash at every undo rename as well.
 // The same journal must recover exactly once without losing either copy.
 func TestCheckpointRollbackEveryInterruptedRename(t *testing.T) {
+	t.Parallel()
 	names := checkpointRollbackNames()
 	for cut := 0; cut <= 6; cut++ {
 		for undoCut := 0; undoCut <= 6; undoCut++ {
 			t.Run(fmt.Sprintf("publish%d-undo%d", cut, undoCut), func(t *testing.T) {
+				t.Parallel()
 				dir := t.TempDir()
 				state := checkpointRollbackState{Version: 1, ID: randomCheckpointRollbackID()}
 				stage := filepath.Join(dir, ".snapshot-rollback-"+state.ID)

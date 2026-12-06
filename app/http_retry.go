@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+var setupRetryDelay = func(attempt int) time.Duration {
+	return time.Second << min(attempt, 3)
+}
+
 func getWithSetupRetry(client *http.Client, source string, attempts int) (*http.Response, error) {
 	if attempts < 1 {
 		attempts = 1
@@ -32,7 +36,7 @@ func getWithSetupRetry(client *http.Client, source string, attempts int) (*http.
 		if attempt+1 == attempts {
 			break
 		}
-		delay := time.Second << min(attempt, 3)
+		delay := setupRetryDelay(attempt)
 		if err := sleepDuringSetup(delay); err != nil {
 			return nil, err
 		}

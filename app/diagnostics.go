@@ -302,30 +302,57 @@ var diagnosticPrivateNetworks = []netip.Prefix{
 var diagnosticGuestNetwork = netip.MustParsePrefix("10.0.2.0/24")
 
 func redactDiagnosticText(text string, r diagnosticRedactor) string {
+	asciiText := isASCII(text)
+	var lower string
+	if asciiText {
+		lower = strings.ToLower(text)
+	}
 	for _, value := range r.paths {
 		// Windows paths are case-insensitive, and different APIs do not always
 		// preserve their original casing in logs.
-		text = regexp.MustCompile(`(?i)`+regexp.QuoteMeta(value)).ReplaceAllString(text, "<redacted-path>")
-	}
-	text = diagnosticProfilePath.ReplaceAllString(text, "${1}${2}Users${3}<redacted>")
-	for _, value := range r.names {
-		text = replaceDiagnosticWord(text, value, "<redacted-name>")
-	}
-	text = diagnosticDottedNumbers.ReplaceAllStringFunc(text, func(match string) string {
-		if strings.Count(match, ".") != 3 {
-			return match
-		}
-		addr, err := netip.ParseAddr(match)
-		if err != nil || diagnosticGuestNetwork.Contains(addr) {
-			return match
-		}
-		for _, network := range diagnosticPrivateNetworks {
-			if network.Contains(addr) {
-				return "<redacted-ip>"
+		next, changed := replaceCaseInsensitiveLiteral(text, lower, value, "<redacted-path>", asciiText)
+		if changed {
+			text = next
+			if asciiText {
+				lower = strings.ToLower(text)
 			}
 		}
-		return match
-	})
+	}
+	if strings.ContainsRune(text, ':') {
+		next := diagnosticProfilePath.ReplaceAllString(text, "${1}${2}Users${3}<redacted>")
+		if next != text {
+			text = next
+			if asciiText {
+				lower = strings.ToLower(text)
+			}
+		}
+	}
+	for _, value := range r.names {
+		next, changed := replaceDiagnosticWord(text, lower, value, "<redacted-name>", asciiText)
+		if changed {
+			text = next
+			if asciiText {
+				lower = strings.ToLower(text)
+			}
+		}
+	}
+	if strings.ContainsRune(text, '.') {
+		text = diagnosticDottedNumbers.ReplaceAllStringFunc(text, func(match string) string {
+			if strings.Count(match, ".") != 3 {
+				return match
+			}
+			addr, err := netip.ParseAddr(match)
+			if err != nil || diagnosticGuestNetwork.Contains(addr) {
+				return match
+			}
+			for _, network := range diagnosticPrivateNetworks {
+				if network.Contains(addr) {
+					return "<redacted-ip>"
+				}
+			}
+			return match
+		})
+	}
 	// Public keys are not private, but their comments commonly contain a user
 	// and computer name. The key is not needed to diagnose guest startup.
 	const keyPrefix = "tryomarchy.sshkey="
@@ -346,11 +373,87 @@ func redactDiagnosticText(text string, r diagnosticRedactor) string {
 	return text
 }
 
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func replaceCaseInsensitiveLiteral(text, lowerText, target, replacement string, asciiText bool) (string, bool) {
+	if target == "" {
+		return text, false
+	}
+	if !asciiText || !isASCII(target) {
+		next := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(target)).ReplaceAllString(text, replacement)
+		return next, next != text
+	}
+	lowerTarget := strings.ToLower(target)
+	idx := strings.Index(lowerText, lowerTarget)
+	if idx < 0 {
+		return text, false
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	last := 0
+	for {
+		match := last + idx
+		out.WriteString(text[last:match])
+		out.WriteString(replacement)
+		last = match + len(target)
+		idx = strings.Index(lowerText[last:], lowerTarget)
+		if idx < 0 {
+			break
+		}
+	}
+	out.WriteString(text[last:])
+	return out.String(), true
+}
+
 // replaceDiagnosticWord replaces word, ignoring case, wherever it is not part
 // of a longer word.
-func replaceDiagnosticWord(text, word, replacement string) string {
-	pattern := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(word))
+func replaceDiagnosticWord(text, lowerText, word, replacement string, asciiText bool) (string, bool) {
+	if word == "" {
+		return text, false
+	}
 	isWord := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+	if asciiText && isASCII(word) {
+		lowerWord := strings.ToLower(word)
+		var out strings.Builder
+		last := 0
+		search := 0
+		replaced := false
+		for search <= len(lowerText)-len(lowerWord) {
+			rel := strings.Index(lowerText[search:], lowerWord)
+			if rel < 0 {
+				break
+			}
+			start := search + rel
+			end := start + len(lowerWord)
+			before, _ := utf8.DecodeLastRuneInString(text[:start])
+			after, _ := utf8.DecodeRuneInString(text[end:])
+			if (start > 0 && isWord(before)) || (end < len(text) && isWord(after)) {
+				search = start + 1
+				continue
+			}
+			if !replaced {
+				out.Grow(len(text))
+				replaced = true
+			}
+			out.WriteString(text[last:start])
+			out.WriteString(replacement)
+			last = end
+			search = end
+		}
+		if !replaced {
+			return text, false
+		}
+		out.WriteString(text[last:])
+		return out.String(), true
+	}
+	pattern := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(word))
 	var out strings.Builder
 	last := 0
 	for _, match := range pattern.FindAllStringIndex(text, -1) {
@@ -363,8 +466,11 @@ func replaceDiagnosticWord(text, word, replacement string) string {
 		out.WriteString(replacement)
 		last = match[1]
 	}
+	if last == 0 {
+		return text, false
+	}
 	out.WriteString(text[last:])
-	return out.String()
+	return out.String(), true
 }
 
 // launcherFacts is the part of the facts file every platform can fill in.

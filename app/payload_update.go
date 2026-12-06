@@ -80,14 +80,16 @@ func rollbackDirectoryUpdate(current, previous, failed string) error {
 	return nil
 }
 
+var directoryRenameRetryDelay = 200 * time.Millisecond
+
 func renameDirectoryWithRetry(from, to string) error {
 	var err error
 	for attempt := 0; attempt < 15; attempt++ {
 		if err = os.Rename(from, to); err == nil {
 			return nil
 		}
-		if attempt < 14 {
-			time.Sleep(200 * time.Millisecond)
+		if attempt < 14 && directoryRenameRetryDelay > 0 {
+			time.Sleep(directoryRenameRetryDelay)
 		}
 	}
 	return err

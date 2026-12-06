@@ -22,6 +22,7 @@ func transferTestLimits() fileTransferLimits {
 }
 
 func TestFileTransferStreamsLargeSelectionAndEmptyFolders(t *testing.T) {
+	t.Parallel()
 	source := filepath.Join(t.TempDir(), "Selected Ω")
 	if err := os.MkdirAll(filepath.Join(source, "Empty"), 0700); err != nil {
 		t.Fatal(err)
@@ -301,6 +302,7 @@ func TestFileTransferPreservesDestinationCreatedWhileReceiving(t *testing.T) {
 }
 
 func TestFileTransferGuestStreamingInterop(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("guest helper requires Linux")
 	}

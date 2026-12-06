@@ -9,9 +9,44 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
+func useFastRetryDelays(t *testing.T) {
+	t.Helper()
+	oldDownload := downloadRetryDelay
+	oldSetup := setupRetryDelay
+	oldRename := directoryRenameRetryDelay
+	downloadRetryDelay = func(int) time.Duration { return 0 }
+	setupRetryDelay = func(int) time.Duration { return 0 }
+	directoryRenameRetryDelay = 0
+	t.Cleanup(func() {
+		downloadRetryDelay = oldDownload
+		setupRetryDelay = oldSetup
+		directoryRenameRetryDelay = oldRename
+	})
+}
+
+func TestDefaultRetryDelays(t *testing.T) {
+	wantDownload := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second}
+	for i, want := range wantDownload {
+		if got := downloadRetryDelay(i + 1); got != want {
+			t.Fatalf("downloadRetryDelay(%d) = %v, want %v", i+1, got, want)
+		}
+	}
+	wantSetup := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second}
+	for i, want := range wantSetup {
+		if got := setupRetryDelay(i); got != want {
+			t.Fatalf("setupRetryDelay(%d) = %v, want %v", i, got, want)
+		}
+	}
+	if directoryRenameRetryDelay != 200*time.Millisecond {
+		t.Fatalf("directoryRenameRetryDelay = %v, want 200ms", directoryRenameRetryDelay)
+	}
+}
+
 func TestGetWithSetupRetryRecoversFromTemporaryFailure(t *testing.T) {
+	useFastRetryDelays(t)
 	configureSetupCancellation(false)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -66,6 +101,7 @@ func TestSetupFailureHelpExplainsPreflightDiskFull(t *testing.T) {
 }
 
 func TestGetWithSetupRetryStopsAfterBound(t *testing.T) {
+	useFastRetryDelays(t)
 	configureSetupCancellation(false)
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("lookup github.com: no such host")
