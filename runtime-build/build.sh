@@ -14,7 +14,20 @@ temp_root=${RUNNER_TEMP:-/tmp}
 if command -v cygpath >/dev/null 2>&1; then
     temp_root=$(cygpath -u "$temp_root")
 fi
-work=$(mktemp -d "$temp_root/try-omarchy-runtime.XXXXXX")
+if [[ -n "${RUNTIME_BUILD_WORK_DIR:-}" ]]; then
+    work=$RUNTIME_BUILD_WORK_DIR
+    if command -v cygpath >/dev/null 2>&1; then
+        work=$(cygpath -u "$work")
+    fi
+    if [[ -e "$work" ]]; then
+        echo "RUNTIME_BUILD_WORK_DIR already exists: $work" >&2
+        exit 1
+    fi
+    mkdir -p "$work"
+    work=$(cd "$work" && pwd)
+else
+    work=$(mktemp -d "$temp_root/try-omarchy-runtime.XXXXXX")
+fi
 trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf -- "$work"' EXIT
 
 python "$recipe/validate-lock.py" "$lock"

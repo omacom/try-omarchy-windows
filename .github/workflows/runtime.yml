@@ -77,8 +77,6 @@ jobs:
           key: runtime-ccache-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-${{ steps.msys2-paths.outputs.toolchain-hash }}-${{ hashFiles('runtime-build/build.sh', 'runtime-build/build-renderer.sh', 'runtime-build/install-sdl2.sh', 'runtime-build/sources.lock.json', 'runtime-build/patches/**') }}
           restore-keys: |
             runtime-ccache-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-${{ steps.msys2-paths.outputs.toolchain-hash }}-
-            runtime-ccache-windows-2025-${{ inputs.renderer_only && 'renderer' || 'full' }}-
-            runtime-ccache-windows-2025-
 
       - name: Install native SDL2
         if: ${{ !inputs.renderer_only }}
@@ -91,9 +89,9 @@ jobs:
         shell: msys2 {0}
         env:
           CCACHE_DIR: ${{ runner.temp }}/ccache
-          CCACHE_NOHASHDIR: "true"
           CCACHE_SLOPPINESS: time_macros,pch_defines,include_file_mtime,include_file_ctime
           CCACHE_MAXSIZE: 1G
+          RUNTIME_BUILD_WORK_DIR: ${{ runner.temp }}/runtime-work
         run: runtime-build/build.sh runtime-output
 
       - name: Build renderer engineering candidate
@@ -102,7 +100,6 @@ jobs:
         shell: msys2 {0}
         env:
           CCACHE_DIR: ${{ runner.temp }}/ccache
-          CCACHE_NOHASHDIR: "true"
           CCACHE_SLOPPINESS: time_macros,pch_defines,include_file_mtime,include_file_ctime
           CCACHE_MAXSIZE: 1G
         run: bash runtime-build/build-renderer.sh renderer-output
