@@ -28,10 +28,28 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Go
+        id: go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: app/go.mod
-          cache-dependency-path: app/go.sum
+          cache: false
+
+      - name: Locate Go caches
+        id: go-cache-paths
+        run: |
+          echo "gocache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "gomodcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go build and module outputs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ steps.go-cache-paths.outputs.gocache }}
+            ${{ steps.go-cache-paths.outputs.gomodcache }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-${{ hashFiles('app/**/*.go', 'app/ui-locales/**', 'app/testdata/**') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Test release helpers
         run: |
@@ -54,7 +72,8 @@ jobs:
         run: |
           go vet ./...
           # Win32 callbacks and COM APIs pass pointers through uintptr by contract.
-          GOOS=windows GOARCH=amd64 go vet -unsafeptr=false ./...
+          # Match -trimpath with the build step so compiled Windows packages stay cached.
+          GOOS=windows GOARCH=amd64 go vet -trimpath -unsafeptr=false ./...
 
       - name: Build Windows launcher
         working-directory: app
@@ -72,10 +91,29 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Go
+        id: go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: app/go.mod
-          cache-dependency-path: app/go.sum
+          cache: false
+
+      - name: Locate Go caches
+        id: go-cache-paths
+        shell: pwsh
+        run: |
+          "gocache=$(go env GOCACHE)" >> $env:GITHUB_OUTPUT
+          "gomodcache=$(go env GOMODCACHE)" >> $env:GITHUB_OUTPUT
+
+      - name: Cache Go build and module outputs
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ steps.go-cache-paths.outputs.gocache }}
+            ${{ steps.go-cache-paths.outputs.gomodcache }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-${{ hashFiles('app/**/*.go', 'app/ui-locales/**', 'app/testdata/**') }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('app/go.mod', 'app/go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
 
       - name: Test public release verification
         shell: pwsh
@@ -120,11 +158,11 @@ jobs:
       - name: Apply guest patches and run contract tests
         run: scripts/release/build-guest.sh --contract-only
 
-  guest-candidate:
-    name: Guest image candidate
+  guest-candidate-build:
+    name: Guest image build
     if: github.event_name == 'workflow_dispatch' && inputs.build_guest
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       ARTIFACT_DIR: ${{ github.workspace }}/guest-candidate
     steps:
@@ -148,7 +186,69 @@ jobs:
       - name: Remove unpacked test input
         run: rm -- "$ARTIFACT_DIR/rootfs.ext4"
 
+      - name: Share candidate boot files with upgrade runners
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: guest-candidate-boot
+          path: |
+            guest-candidate/build-spec.json
+            guest-candidate/initramfs-linux.img
+            guest-candidate/vmlinuz-linux
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Retain guest candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: guest-candidate
+          path: guest-candidate/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  guest-candidate-upgrade:
+    name: Guest image upgrade (${{ matrix.scenario }})
+    needs: guest-candidate-build
+    if: github.event_name == 'workflow_dispatch' && inputs.build_guest
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: standard
+            upgrade_flag: ""
+            work_dir: guest-upgrade
+            log_artifact: guest-upgrade-logs
+          - scenario: nautilus-dependent
+            upgrade_flag: --nautilus-dependent
+            work_dir: guest-upgrade-nautilus
+            log_artifact: guest-upgrade-nautilus-logs
+    env:
+      ARTIFACT_DIR: ${{ github.workspace }}/guest-candidate
+    steps:
+      - name: Check out source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Prepare guest upgrade runner
+        run: |
+          test "$(df --output=avail -B1G "$RUNNER_TEMP" | tail -1)" -ge 14
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-system-x86 zstd
+
+      - name: Download candidate boot files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: guest-candidate-boot
+          path: ${{ github.workspace }}/guest-candidate
+
       - name: Upgrade the published 4.5 guest
+        env:
+          UPGRADE_FLAG: ${{ matrix.upgrade_flag }}
+          WORK_DIR: ${{ matrix.work_dir }}
         run: |
           set -euo pipefail
           baseline="$RUNNER_TEMP/omarchy-4.5-baseline"
@@ -164,37 +264,27 @@ jobs:
           done
           zstd -d --long=28 --sparse --rm rootfs.ext4.zst -o rootfs.ext4
           popd
-          scripts/release/smoke-guest-upgrade.py "$baseline" "$ARTIFACT_DIR" "$RUNNER_TEMP/guest-upgrade"
-
-      - name: Upgrade a published guest that still needs Nautilus
-        run: |
-          rm -- "$RUNNER_TEMP/guest-upgrade/persistent.ext4"
-          scripts/release/smoke-guest-upgrade.py --nautilus-dependent \
-            "$RUNNER_TEMP/omarchy-4.5-baseline" "$ARTIFACT_DIR" "$RUNNER_TEMP/guest-upgrade-nautilus"
+          args=()
+          if [[ -n $UPGRADE_FLAG ]]; then
+            args+=("$UPGRADE_FLAG")
+          fi
+          scripts/release/smoke-guest-upgrade.py "${args[@]}" "$baseline" "$ARTIFACT_DIR" "$RUNNER_TEMP/$WORK_DIR"
 
       - name: Retain upgrade serial logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: guest-upgrade-logs
-          path: ${{ runner.temp }}/guest-upgrade/*.log
+          name: ${{ matrix.log_artifact }}
+          path: ${{ runner.temp }}/${{ matrix.work_dir }}/*.log
           retention-days: 7
           if-no-files-found: ignore
 
-      - name: Retain Nautilus upgrade serial logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: guest-upgrade-nautilus-logs
-          path: ${{ runner.temp }}/guest-upgrade-nautilus/*.log
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Retain guest candidate
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: guest-candidate
-          path: guest-candidate/
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
+  guest-candidate:
+    name: Guest image candidate
+    needs: [guest-candidate-build, guest-candidate-upgrade]
+    if: github.event_name == 'workflow_dispatch' && inputs.build_guest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm guest candidate checks passed
+        run: echo "Guest image candidate build, boot smoke, and upgrade checks passed."

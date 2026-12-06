@@ -22,6 +22,7 @@ import (
 )
 
 func TestStreamingClipboardGuestRoundTrip(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("guest Python helper runs on Linux")
 	}

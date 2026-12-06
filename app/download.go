@@ -51,13 +51,15 @@ type downloadOptions struct {
 	retryDelay  func(attempt int) time.Duration
 }
 
+var downloadRetryDelay = func(attempt int) time.Duration {
+	return time.Duration(1<<(attempt-1)) * 500 * time.Millisecond
+}
+
 func defaultDownloadOptions() downloadOptions {
 	return downloadOptions{
 		maxAttempts: 4,
 		idleTimeout: 90 * time.Second,
-		retryDelay: func(attempt int) time.Duration {
-			return time.Duration(1<<(attempt-1)) * 500 * time.Millisecond
-		},
+		retryDelay:  downloadRetryDelay,
 	}
 }
 

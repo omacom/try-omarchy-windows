@@ -86,6 +86,7 @@ func TestClipboardFilesRejectLinksAndCollisions(t *testing.T) {
 }
 
 func TestClipboardFilesRejectExpansionAndCorruption(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	z := zip.NewWriter(&b)
 	w, _ := z.Create("large")

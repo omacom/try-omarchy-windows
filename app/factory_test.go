@@ -141,6 +141,7 @@ func TestFactoryOnDemandCreationAndResetRequests(t *testing.T) {
 }
 
 func TestFactoryAcquisitionFailuresKeepWorkingInstallation(t *testing.T) {
+	useFastRetryDelays(t)
 	for _, mode := range []string{"offline", "404", "bad-archive", "bad-rootfs", "cancelled", "low-space", "bad-metadata"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := factoryPayloadFixture(t, []byte("exact pinned factory"))
@@ -624,6 +625,7 @@ func TestPortableBootOnlyPublicationDetachesOriginalBacking(t *testing.T) {
 }
 
 func TestFactoryDownloadResumesAfterInterruptedTransfer(t *testing.T) {
+	useFastRetryDelays(t)
 	fixture := factoryPayloadFixture(t, bytes.Repeat([]byte("exact pinned factory "), 4096))
 	cfg, files, server, _ := onDemandFixtureFiles(t, false, fixture)
 	full := files["rootfs.ext4.zst"]

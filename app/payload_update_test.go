@@ -50,6 +50,7 @@ func TestDirectoryUpdatePublishesAndRollsBack(t *testing.T) {
 }
 
 func TestFailedDirectoryPublicationKeepsRecoveryState(t *testing.T) {
+	useFastRetryDelays(t)
 	root := t.TempDir()
 	current := filepath.Join(root, "guest")
 	writeVersionFile(t, current, "old")

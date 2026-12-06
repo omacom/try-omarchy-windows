@@ -157,6 +157,56 @@ func TestWriteDiagnosticsWithNothingToCollectStillWritesFacts(t *testing.T) {
 	}
 }
 
+func TestDiagnosticRedactionASCIIAndUnicodeEdgeCases(t *testing.T) {
+	redactor := diagnosticRedactor{
+		paths: []string{`C:\Users\Alice\Work`, `/home/café/docs`, `Éclair/notes`, ""},
+		names: []string{"alice", "José", "Émile", "bob_1", ""},
+	}
+	asciiIn := `opened C:\users\ALICE\work\a.txt and c:\USERS\alice\WORK\b.txt for Alice, malice, alice_2, bob_1, bob_10, (bob_1)`
+	gotASCII := redactDiagnosticText(asciiIn, redactor)
+	wantASCII := `opened <redacted-path>\a.txt and <redacted-path>\b.txt for <redacted-name>, malice, alice_2, <redacted-name>, bob_10, (<redacted-name>)`
+	if gotASCII != wantASCII {
+		t.Fatalf("ASCII redaction:\n got: %s\nwant: %s", gotASCII, wantASCII)
+	}
+
+	unicodeIn := `file /home/CAFÉ/docs/x and éclair/NOTES/y by josé, Joséphine, éMILE and ALICE`
+	gotUnicode := redactDiagnosticText(unicodeIn, redactor)
+	wantUnicode := `file <redacted-path>/x and <redacted-path>/y by <redacted-name>, Joséphine, <redacted-name> and <redacted-name>`
+	if gotUnicode != wantUnicode {
+		t.Fatalf("Unicode redaction:\n got: %s\nwant: %s", gotUnicode, wantUnicode)
+	}
+
+	// Non-ASCII text folding to ASCII (Kelvin sign U+212A folds to 'k' under (?i)).
+	kelvinIn := "opened \u212Aen/docs/a.txt for \u212Aen"
+	if got := redactDiagnosticText(kelvinIn, diagnosticRedactor{paths: []string{"ken/docs"}, names: []string{"ken"}}); got != "opened <redacted-path>/a.txt for <redacted-name>" {
+		t.Fatalf("Unicode case-fold redaction: got %q", got)
+	}
+
+	// Needle longer than text and empty text must return unchanged without panicking.
+	if got := redactDiagnosticText("hi", redactor); got != "hi" {
+		t.Fatalf("short text redaction: got %q", got)
+	}
+	if got := redactDiagnosticText("", redactor); got != "" {
+		t.Fatalf("empty text redaction: got %q", got)
+	}
+
+	// Overlapping ASCII word boundaries where first candidate is inside a longer word.
+	wordIn := `banana ana-laptop ana`
+	gotWord := redactDiagnosticText(wordIn, diagnosticRedactor{names: []string{"ana"}})
+	wantWord := `banana <redacted-name>-laptop <redacted-name>`
+	if gotWord != wantWord {
+		t.Fatalf("word boundary redaction:\n got: %s\nwant: %s", gotWord, wantWord)
+	}
+
+	// Adversarial repeated characters with rejected word boundaries must stay linear.
+	repeated := strings.Repeat("a", 512*1024) + " Alice aaa"
+	gotRepeated := redactDiagnosticText(repeated, diagnosticRedactor{names: []string{"Alice", "aaa"}})
+	wantSuffix := " <redacted-name> <redacted-name>"
+	if !strings.HasSuffix(gotRepeated, wantSuffix) || len(gotRepeated) != 512*1024+len(wantSuffix) {
+		t.Fatalf("repeated-char redaction failed: len=%d", len(gotRepeated))
+	}
+}
+
 func keys(m map[string]string) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

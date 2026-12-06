@@ -79,7 +79,7 @@ python3 "$repo_root/migrate/build.py" --version "${RELEASE_TAG:-dev}" --output "
 install -Dm0755 "$work/importer/try-omarchy-import.pyz" \
   "$work/guest/factory-overlay/usr/local/lib/try-omarchy/try-omarchy-import.pyz"
 
-"$work/guest/test"
+python3 "$repo_root/scripts/release/run-guest-tests.py" "$work/guest"
 
 if ((contract_only)); then
   exit 0

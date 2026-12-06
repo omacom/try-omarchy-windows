@@ -51,6 +51,7 @@ func TestResetRetainsPreviousDiskAndPublishesFactory(t *testing.T) {
 }
 
 func TestResetFailuresPreserveOriginal(t *testing.T) {
+	useFastRetryDelays(t)
 	for _, mode := range []string{"missing-factory", "low-space", "cancelled", "locked", "pending-update", "invalid-size", "oversized-factory"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := resetFixture(t)
