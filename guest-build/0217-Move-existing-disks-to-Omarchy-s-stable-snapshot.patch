@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Tyler South <tsouth2@gmail.com>
 Date: Sun, 6 Dec 2026 22:14:33 -0500
-Subject: [PATCH 217/217] Move existing disks to Omarchy's stable snapshot
+Subject: [PATCH] Move existing disks to Omarchy's stable snapshot
 
 Every image so far shipped the builder's two Arch mirrors, and with Arch
 ahead of Omarchy's packages Update > Omarchy is refused on those disks.
@@ -25,7 +25,7 @@ Compatibility revision 85, runtime 4.6.0-5 for the refresh comments.
  .../try-omarchy-snapshot-sync.service         |   1 +
  .../system/try-omarchy-snapshot-sync.service  |  11 +
  .../usr/local/lib/try-omarchy/catch-up        |  32 +-
- .../usr/local/lib/try-omarchy/pacman-layer    | 168 ++++---
+ .../usr/local/lib/try-omarchy/pacman-layer    | 181 ++++---
  .../refresh-pacman/omarchy-refresh-pacman     |   6 +-
  .../omarchy/refresh-pacman-guest-layer.patch  |   6 +-
  guest/scripts/configure-rootfs.sh             |   5 -
@@ -43,12 +43,12 @@ Compatibility revision 85, runtime 4.6.0-5 for the refresh comments.
  guest/tests/test_native_nightlight.py         |   2 +-
  guest/tests/test_notification_privacy.py      |   4 +-
  guest/tests/test_qt612_palette.py             |   4 +-
- guest/tests/test_refresh_pacman.py            | 473 ++++++++++++++----
+ guest/tests/test_refresh_pacman.py            | 489 ++++++++++++++----
  guest/tests/test_snapper_guest.py             |   4 +-
  guest/tests/test_url_schemes.py               |   2 +-
  guest/tests/test_windows_volume_sync.py       |   2 +-
  guest/tests/verify.py                         |  18 +-
- 27 files changed, 555 insertions(+), 221 deletions(-)
+ 27 files changed, 584 insertions(+), 221 deletions(-)
  create mode 120000 guest/factory-overlay/etc/systemd/system/multi-user.target.wants/try-omarchy-snapshot-sync.service
  create mode 100644 guest/factory-overlay/etc/systemd/system/try-omarchy-snapshot-sync.service
 
@@ -147,7 +147,7 @@ index ac44486..7e048b7 100755
  
  # Every boot: a pacman hook keeps /usr/local/bin/ghostty linked to the wrapper
 diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
-index 1ee8bc0..aef5595 100755
+index 1ee8bc0..f79b9fd 100755
 --- a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
 +++ b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
 @@ -1,19 +1,17 @@
@@ -176,7 +176,7 @@ index 1ee8bc0..aef5595 100755
  #            before the user's pre-refresh-pacman hook, so the hook can still
  #            change servers or add repositories.
  #   sync     After that hook, refresh the package databases for the final
-@@ -25,35 +23,62 @@
+@@ -25,35 +23,65 @@
  #            Also keep the Aquamarine rebuild against a later pkgrel of the
  #            same source version. A newer source version can upgrade with
  #            Hyprland and the new ABI.
@@ -208,6 +208,9 @@ index 1ee8bc0..aef5595 100755
 +#            its packages against. Only a mirrorlist that is exactly those two
 +#            Arch mirrors is replaced, by the installed Omarchy release's
 +#            stable template; the old list is kept in the state directory.
++#            A disk whose pacman.conf takes Omarchy's packages from the rc
++#            or edge channel keeps its mirrors: the stable snapshot is not
++#            what those are built against.
 +#            The Arch package databases are removed, since the snapshot's are
 +#            older and a plain -Sy would keep them. Any other mirrorlist is
 +#            left alone. Either way a marker records that the disk was
@@ -250,16 +253,22 @@ index 1ee8bc0..aef5595 100755
    "omarchy-reinstall-pkgs c3767c3b27e7ccad073d8a79738da4a69710cdad12e4767668054ce1954f4070 353f12a240e7747e3b9425bfbe7382de31362a85c6e734fbd77b305f87a6625b"
  )
  
-@@ -69,7 +94,7 @@ same() {
+@@ -69,7 +97,13 @@ same() {
  
  # The active Server lines of a mirrorlist.
  servers() {
 -  sed -n 's/^[[:space:]]*Server[[:space:]]*=[[:space:]]*//p' "$1"
 +  sed -n 's/^[[:space:]]*Server[[:space:]]*=[[:space:]]*//; T; s/[[:space:]]*$//; p' "$1"
++}
++
++# pacman.conf takes Omarchy's own packages from the rc or edge channel.
++off_stable() {
++  regular "$config" &&
++    grep -Eq '^[[:space:]]*Server[[:space:]]*=[[:space:]]*https://pkgs\.omarchy\.org/(rc|edge)/' "$config"
  }
  
  # A mirrorlist that only names Omarchy's mirrors (stable-mirror, rc-mirror,
-@@ -84,17 +109,6 @@ omarchy_mirrors() {
+@@ -84,17 +118,6 @@ omarchy_mirrors() {
    (( count > 0 ))
  }
  
@@ -277,7 +286,7 @@ index 1ee8bc0..aef5595 100755
  has_local_repo() {
    grep -q '^[[:space:]]*\[try-omarchy\][[:space:]]*$' "$1"
  }
-@@ -157,37 +171,10 @@ EOF
+@@ -157,37 +180,10 @@ EOF
    echo "added the Try Omarchy package repository to $config" >&2
  }
  
@@ -315,7 +324,7 @@ index 1ee8bc0..aef5595 100755
  }
  
  sync() {
-@@ -247,7 +234,6 @@ commands() {
+@@ -247,7 +243,6 @@ commands() {
  }
  
  repair() {
@@ -323,7 +332,7 @@ index 1ee8bc0..aef5595 100755
    if ! regular "$config"; then
      echo "left $config alone: not a regular file"
      return 0
-@@ -257,10 +243,6 @@ repair() {
+@@ -257,10 +252,6 @@ repair() {
      echo "left $config alone: it has no Try Omarchy repository, but the mirrorlist is not Omarchy's"
      return 0
    fi
@@ -334,7 +343,7 @@ index 1ee8bc0..aef5595 100755
    # A refused refresh changed no packages, so put back what it replaced when
    # Omarchy's backup is the guest's own and nobody edited the template since.
    if unedited_template && regular "$config.bak" && has_local_repo "$config.bak"; then
-@@ -269,7 +251,61 @@ repair() {
+@@ -269,7 +260,65 @@ repair() {
    fi
    hold_kernel 2>&1
    add_local_repo 2>&1
@@ -361,6 +370,10 @@ index 1ee8bc0..aef5595 100755
 +  fi
 +  if [[ $(servers "$mirrorlist") != "$shipped_arch_mirrors" ]]; then
 +    decided "left $mirrorlist on its own mirrors: not the Arch mirrors the image shipped"
++    return 0
++  fi
++  if off_stable; then
++    decided "left $mirrorlist on the Arch mirrors: pacman.conf is on Omarchy's rc or edge channel, not stable"
 +    return 0
 +  fi
 +  if ! regular "$template" || [[ -z $(servers "$template") ]]; then
@@ -397,7 +410,7 @@ index 1ee8bc0..aef5595 100755
  }
  
  case ${1:-} in
-@@ -278,8 +314,10 @@ case ${1:-} in
+@@ -278,8 +327,10 @@ case ${1:-} in
    ignore) ignore ;;
    repair) repair ;;
    commands) commands ;;
@@ -675,7 +688,7 @@ index 018a99c..227c4fb 100644
          self.assertIn('Before=display-manager.service', service)
          catch_up = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
 diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
-index 234650e..f0fa42e 100644
+index 234650e..dfe8308 100644
 --- a/guest/tests/test_refresh_pacman.py
 +++ b/guest/tests/test_refresh_pacman.py
 @@ -1,12 +1,13 @@
@@ -938,7 +951,7 @@ index 234650e..f0fa42e 100644
  
  
  class CommandsTests(unittest.TestCase):
-@@ -485,6 +510,208 @@ class CommandsTests(unittest.TestCase):
+@@ -485,6 +510,224 @@ class CommandsTests(unittest.TestCase):
              self.assertEqual((self.bin / name).read_bytes(), (LEGACY / 'bin' / name).read_bytes())
  
  
@@ -1007,6 +1020,22 @@ index 234650e..f0fa42e 100644
 +        self.assertEqual(self.databases(), self.KEPT)
 +        self.assertTrue(self.pending.exists())
 +        self.assertIn('moved', self.marker.read_text())
++
++    def test_a_disk_on_the_rc_or_edge_channel_keeps_its_mirrors(self):
++        self.mirrorlist.write_text(ARCH_MIRRORS)
++        conf = self.root / 'pacman.conf'
++        for channel in ('rc', 'edge'):
++            conf.write_text(f'[omarchy]\nServer = https://pkgs.omarchy.org/{channel}/$arch\n')
++            before = self.snapshot()
++            self.assertIn('left', self.layer('switch'))
++            self.assertEqual(self.snapshot(), before)
++            self.assertFalse(self.pending.exists())
++            self.assertIn('channel', self.marker.read_text())
++            self.marker.unlink()
++        # The same disk on the stable channel moves.
++        conf.write_text('[omarchy]\nServer = https://pkgs.omarchy.org/stable/$arch\n')
++        self.assertIn('moved', self.layer('switch'))
++        self.assertEqual(self.mirrorlist.read_text(), STABLE_MIRRORS)
 +
 +    def test_comments_and_spacing_do_not_matter(self):
 +        listed = ('# Arch Linux repository mirrorlist\n\n#Server = https://example.org/$repo/os/$arch\n'
@@ -1147,7 +1176,7 @@ index 234650e..f0fa42e 100644
  FAKES = {
      # The refresh asks for root with sudo; the tests already run as root.
      'sudo': '#!/bin/bash\nexec "$@"\n',
-@@ -498,11 +725,12 @@ FAKES = {
+@@ -498,11 +741,12 @@ FAKES = {
  
  @unittest.skipUnless(ALPM, 'requires an Arch builder as root')
  class RefreshTransactionTests(unittest.TestCase):
@@ -1164,7 +1193,7 @@ index 234650e..f0fa42e 100644
      """
  
      def setUp(self):
-@@ -520,7 +748,7 @@ class RefreshTransactionTests(unittest.TestCase):
+@@ -520,7 +764,7 @@ class RefreshTransactionTests(unittest.TestCase):
          for path in self.repos.values():
              path.mkdir(parents=True)
          self.arch_mirrors = f'Server = file://{self.base}/rolling/$repo\n'
@@ -1173,7 +1202,7 @@ index 234650e..f0fa42e 100644
  
          # Omarchy's stable templates, pointed at the fixture repositories.
          options = f'''[options]
-@@ -545,7 +773,7 @@ Include = {self.mirrorlist}
+@@ -545,7 +789,7 @@ Include = {self.mirrorlist}
          templates = self.omarchy / 'default/pacman'
          templates.mkdir(parents=True)
          (templates / 'pacman-stable.conf').write_text(options + repositories)
@@ -1182,7 +1211,7 @@ index 234650e..f0fa42e 100644
          for path in ('bin/omarchy-apply-pacman', 'install/helpers/pacman.sh'):
              (self.omarchy / path).parent.mkdir(parents=True, exist_ok=True)
              shutil.copy(UPSTREAM / path, self.omarchy / path)
-@@ -564,9 +792,10 @@ Include = {self.mirrorlist}
+@@ -564,9 +808,10 @@ Include = {self.mirrorlist}
          self.env = {'PATH': f'{self.bin}:/usr/bin:/bin', 'HOME': str(self.base), 'OMARCHY_PATH': str(self.omarchy),
                      'PACMAN_CONF': str(self.config), 'TRY_OMARCHY_PACMAN_CONF': str(self.config),
                      'TRY_OMARCHY_MIRRORLIST': str(self.mirrorlist),
@@ -1195,7 +1224,7 @@ index 234650e..f0fa42e 100644
  
          installed = [self.package('local', 'aquamarine', '0.16.0-1.1', provides='libaquamarine.so=15-64'),
                       self.package('local', 'try-omarchy-runtime', '4.5.0-16', depends='aquamarine>=0.16.0-1'),
-@@ -579,9 +808,10 @@ Include = {self.mirrorlist}
+@@ -579,9 +824,10 @@ Include = {self.mirrorlist}
          self.package('rolling/extra', 'linux', '3-1')
          self.package('rolling/extra', 'linux-headers', '3-1')
          self.package('rolling/extra', 'foo', '3-1')
@@ -1209,7 +1238,7 @@ index 234650e..f0fa42e 100644
          for name in ('linux', 'linux-headers', 'foo'):
              self.package('snapshot/extra', name, '1-1')
          self.pacman('-U', '--noscriptlet', *map(str, installed))
-@@ -616,7 +846,7 @@ Include = {self.mirrorlist}
+@@ -616,7 +862,7 @@ Include = {self.mirrorlist}
  
      def pacman(self, *args, config=None):
          result = subprocess.run(['pacman', '--noconfirm', '--config', str(config or self.config), *args],
@@ -1218,7 +1247,7 @@ index 234650e..f0fa42e 100644
          self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
          return result.stdout
  
-@@ -647,64 +877,100 @@ Include = {self.mirrorlist}
+@@ -647,64 +893,100 @@ Include = {self.mirrorlist}
              self.command('omarchy-refresh-pacman', patch)
          return subprocess.run([str(self.command(name, patch))], env=self.env, text=True, capture_output=True)
  
@@ -1346,7 +1375,7 @@ index 234650e..f0fa42e 100644
          self.assertEqual((after['aquamarine'], after['hyprland']), ('0.17.0-1', '3-1'))
          self.pacman('-Dk')
  
-@@ -718,37 +984,36 @@ Include = {self.mirrorlist}
+@@ -718,37 +1000,36 @@ Include = {self.mirrorlist}
              f"sed -i 's|file:///nonexistent|file://{self.repos['omarchy']}|' {self.config}\n")
          result = self.run_command('omarchy-refresh-pacman')
          self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

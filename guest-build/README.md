@@ -47,8 +47,9 @@ Omarchy install does, instead of rolling Arch. Patch 0215 builds and locks the
 image against the snapshot (`guest/mirrorlist-x86_64`, a verbatim copy of the
 pinned release's `mirrorlist-stable`, checked by the build), ships it as the
 guest's mirrorlist and removes `packageCachePins` and its tooling. Patch 0216
-refreshes the lock: 28 packages newer than the snapshot, the kernel among
-them, go back to its versions (`linux 7.3.6.arch1-2`). Patch 0217 moves
+refreshes the lock: the 28 packages the previous lock had newer than the
+snapshot go back to its versions. The kernel is `linux 7.3.6.arch1-2`, as
+v0.17.0 shipped. Patch 0217 moves
 existing disks before login: a mirrorlist that is exactly the image's two Arch
 mirrors becomes the installed Omarchy release's stable template, the Arch
 package databases are removed, and a new service downloads the snapshot's once

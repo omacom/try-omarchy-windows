@@ -238,7 +238,10 @@ the image carries no copy of its own. The old list is kept in
 databases are removed first: the snapshot's are older than databases synced
 from Arch, so a plain `pacman -Sy` would otherwise keep Arch's. `omarchy.db`
 and the local repository's database stay. Any other mirrorlist, a linked one,
-or one already on Omarchy's mirrors is left alone. Either way
+or one already on Omarchy's mirrors is left alone. So is a disk whose
+`pacman.conf` takes Omarchy's packages from the rc or edge channel, since the
+stable snapshot is not what those are built against; `omarchy refresh pacman`
+gives it that channel's mirrorlist. Either way
 `/var/lib/try-omarchy/snapshot-switch` records the decision, so a list the user
 puts back afterwards is not replaced again. If Omarchy's template is missing,
 nothing is decided and the next boot tries again. `pacman.conf` is never
@@ -265,7 +268,10 @@ kernel hold and `[try-omarchy]`. The repair before login acts when
 `pacman.conf` has no `[try-omarchy]` while the mirrorlist names only Omarchy's
 mirrors, which is what an unpatched refresh leaves. It adds the hold and the
 local repository back, restores `pacman.conf.bak` only while `pacman.conf` is
-still exactly Omarchy's template, and never writes the mirrorlist. Runtime
+still exactly Omarchy's template, and never writes the mirrorlist. Since a
+switched disk names only Omarchy's mirrors, this now also applies to a disk
+whose owner removed `[try-omarchy]` by hand while on the Arch mirrors: the
+repository and the hold come back at the next boot. Runtime
 `4.6.0-5` carries the reviewed refresh patch with its comment updated, so
 `refresh-pacman-guest-layer` has new patch and `bin/omarchy-refresh-pacman`
 after digests in the guest spec, and the 4.5.0 copy that catch-up installs on
