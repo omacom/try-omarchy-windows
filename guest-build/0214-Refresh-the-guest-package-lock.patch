@@ -4,11 +4,11 @@ Date: Sun, 6 Dec 2026 21:11:39 -0500
 Subject: [PATCH] Refresh the guest package lock
 
 ---
- guest/packages.lock.json | 14 +++++++-------
- 1 file changed, 7 insertions(+), 7 deletions(-)
+ guest/packages.lock.json | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
 
 diff --git a/guest/packages.lock.json b/guest/packages.lock.json
-index 00d3972..fda9ecb 100644
+index 00d3972..728fc4f 100644
 --- a/guest/packages.lock.json
 +++ b/guest/packages.lock.json
 @@ -212,7 +212,7 @@
@@ -58,12 +58,3 @@ index 00d3972..fda9ecb 100644
      "sudo": "1.9.17.p2-7",
      "svt-av1": "4.3.0-1",
      "systemd": "262.2-1",
-@@ -657,7 +657,7 @@
-     "xcb-util-wm": "0.4.2-2",
-     "xdg-desktop-portal": "1.22.1-2",
-     "xdg-desktop-portal-gtk": "1.15.3-2",
--    "xdg-desktop-portal-hyprland": "1.5.0-2",
-+    "xdg-desktop-portal-hyprland": "1.5.0-3",
-     "xdg-terminal-exec": "0.14.4-1",
-     "xdg-user-dirs": "0.20-1",
-     "xdg-utils": "1.2.1-2",

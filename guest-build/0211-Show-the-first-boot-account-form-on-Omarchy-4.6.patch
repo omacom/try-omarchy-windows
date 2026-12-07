@@ -12,7 +12,7 @@ the new account in through SDDM.
 ---
  guest/build.sh                                |  12 ++
  .../usr/local/lib/try-omarchy/keep-autologin  |  25 ++-
- .../usr/local/lib/try-omarchy/provision-owner |  34 +++-
+ .../usr/local/lib/try-omarchy/provision-owner |  36 +++-
  guest/packages.txt                            |   1 +
  guest/scripts/finalize-rootfs.sh              |  13 +-
  guest/tests/test_aquamarine_contract.py       |   2 +-
@@ -33,7 +33,7 @@ the new account in through SDDM.
  guest/tests/test_url_schemes.py               |   2 +-
  guest/tests/test_windows_volume_sync.py       |   2 +-
  guest/tests/verify.py                         |  27 ++-
- 23 files changed, 311 insertions(+), 24 deletions(-)
+ 23 files changed, 313 insertions(+), 24 deletions(-)
  create mode 100644 guest/tests/test_owner_setup.py
 
 diff --git a/guest/build.sh b/guest/build.sh
@@ -97,10 +97,10 @@ index 5c93448..49e84c8 100755
  sync
  exit 0
 diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner b/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner
-index 4f4ddb3..0aaf6ae 100755
+index 4f4ddb3..9d58835 100755
 --- a/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner
 +++ b/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner
-@@ -1,8 +1,38 @@
+@@ -1,8 +1,40 @@
  #!/bin/bash
  set -euo pipefail
  
@@ -128,7 +128,9 @@ index 4f4ddb3..0aaf6ae 100755
 +
 +if [[ -f /var/lib/omarchy/provisioning/pending ]] && grep -q kmscon "$provisioner" && ! kmscon_ready; then
 +  echo "[$(date '+%Y-%m-%d %H:%M:%S')] try-omarchy: installing kmscon for the setup form" >>"$log"
-+  pacman -U --noconfirm "$packages"/*.pkg.tar.zst >>"$log" 2>&1 || true
++  # --overwrite: an install cut off before pacman recorded it leaves files
++  # that belong to these packages and would otherwise stop the next attempt.
++  pacman -U --noconfirm --overwrite '*' "$packages"/*.pkg.tar.zst >>"$log" 2>&1 || true
 +  # Stock WHPX can drop writes made shortly before poweroff; make these stick.
 +  sync
 +  if ! kmscon_ready; then
@@ -331,7 +333,7 @@ index 6b02761..f71d58e 100644
          self.assertIn('previous_revision < 52', catch_up)
 diff --git a/guest/tests/test_owner_setup.py b/guest/tests/test_owner_setup.py
 new file mode 100644
-index 0000000..0146db8
+index 0000000..e233355
 --- /dev/null
 +++ b/guest/tests/test_owner_setup.py
 @@ -0,0 +1,191 @@
@@ -406,7 +408,7 @@ index 0000000..0146db8
 +        self.fake("sleep", f'echo "sleep $*" >>"{self.calls}"')
 +        self.fake("sync", f'echo sync >>"{self.calls}"')
 +        packages = self.root / "usr/share/try-omarchy/owner-setup-packages"
-+        self.installed = f"pacman -U --noconfirm {packages}/kmscon-1-1-x86_64.pkg.tar.zst {packages}/libtsm-1-1-x86_64.pkg.tar.zst"
++        self.installed = f"pacman -U --noconfirm --overwrite * {packages}/kmscon-1-1-x86_64.pkg.tar.zst {packages}/libtsm-1-1-x86_64.pkg.tar.zst"
 +
 +    def pacman(self, install: str) -> None:
 +        self.fake("pacman", f'if [[ $1 == -Qkq ]]; then [[ "$*" == "-Qkq kmscon kmscon-terminfo libtsm" && -e "{self.complete}" ]]; exit; fi\n{install}')
@@ -590,7 +592,7 @@ index 73859fe..c5dedb3 100644
  
  
 diff --git a/guest/tests/verify.py b/guest/tests/verify.py
-index 0f3eed2..a175a3e 100755
+index 0f3eed2..baf7098 100755
 --- a/guest/tests/verify.py
 +++ b/guest/tests/verify.py
 @@ -243,6 +243,31 @@ def main() -> None:
@@ -605,7 +607,7 @@ index 0f3eed2..a175a3e 100755
 +        "kmscon" in package_text.decode().split()
 +        and "for name in kmscon kmscon-terminfo libtsm; do" in build_script
 +        and owner_packages in build_script
-+        and 'pacman -U --noconfirm "$packages"/*.pkg.tar.zst' in provision_dispatch
++        and """pacman -U --noconfirm --overwrite '*' "$packages"/*.pkg.tar.zst""" in provision_dispatch
 +        and "pacman -Qkq kmscon kmscon-terminfo libtsm" in provision_dispatch
 +        and f"packages=/{owner_packages}" in provision_dispatch
 +        and "[[ -x /usr/bin/kmscon ]] ||" in finalize_script
