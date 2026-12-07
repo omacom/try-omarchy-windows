@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Choosing **My own username and password** on a new install shows Omarchy's
+  setup form again and signs the new account in to the desktop. In v0.17.0 the
+  window stayed empty because the Omarchy 4.6 form needs a console program the
+  image left out. An install stuck on that empty window repairs itself on its
+  next start with this version, without a new image download (#446).
+
 ## v0.17.0 - 2026-12-05
 
 - The guest now ships Omarchy 4.6.0, including Folio Files, Omaview, Game

@@ -21,7 +21,9 @@ release. Downloads are not a count of unique active installations.
 2. Boot the baseline copy and seed identifiable data with the guest check below.
    Upgrade that copy to the exact candidate using the supported pinned candidate
    flow. Check a visible, usable desktop, then verify the seeded files, empty
-   directory, settings and account identity. Check the fresh candidate too.
+   directory, settings and account identity. Check the fresh candidate too:
+   choose **My own username and password**, complete the form and reach the
+   desktop. Quick start alone skips Omarchy's first-boot form.
 3. Run the focused native Windows tests below on the interactive scheduled-task
    desktop. Read their results: a skipped test or a scheduled task returning zero
    does not prove a feature worked.

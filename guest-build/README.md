@@ -28,6 +28,13 @@ VM display scale and rotation following the window size and makes the Nautilus
 Patch 0207 keeps monitor recovery from reloading Hyprland during package
 replacement and waits for the new compositor if the running one was replaced.
 
+Patches 0211 and 0212, with compatibility revision 84, make the first-boot
+account form work on Omarchy 4.6. Upstream draws the form in kmscon and
+records the first login for greetd. The image now ships kmscon, and after the
+form the new account is signed in through SDDM. Disks created by the v0.17.0
+image lack kmscon, so the initramfs carries its three package archives and the
+first boot installs them offline before the form starts.
+
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching
 review. The review distinguishes physical hardware and firmware, persistent

@@ -207,6 +207,18 @@ turns the action on later.
 Other disks switch to Folio and remove only the unchanged, unowned Try Omarchy Nautilus
 extension. Both file managers use the file types allowed in Windows Settings.
 
+Compatibility revision 84 repairs first boots that chose **My own username and
+password** on a disk created by the v0.17.0 image. Omarchy 4.6 draws the setup
+form in kmscon, which that image left out, so the window stayed empty. The
+initramfs now carries the kmscon, kmscon-terminfo and libtsm archives of the
+current image. While setup is still pending and kmscon is missing, the first
+boot installs them with `pacman -U`, without a network, and then starts the
+form. If that fails, the window says how to continue with `-instant` or
+`-fresh` instead of staying empty. After the form, the new account is signed in
+through SDDM, because Omarchy 4.6 records the first login for greetd only.
+Disks that already have an account are unchanged, and no **Update > Omarchy**
+is needed.
+
 New users get Chrome. Existing users keep their current browser and editor.
 Chrome and Chromium both get native Wayland IME flags through **Install >
 Browser**, and the update adds the flag to existing profiles.
