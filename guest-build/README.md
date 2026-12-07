@@ -35,6 +35,16 @@ form the new account is signed in through SDDM. Disks created by the v0.17.0
 image lack kmscon, so the initramfs carries its three package archives and the
 first boot installs them offline before the form starts.
 
+Patches 0213 and 0214 pin `hyprgraphics`, `hyprtoolkit` and
+`hyprland-guiutils` (`inputs.packageCachePins` in the guest spec) at the
+versions v0.17.0 shipped. Arch moved all three past the library versions
+Omarchy's Hyprland package is built against, and the package set stopped
+resolving. `guest/scripts/package-cache-pins.sh` fetches a pinned archive and
+its signature from the Arch Linux Archive when the builder's cache lacks it,
+and the lock refresh resolves around the pins. Remove a pin once Omarchy's
+repository carries a Hyprland built against the newer library: delete it from
+the spec and refresh the lock.
+
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching
 review. The review distinguishes physical hardware and firmware, persistent
