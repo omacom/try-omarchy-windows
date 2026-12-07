@@ -290,9 +290,53 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  guest-candidate-first-boot-repair:
+    name: Guest image first-boot repair
+    needs: guest-candidate-build
+    if: github.event_name == 'workflow_dispatch' && inputs.build_guest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ARTIFACT_DIR: ${{ github.workspace }}/guest-candidate
+    steps:
+      - name: Check out source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Prepare guest smoke runner
+        run: |
+          test "$(df --output=avail -B1G "$RUNNER_TEMP" | tail -1)" -ge 14
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-system-x86 zstd
+
+      - name: Download candidate boot files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: guest-candidate-boot
+          path: ${{ github.workspace }}/guest-candidate
+
+      # The v0.17.0 image has Omarchy 4.6's setup form without the kmscon it
+      # is drawn in. The candidate's boot files must repair such a disk.
+      - name: Complete the account form on a v0.17.0 disk
+        run: |
+          set -euo pipefail
+          disk="$RUNNER_TEMP/v0.17.0-disk"
+          mkdir "$disk"
+          pushd "$disk"
+          base=https://github.com/omacom/try-omarchy-windows/releases/download/v0.17.0
+          for file in SHA256SUMS rootfs.ext4.zst; do
+            curl --fail --silent --show-error --location "$base/$file" --output "$file"
+          done
+          awk '$2 == "rootfs.ext4.zst" {print; n++} END {exit n != 1}' SHA256SUMS | sha256sum --check
+          zstd -d --long=28 --sparse --rm rootfs.ext4.zst -o rootfs.ext4
+          popd
+          scripts/release/smoke-guest-owner.py "$ARTIFACT_DIR" \
+            --disk-image "$disk/rootfs.ext4" --expect-offline-kmscon
+
   guest-candidate:
     name: Guest image candidate
-    needs: [guest-candidate-build, guest-candidate-upgrade]
+    needs: [guest-candidate-build, guest-candidate-upgrade, guest-candidate-first-boot-repair]
     if: github.event_name == 'workflow_dispatch' && inputs.build_guest
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -60,5 +60,35 @@ class KeyEventTests(unittest.TestCase):
         self.assertEqual(set(owner.EXPECTED_FACTS), set(owner.FACT_CHECKS))
 
 
+class NextScreenTests(unittest.TestCase):
+    def wait(self, frames: list[bytes | None], before: bytes, timeout: float = 5.0) -> bytes | None:
+        clock = [0.0]
+        original = owner.time.monotonic
+        owner.time.monotonic = lambda: clock[0]
+        self.addCleanup(setattr, owner.time, "monotonic", original)
+        remaining = list(frames)
+
+        def capture() -> bytes | None:
+            return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+        def pump(seconds: float) -> None:
+            clock[0] += seconds
+
+        return owner.wait_for_next_screen(capture, pump, before, timeout)
+
+    def test_returns_the_new_screen_once_it_stops_changing(self) -> None:
+        self.assertEqual(self.wait([b"old", b"old", b"drawing", b"new", b"new"], b"old"), b"new")
+
+    def test_reports_a_screen_that_never_changes(self) -> None:
+        self.assertIsNone(self.wait([b"old"], b"old"))
+
+    def test_a_failed_capture_is_not_a_change(self) -> None:
+        self.assertIsNone(self.wait([None], b"old"))
+
+    def test_an_animated_screen_settles_when_time_runs_out(self) -> None:
+        frames = [bytes([value]) for value in range(1, 60)]
+        self.assertIsNotNone(self.wait(frames, b"old", timeout=3.0))
+
+
 if __name__ == "__main__":
     unittest.main()

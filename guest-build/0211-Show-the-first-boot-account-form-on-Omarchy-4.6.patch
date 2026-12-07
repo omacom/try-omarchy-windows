@@ -12,7 +12,7 @@ the new account in through SDDM.
 ---
  guest/build.sh                                |  12 ++
  .../usr/local/lib/try-omarchy/keep-autologin  |  25 ++-
- .../usr/local/lib/try-omarchy/provision-owner |  22 ++-
+ .../usr/local/lib/try-omarchy/provision-owner |  34 +++-
  guest/packages.txt                            |   1 +
  guest/scripts/finalize-rootfs.sh              |  13 +-
  guest/tests/test_aquamarine_contract.py       |   2 +-
@@ -26,14 +26,14 @@ the new account in through SDDM.
  guest/tests/test_live_update.py               |   2 +-
  guest/tests/test_native_nightlight.py         |   2 +-
  guest/tests/test_notification_privacy.py      |   2 +-
- guest/tests/test_owner_setup.py               | 172 ++++++++++++++++++
+ guest/tests/test_owner_setup.py               | 191 ++++++++++++++++++
  guest/tests/test_qt612_palette.py             |   2 +-
  guest/tests/test_refresh_pacman.py            |   2 +-
  guest/tests/test_snapper_guest.py             |   2 +-
  guest/tests/test_url_schemes.py               |   2 +-
  guest/tests/test_windows_volume_sync.py       |   2 +-
- guest/tests/verify.py                         |  26 ++-
- 23 files changed, 280 insertions(+), 23 deletions(-)
+ guest/tests/verify.py                         |  27 ++-
+ 23 files changed, 311 insertions(+), 24 deletions(-)
  create mode 100644 guest/tests/test_owner_setup.py
 
 diff --git a/guest/build.sh b/guest/build.sh
@@ -97,26 +97,41 @@ index 5c93448..49e84c8 100755
  sync
  exit 0
 diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner b/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner
-index 4f4ddb3..d0e6ed3 100755
+index 4f4ddb3..0aaf6ae 100755
 --- a/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner
 +++ b/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner
-@@ -5,4 +5,24 @@ if grep -qw 'tryomarchy.instant=1' /proc/cmdline; then
+@@ -1,8 +1,38 @@
+ #!/bin/bash
+ set -euo pipefail
+ 
+-if grep -qw 'tryomarchy.instant=1' /proc/cmdline; then
++# Disks from before quick start have this dispatcher but not the trial script.
++if grep -qw 'tryomarchy.instant=1' /proc/cmdline &&
++  [[ -x /usr/local/lib/try-omarchy/provision-instant-trial ]]; then
    exec /usr/local/lib/try-omarchy/provision-instant-trial
  fi
  
 -exec /usr/bin/omarchy-provision-owner
 +# Omarchy 4.6 draws the first-boot form in kmscon and starts it again for as
-+# long as setup is pending, so a disk without kmscon shows an empty console
-+# forever. The v0.17.0 image left kmscon out: install the copies the launcher
-+# delivers, offline, before the form starts.
++# long as setup is pending, so a disk without a working kmscon shows an empty
++# console forever. The v0.17.0 image left kmscon out: install the copies the
++# launcher delivers, offline, before the form starts.
 +provisioner=/usr/bin/omarchy-provision-owner
 +packages=/usr/share/try-omarchy/owner-setup-packages
 +log=/var/log/omarchy-provision-owner.log
-+if [[ -f /var/lib/omarchy/provisioning/pending && ! -x /usr/bin/kmscon ]] &&
-+  grep -q kmscon "$provisioner"; then
++
++# Every file of the three packages, not only the binary: a window closed
++# during the install can leave part of them behind.
++kmscon_ready() {
++  [[ -x /usr/bin/kmscon ]] && pacman -Qkq kmscon kmscon-terminfo libtsm >/dev/null 2>&1
++}
++
++if [[ -f /var/lib/omarchy/provisioning/pending ]] && grep -q kmscon "$provisioner" && ! kmscon_ready; then
 +  echo "[$(date '+%Y-%m-%d %H:%M:%S')] try-omarchy: installing kmscon for the setup form" >>"$log"
-+  pacman -U --noconfirm --needed "$packages"/*.pkg.tar.zst >>"$log" 2>&1 || true
-+  if [[ ! -x /usr/bin/kmscon ]]; then
++  pacman -U --noconfirm "$packages"/*.pkg.tar.zst >>"$log" 2>&1 || true
++  # Stock WHPX can drop writes made shortly before poweroff; make these stick.
++  sync
++  if ! kmscon_ready; then
 +    # Say so instead of leaving an empty window. Setup stays pending.
 +    printf '\n  Try Omarchy could not start account setup.\n\n'
 +    printf '  Close this window, then start Try Omarchy with -instant to use the\n'
@@ -316,10 +331,10 @@ index 6b02761..f71d58e 100644
          self.assertIn('previous_revision < 52', catch_up)
 diff --git a/guest/tests/test_owner_setup.py b/guest/tests/test_owner_setup.py
 new file mode 100644
-index 0000000..d83632e
+index 0000000..0146db8
 --- /dev/null
 +++ b/guest/tests/test_owner_setup.py
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,191 @@
 +"""Behavioral tests for the first-boot account setup helpers.
 +
 +The helpers use absolute system paths, so each test runs a copy whose paths
@@ -382,10 +397,19 @@ index 0000000..d83632e
 +        self.write("usr/share/try-omarchy/owner-setup-packages/kmscon-1-1-x86_64.pkg.tar.zst")
 +        self.write("usr/share/try-omarchy/owner-setup-packages/libtsm-1-1-x86_64.pkg.tar.zst")
 +        self.provisioner("exec kmscon --login -- \"$0\"")
-+        self.write("usr/local/lib/try-omarchy/provision-instant-trial", f'#!/bin/bash\necho instant >>"{self.calls}"\n', 0o755)
-+        # A working pacman installs kmscon; tests replace it to fail.
-+        self.fake("pacman", f'echo "pacman $*" >>"{self.calls}"; install -Dm755 /dev/null "{self.root}/usr/bin/kmscon"')
++        self.trial = self.write("usr/local/lib/try-omarchy/provision-instant-trial", f'#!/bin/bash\necho instant >>"{self.calls}"\n', 0o755)
++        # The file check passes once every package file is in place; a working
++        # install puts them there. Tests replace the install to fail.
++        self.complete = self.root / "packages-complete"
++        self.install = f'echo "pacman $*" >>"{self.calls}"; install -Dm755 /dev/null "{self.root}/usr/bin/kmscon"; touch "{self.complete}"'
++        self.pacman(self.install)
 +        self.fake("sleep", f'echo "sleep $*" >>"{self.calls}"')
++        self.fake("sync", f'echo sync >>"{self.calls}"')
++        packages = self.root / "usr/share/try-omarchy/owner-setup-packages"
++        self.installed = f"pacman -U --noconfirm {packages}/kmscon-1-1-x86_64.pkg.tar.zst {packages}/libtsm-1-1-x86_64.pkg.tar.zst"
++
++    def pacman(self, install: str) -> None:
++        self.fake("pacman", f'if [[ $1 == -Qkq ]]; then [[ "$*" == "-Qkq kmscon kmscon-terminfo libtsm" && -e "{self.complete}" ]]; exit; fi\n{install}')
 +
 +    def provisioner(self, body: str) -> None:
 +        self.write("usr/bin/omarchy-provision-owner", f'#!/bin/bash\necho form >>"{self.calls}"\nexit 0\n# {body}\n', 0o755)
@@ -393,18 +417,21 @@ index 0000000..d83632e
 +    def test_installs_the_delivered_kmscon_before_the_form_on_a_disk_without_it(self) -> None:
 +        result = self.run_copy(DISPATCH)
 +        self.assertEqual(result.returncode, 0, result.stderr)
-+        packages = self.root / "usr/share/try-omarchy/owner-setup-packages"
-+        self.assertEqual(self.called(), [
-+            f"pacman -U --noconfirm --needed {packages}/kmscon-1-1-x86_64.pkg.tar.zst {packages}/libtsm-1-1-x86_64.pkg.tar.zst",
-+            "form",
-+        ])
++        self.assertEqual(self.called(), [self.installed, "sync", "form"])
 +        self.assertIn("installing kmscon", (self.root / "var/log/omarchy-provision-owner.log").read_text())
 +
 +    def test_starts_the_form_directly_when_kmscon_is_installed(self) -> None:
 +        self.write("usr/bin/kmscon", "", 0o755)
++        self.complete.touch()
 +        result = self.run_copy(DISPATCH)
 +        self.assertEqual(result.returncode, 0, result.stderr)
 +        self.assertEqual(self.called(), ["form"])
++
++    def test_installs_again_when_an_interrupted_install_left_files_missing(self) -> None:
++        self.write("usr/bin/kmscon", "", 0o755)
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), [self.installed, "sync", "form"])
 +
 +    def test_leaves_a_form_that_does_not_use_kmscon_alone(self) -> None:
 +        self.provisioner("gum input")
@@ -419,10 +446,10 @@ index 0000000..d83632e
 +        self.assertEqual(self.called(), ["form"])
 +
 +    def test_explains_and_waits_instead_of_starting_a_form_that_cannot_draw(self) -> None:
-+        self.fake("pacman", f'echo "pacman failed" >>"{self.calls}"; exit 1')
++        self.pacman(f'echo "pacman failed" >>"{self.calls}"; exit 1')
 +        result = self.run_copy(DISPATCH)
 +        self.assertEqual(result.returncode, 0, result.stderr)
-+        self.assertEqual(self.called(), ["pacman failed", "sleep infinity"])
++        self.assertEqual(self.called(), ["pacman failed", "sync", "sleep infinity"])
 +        self.assertIn("could not start account setup", result.stdout)
 +        self.assertIn("-instant", result.stdout)
 +
@@ -431,6 +458,13 @@ index 0000000..d83632e
 +        result = self.run_copy(DISPATCH)
 +        self.assertEqual(result.returncode, 0, result.stderr)
 +        self.assertEqual(self.called(), ["instant"])
++
++    def test_quick_start_on_a_disk_without_the_trial_script_shows_the_form(self) -> None:
++        self.write("proc/cmdline", "root=/dev/vda rw tryomarchy.instant=1\n")
++        self.trial.unlink()
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), [self.installed, "sync", "form"])
 +
 +
 +class KeepAutologinTests(OwnerSetupCase):
@@ -556,10 +590,10 @@ index 73859fe..c5dedb3 100644
  
  
 diff --git a/guest/tests/verify.py b/guest/tests/verify.py
-index 0f3eed2..771abfc 100755
+index 0f3eed2..a175a3e 100755
 --- a/guest/tests/verify.py
 +++ b/guest/tests/verify.py
-@@ -243,6 +243,30 @@ def main() -> None:
+@@ -243,6 +243,31 @@ def main() -> None:
          "ExecStart=/usr/local/lib/try-omarchy/provision-owner" in provision_override,
          "owner provisioning uses the Try Omarchy dispatcher",
      )
@@ -571,7 +605,8 @@ index 0f3eed2..771abfc 100755
 +        "kmscon" in package_text.decode().split()
 +        and "for name in kmscon kmscon-terminfo libtsm; do" in build_script
 +        and owner_packages in build_script
-+        and 'pacman -U --noconfirm --needed "$packages"/*.pkg.tar.zst' in provision_dispatch
++        and 'pacman -U --noconfirm "$packages"/*.pkg.tar.zst' in provision_dispatch
++        and "pacman -Qkq kmscon kmscon-terminfo libtsm" in provision_dispatch
 +        and f"packages=/{owner_packages}" in provision_dispatch
 +        and "[[ -x /usr/bin/kmscon ]] ||" in finalize_script
 +        and all(
@@ -590,7 +625,7 @@ index 0f3eed2..771abfc 100755
      check(
          "useradd -m" in instant_trial
          and "omarchy-provision-user" in instant_trial
-@@ -397,7 +421,7 @@ def main() -> None:
+@@ -397,7 +422,7 @@ def main() -> None:
          "system services run without watchdogs, which fire after Windows sleeps",
      )
      check(

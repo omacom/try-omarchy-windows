@@ -154,6 +154,28 @@ class Qmp:
             time.sleep(0.12)
 
 
+def wait_for_next_screen(capture, pump, before: bytes | None, timeout: float) -> bytes | None:
+    """Wait until the screen differs from `before`, then until it stops changing.
+
+    Returns the settled screen, or None when the screen never changed. A screen
+    that keeps animating counts as settled once `timeout` runs out.
+    """
+    end = time.monotonic() + timeout
+    current = before
+    while current == before:
+        if time.monotonic() >= end:
+            return None
+        pump(0.5)
+        current = capture() or before
+    while time.monotonic() < end:
+        pump(0.5)
+        later = capture() or current
+        if later == current:
+            break
+        current = later
+    return current
+
+
 class Serial:
     def __init__(self, process: subprocess.Popen) -> None:
         assert process.stdin is not None and process.stdout is not None
@@ -196,10 +218,19 @@ def main() -> None:
     parser.add_argument("--accel", choices=("kvm", "tcg"), default="kvm")
     parser.add_argument("--disk-image", type=Path, help="disposable test disk instead of the factory image")
     parser.add_argument("--disk-format", choices=("raw", "qcow2"), default="raw")
-    parser.add_argument("--step-delay", type=float, default=4.0, help="seconds to let each form screen draw")
+    parser.add_argument("--step-timeout", type=float, default=30.0, help="seconds each form screen may take to change and settle")
+    parser.add_argument("--expect-offline-kmscon", action="store_true",
+                        help="the disk was created without kmscon: require the first boot to have installed the delivered copies")
     parser.add_argument("--failure-screen", type=Path, help="keep the last screen here when the test fails")
     args = parser.parse_args()
     parse_facts = load_parse_facts()
+    if args.expect_offline_kmscon:
+        # The setup log belongs to root; the new account may use sudo.
+        FACT_CHECKS["offline-kmscon"] = (
+            f"printf '%s\\n' {PASSWORD} | sudo -S -p '' grep -q 'installing kmscon for the setup form' "
+            "/var/log/omarchy-provision-owner.log 2>/dev/null && echo yes || echo no"
+        )
+        EXPECTED_FACTS["offline-kmscon"] = "yes"
 
     spec = json.loads((args.artifacts / "build-spec.json").read_text(encoding="utf-8"))
     cmdline = spec["runtime"]["kernelCommandLine"]
@@ -243,12 +274,18 @@ def main() -> None:
             failure = "the first-boot form never appeared: the screen stayed empty"
             raise TimeoutError
 
+        # Answer each screen only once the one before it has been replaced.
+        serial.pump(2)
         for step, keys in FORM_STEPS:
-            serial.pump(args.step_delay)
             print(f"\nform: {step}", flush=True)
+            before = qmp.screen(dump) or last_screen
             qmp.press(keys)
-        serial.pump(args.step_delay)
-        last_screen = qmp.screen(dump) or last_screen
+            settled = wait_for_next_screen(lambda: qmp.screen(dump), serial.pump, before, args.step_timeout)
+            if settled is None:
+                last_screen = before
+                failure = f"the first-boot form did not react at the {step} step"
+                raise TimeoutError
+            last_screen = settled
 
         # Setup hands off to the display manager, and the desktop fills the
         # screen where the form left most of it empty. The account exists by then.
