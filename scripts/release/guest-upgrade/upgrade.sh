@@ -44,6 +44,8 @@ sudo rm /var/lib/pacman/db.lck
 # Let optional reboot/orphan prompts time out without accepting them.
 GUM_CONFIRM_TIMEOUT=1s omarchy-update -y > /tmp/upgrade-packages.log 2>&1 || { cat /tmp/upgrade-packages.log; exit 1; }
 if grep -q "command failed to execute correctly" /tmp/upgrade-packages.log; then cat /tmp/upgrade-packages.log; exit 1; fi
+# For the record: what the update kept newer than the snapshot, and moved back.
+sed 's/\x1b\[[0-9;]*m//g' /tmp/upgrade-packages.log | grep -E 'is newer than|downgrading' || true
 # Matching headers hand the delivered camera and battery modules to DKMS
 # without install errors.
 if grep -q "Installation aborted" /tmp/upgrade-packages.log; then cat /tmp/upgrade-packages.log; exit 1; fi
@@ -97,9 +99,12 @@ if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
     test ! -e /usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
     [[ $(xdg-mime query default inode/directory) == folio.desktop ]]
   fi
-  [[ $(pacman -Qq chromium) == chromium ]]
-  [[ $(xdg-mime query default x-scheme-handler/https) == chromium.desktop ]]
-  grep -qxF -- '--enable-wayland-ime' "$HOME/.config/chromium-flags.conf"
+  # A disk from before 4.6 keeps its Chromium; 4.6 images start on Chrome.
+  if grep -qx chromium "$HOME/upgrade-packages-before.txt"; then
+    [[ $(pacman -Qq chromium) == chromium ]]
+    [[ $(xdg-mime query default x-scheme-handler/https) == chromium.desktop ]]
+    grep -qxF -- '--enable-wayland-ime' "$HOME/.config/chromium-flags.conf"
+  fi
   [[ $(xdg-mime query default image/png) == omaview.desktop ]]
   [[ $(xdg-mime query default text/markdown) == omawrite.desktop ]]
   grep -Fxq 'compression-algorithm = lzo-rle' /etc/systemd/zram-generator.conf.d/99-try-omarchy.conf
