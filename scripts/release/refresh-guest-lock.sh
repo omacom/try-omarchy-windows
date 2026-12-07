@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Refreshes the guest package lock against current Arch and, when it moved,
-# writes the next numbered patch under guest-build/. Run it locally (needs
-# Docker and sudo, like the guest build) or let the scheduled workflow do it.
+# Refreshes the guest package lock against Omarchy's stable snapshot and its
+# package repository and, when it moved, writes the next numbered patch under
+# guest-build/. Run it locally (needs Docker and sudo, like the guest build) or
+# let the scheduled workflow do it.
 #
 #   scripts/release/refresh-guest-lock.sh            # writes guest-build/NNNN-Refresh-the-guest-package-lock.patch
 #   scripts/release/refresh-guest-lock.sh --check    # exit 3 when the lock drifted, 0 when current

@@ -35,16 +35,25 @@ form the new account is signed in through SDDM. Disks created by the v0.17.0
 image lack kmscon, so the initramfs carries its three package archives and the
 first boot installs them offline before the form starts.
 
-Patches 0213 and 0214 pin `hyprgraphics`, `hyprtoolkit`, `hyprland-guiutils`
-and `xdg-desktop-portal-hyprland` (`inputs.packageCachePins` in the guest
-spec) at the versions v0.17.0 shipped. Arch moved the first three past the
-library versions Omarchy's Hyprland package is built against, and the package
-set stopped resolving. The portal's rebuild links its share picker against the
-newer toolkit without a versioned dependency, so it is held with them. `guest/scripts/package-cache-pins.sh` fetches a pinned archive and
-its signature from the Arch Linux Archive when the builder's cache lacks it,
-and the lock refresh resolves around the pins. Remove a pin once Omarchy's
-repository carries a Hyprland built against the newer library: delete it from
-the spec and refresh the lock.
+Patches 0213 and 0214 pinned `hyprgraphics`, `hyprtoolkit`,
+`hyprland-guiutils` and `xdg-desktop-portal-hyprland` at the versions v0.17.0
+shipped, after Arch moved the first three past the library versions Omarchy's
+Hyprland package is built against and the package set stopped resolving.
+
+Patches 0215 to 0217, with compatibility revision 85 and runtime `4.6.0-5`,
+replace those pins with the real fix: the guest takes core, extra and multilib
+from Omarchy's stable snapshot (`stable-mirror.omarchy.org`), as a stable
+Omarchy install does, instead of rolling Arch. Patch 0215 builds and locks the
+image against the snapshot (`guest/mirrorlist-x86_64`, a verbatim copy of the
+pinned release's `mirrorlist-stable`, checked by the build), ships it as the
+guest's mirrorlist and removes `packageCachePins` and its tooling. Patch 0216
+refreshes the lock: 28 packages newer than the snapshot, the kernel among
+them, go back to its versions (`linux 7.3.6.arch1-2`). Patch 0217 moves
+existing disks before login: a mirrorlist that is exactly the image's two Arch
+mirrors becomes the installed Omarchy release's stable template, the Arch
+package databases are removed, and a new service downloads the snapshot's once
+the network is up. `omarchy refresh pacman` now keeps Omarchy's channel
+mirrorlist. See [GUEST-UPGRADES.md](../docs/GUEST-UPGRADES.md).
 
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching
@@ -176,7 +185,8 @@ before the user's `pre-refresh-pacman` hook, then syncs the package databases
 after the hook, so a hook that changes servers still applies. The mirrorlist
 is the one Omarchy saved as `.bak` when it lists Arch mirrors, otherwise the
 image's copy in `/usr/share/try-omarchy/arch-mirrorlist`. The guest still
-follows rolling Arch. The refresh and `omarchy-reinstall-pkgs` pass
+followed rolling Arch; since patch 0217 the refresh keeps Omarchy's channel
+mirrorlist instead. The refresh and `omarchy-reinstall-pkgs` pass
 `--ignore aquamarine` to their `-uu` transactions while Arch offers the same
 version as the installed rebuild or an older one, so the patched build stays.
 A newer Arch release still replaces it, with a Hyprland that needs it.

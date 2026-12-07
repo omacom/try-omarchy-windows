@@ -170,6 +170,17 @@ def main() -> None:
         EXPECTED_FACTS["nvim-theme-user"] = "yes"
         FACT_CHECKS["omarchy-nvim-files"] = "sudo pacman -Qk omarchy-nvim >/dev/null 2>&1 && echo yes || echo no"
         EXPECTED_FACTS["omarchy-nvim-files"] = "yes"
+    if args.compat_revision >= 85:
+        # The image takes Arch packages from Omarchy's stable snapshot, with
+        # the installed release's own template, and its first boot decided
+        # that there was nothing to switch.
+        FACT_CHECKS["snapshot-mirrorlist"] = (
+            "cmp -s /etc/pacman.d/mirrorlist /usr/share/omarchy/default/pacman/mirrorlist-stable "
+            "&& grep -qx 'Server = https://stable-mirror.omarchy.org/[$]repo/os/[$]arch' /etc/pacman.d/mirrorlist "
+            "&& grep -q 'already names' /var/lib/try-omarchy/snapshot-switch "
+            "&& test ! -e /var/lib/try-omarchy/snapshot-sync-pending && echo yes || echo no"
+        )
+        EXPECTED_FACTS["snapshot-mirrorlist"] = "yes"
     if args.compat_revision >= 68:
         # Omarchy 4.5's first-install VM step would turn off animations and
         # transparency for new users only; the image keeps the step inert so
@@ -240,12 +251,16 @@ def main() -> None:
             "done | wc -l; else cat /tmp/tryomarchy-downgrades.log >&2; echo failed; fi"
         )
         EXPECTED_FACTS["downgrades"] = "0"
-        # Omarchy's own refresh completes, keeps the local repository, the
-        # kernel hold and the Arch mirrors, and downgrades nothing.
+        # Omarchy's own refresh completes, keeps the local repository and the
+        # kernel hold, and downgrades nothing. From revision 85 the guest is on
+        # Omarchy's stable snapshot, so the refresh keeps that mirrorlist;
+        # before, it put the image's Arch mirrors back.
+        mirrors = ("cmp -s /etc/pacman.d/mirrorlist /usr/share/omarchy/default/pacman/mirrorlist-stable"
+                   if args.compat_revision >= 85 else "! grep -q 'omarchy[.]org' /etc/pacman.d/mirrorlist")
         FACT_CHECKS["refresh-pacman"] = (
             "OMARCHY_PATH=/usr/share/omarchy omarchy-refresh-pacman >/tmp/tryomarchy-refresh-pacman.log 2>&1 "
             "&& grep -qx '\\[try-omarchy\\]' /etc/pacman.conf && grep -qx 'IgnorePkg = linux linux-headers' /etc/pacman.conf "
-            "&& ! grep -q 'omarchy[.]org' /etc/pacman.d/mirrorlist && ! grep -q '\\] downgraded ' /var/log/pacman.log "
+            f"&& {mirrors} && ! grep -q '\\] downgraded ' /var/log/pacman.log "
             "&& echo yes || { cat /tmp/tryomarchy-refresh-pacman.log >&2; echo no; }"
         )
         EXPECTED_FACTS["refresh-pacman"] = "yes"

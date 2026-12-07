@@ -1,12 +1,20 @@
 # Changelog
 
-## v0.17.1 - 2026-12-06
+## v0.17.1 - 2026-12-07
 
 - Choosing **My own username and password** on a new install shows Omarchy's
   setup form again and signs the new account in to the desktop. In v0.17.0 the
   window stayed empty because the Omarchy 4.6 form needs a console program the
   image left out. An install stuck on that empty window repairs itself on its
   next start with this version, without a new image download (#446).
+- **Update > Omarchy** works again. Since 2026-12-06 it was refused inside
+  every install with a Hyprland library error, because the guest took Arch's
+  packages straight from Arch, which had moved past the libraries Omarchy's
+  packages are built for. The guest now uses Omarchy's stable snapshot of
+  Arch, as a stable Omarchy install does, and an existing install moves over
+  the next time it starts with this version. Packages already newer than the
+  snapshot stay until it catches up, and `omarchy refresh pacman` moves them
+  back to the snapshot's versions. A mirror list you set yourself is kept.
 
 ## v0.17.0 - 2026-12-05
 

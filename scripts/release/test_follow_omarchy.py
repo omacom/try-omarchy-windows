@@ -48,6 +48,17 @@ class MergeGateTests(unittest.TestCase):
         self.jobs = [{"name": "Launcher", "conclusion": "success"},
                      {"name": "Guest image candidate", "conclusion": "success"}]
 
+    def test_mirrorlist_follows_the_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, guest = Path(temporary) / "source", Path(temporary) / "guest"
+            (source / "default/pacman").mkdir(parents=True)
+            guest.mkdir()
+            (source / "default/pacman/mirrorlist-stable").write_text("Server = https://new.example/$repo/os/$arch\n")
+            (guest / "mirrorlist-x86_64").write_text("Server = https://old.example/$repo/os/$arch\n")
+            target = follow.update_mirrorlist({"inputs": {"mirrorlist": "mirrorlist-x86_64"}}, source, guest)
+            self.assertEqual(target, guest / "mirrorlist-x86_64")
+            self.assertEqual(target.read_text(), "Server = https://new.example/$repo/os/$arch\n")
+
     def test_requires_complete_successful_guest_candidate(self):
         self.assertTrue(follow.full_ci_passed(self.ci, self.jobs, "tested"))
         self.assertFalse(follow.full_ci_passed(self.ci, self.jobs, "new-head"))
