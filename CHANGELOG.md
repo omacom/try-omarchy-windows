@@ -14,7 +14,8 @@
   Arch, as a stable Omarchy install does, and an existing install moves over
   the next time it starts with this version. Packages already newer than the
   snapshot stay until it catches up, and `omarchy refresh pacman` moves them
-  back to the snapshot's versions. A mirror list you set yourself is kept.
+  back to the snapshot's versions. A mirror list you set yourself is kept
+  (#449).
 
 ## v0.17.0 - 2026-12-05
 
