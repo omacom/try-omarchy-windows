@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.17.1 - 2026-12-06
 
 - Choosing **My own username and password** on a new install shows Omarchy's
   setup form again and signs the new account in to the desktop. In v0.17.0 the
