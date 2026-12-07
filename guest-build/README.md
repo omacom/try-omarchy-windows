@@ -46,6 +46,12 @@ and the lock refresh resolves around the pins. Remove a pin once Omarchy's
 repository carries a Hyprland built against the newer library: delete it from
 the spec and refresh the lock.
 
+Patch 0215 also holds the six other packages that had moved since v0.17.0
+(`linux`, `linux-headers`, `pango`, `layer-shell-qt`, `pcsclite` and
+`starship`), so v0.17.1 ships v0.17.0's package set plus kmscon. The upgrade
+checks could not run while the live repositories refused **Update > Omarchy**,
+and they are what covers a kernel change. These pins go with the others.
+
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching
 review. The review distinguishes physical hardware and firmware, persistent
