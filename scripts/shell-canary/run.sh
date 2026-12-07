@@ -3,6 +3,8 @@ set -euo pipefail
 guest=/guest-source/guest
 mkdir -p /results
 cp "$guest/pacman-x86_64.conf" /etc/pacman.conf
+# The guest's Arch packages come from Omarchy's stable snapshot.
+cp "$guest/mirrorlist-x86_64" /etc/pacman.d/mirrorlist
 pacman-key --init
 pacman-key --populate archlinux
 test "$(gpg --batch --with-colons --show-keys "$guest/keys/omarchy-pkgs.asc" | awk -F: '/^fpr:/ {print $10; exit}')" = 40DFB630FF42BCFFB047046CF0134EE680CAC571

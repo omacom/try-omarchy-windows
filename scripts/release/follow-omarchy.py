@@ -49,6 +49,13 @@ def update_spec(spec, release, source, digest):
     )
 
 
+def update_mirrorlist(spec, source, guest):
+    """Take the release's stable mirrorlist, which the build checks against."""
+    target = guest / spec["inputs"]["mirrorlist"]
+    target.write_bytes((source / "default/pacman/mirrorlist-stable").read_bytes())
+    return target
+
+
 def workflow_passed(workflow_run, jobs, sha, required_job):
     return (
         workflow_run.get("head_sha") == sha
@@ -150,6 +157,7 @@ def main():
         digest, _ = digest_module.digest_source(source)
         update_spec(spec, release, source, digest)
         spec_path.write_text(json.dumps(spec, indent=2) + "\n")
+        mirrorlist = update_mirrorlist(spec, source, builder / "guest")
         lock_ok = True
         try:
             subprocess.run(["sudo", "bash", str(builder / "guest/build-container.sh"),
@@ -157,7 +165,7 @@ def main():
         except subprocess.CalledProcessError:
             lock_ok = False
             run("git", "restore", "guest/packages.lock.json", cwd=builder)
-        run("git", "add", "guest/spec.json", "guest/packages.lock.json", cwd=builder)
+        run("git", "add", "guest/spec.json", "guest/packages.lock.json", str(mirrorlist.relative_to(builder)), cwd=builder)
         run("git", "commit", "-m", f"Upgrade Omarchy to {tag}", cwd=builder)
         last = max(int(path.name.split("-", 1)[0]) for path in (ROOT / "guest-build").glob("*.patch"))
         run("git", "format-patch", "-1", "--start-number", str(last + 1), "-o", str(ROOT / "guest-build"), cwd=builder)

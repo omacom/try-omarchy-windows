@@ -153,8 +153,8 @@ hold. It puts back `pacman.conf.bak` when that is the guest's own and
 `pacman.conf` is still exactly Omarchy's template; a `pacman.conf` edited since
 keeps its edits and only gets the missing pieces. Any other `pacman.conf` or mirrorlist is left alone, and no package
 transaction runs during boot. The next **Update > Omarchy** then installs the
-new runtime as usual. The guest keeps following rolling Arch rather than
-Omarchy's stable snapshot.
+new runtime as usual. Until compatibility revision 85 the guest kept following
+rolling Arch rather than Omarchy's stable snapshot.
 
 Compatibility revision 72 delivers agent version 7 and its `desktop-drawn`
 helper, which tell the launcher once per session that the shell's wallpaper
@@ -218,6 +218,75 @@ form. If that fails, the window says how to continue with `-instant` or
 through SDDM, because Omarchy 4.6 records the first login for greetd only.
 Disks that already have an account are unchanged, and no **Update > Omarchy**
 is needed.
+
+Compatibility revision 85 moves the guest from rolling Arch to Omarchy's stable
+snapshot, `https://stable-mirror.omarchy.org/$repo/os/$arch`, which Omarchy
+builds its own packages against and a stable Omarchy install uses for core,
+extra and multilib. Every earlier image shipped the builder's two Arch mirrors
+(`fastly.mirror.pkgbuild.com` and `geo.mirror.pkgbuild.com`), and when Arch
+moved past the Hyprland libraries Omarchy's packages need, **Update > Omarchy**
+was refused on every disk. New images are built against the snapshot and ship
+its mirrorlist.
+
+On an existing disk, catch-up runs `pacman-layer switch` at every boot until it
+has decided once. A mirrorlist whose active servers are exactly those two Arch
+mirrors, in that order, is replaced by the installed Omarchy release's own
+`/usr/share/omarchy/default/pacman/mirrorlist-stable`, keeping its owner and
+mode. Every Omarchy release since 4.0.1 ships that file with the same line, so
+the image carries no copy of its own. The old list is kept in
+`/var/lib/try-omarchy/mirrorlist-before-snapshot`. The core, extra and multilib
+databases are removed first: the snapshot's are older than databases synced
+from Arch, so a plain `pacman -Sy` would otherwise keep Arch's. `omarchy.db`
+and the local repository's database stay. Any other mirrorlist, a linked one,
+or one already on Omarchy's mirrors is left alone. So is a disk whose
+`pacman.conf` takes Omarchy's packages from the rc or edge channel, since the
+stable snapshot is not what those are built against; `omarchy refresh pacman
+rc` (or `edge`) gives it that channel's mirrorlist. Either way
+`/var/lib/try-omarchy/snapshot-switch` records the decision, so a list the user
+puts back afterwards is not replaced again. If Omarchy's template is missing,
+nothing is decided and the next boot tries again. `pacman.conf` is never
+touched and no package transaction runs during boot.
+
+After a switch, `try-omarchy-snapshot-sync.service` downloads the snapshot's
+databases (`pacman -Sy`, nothing installed or upgraded) once the network is
+up, so **Install** works before the first update. It retries for a few minutes
+and then again at the next boot until it succeeds. It does not hold up the
+desktop.
+
+The next **Update > Omarchy** then completes. Packages a disk took from Arch
+that are newer than the snapshot stay installed, with a "local is newer"
+warning, until the snapshot passes them. `omarchy refresh pacman`, channel
+switches and package reinstalls allow downgrades and move them back to the
+snapshot's versions, as on any stable Omarchy install. Omarchy's keyring step
+installs the snapshot's `archlinux-keyring` once on disks whose keyring was
+newer; keys are only added by that, never removed. The kernel hold and the
+patched aquamarine are kept on every path.
+
+`omarchy refresh pacman` keeps the channel mirrorlist Omarchy writes (stable,
+rc or edge) instead of putting the Arch mirrors back. It still restores the
+kernel hold and `[try-omarchy]`. The repair before login acts when
+`pacman.conf` has no `[try-omarchy]` while the mirrorlist names only Omarchy's
+mirrors, which is what an unpatched refresh leaves. It adds the hold and the
+local repository back, restores `pacman.conf.bak` only while `pacman.conf` is
+still exactly Omarchy's template, and never writes the mirrorlist. Since a
+switched disk names only Omarchy's mirrors, this now also applies to a disk
+whose owner removed `[try-omarchy]` by hand while on the Arch mirrors: the
+repository and the hold come back at the next boot. Runtime
+`4.6.0-5` carries the reviewed refresh patch with its comment updated, so
+`refresh-pacman-guest-layer` has new patch and `bin/omarchy-refresh-pacman`
+after digests in the guest spec, and the 4.5.0 copy that catch-up installs on
+older runtimes has a new reviewed digest in `pacman-layer`. The image no longer
+ships `/usr/share/try-omarchy/arch-mirrorlist`; older disks keep their copy,
+unused.
+
+Going back to an older launcher keeps the snapshot: its repair acts only on a
+`pacman.conf` without `[try-omarchy]`. Only an `omarchy refresh pacman` run
+under that older launcher puts the Arch mirrors back, and the switch does not
+run again afterwards. To return to Arch's mirrors by hand, copy the saved list
+over `/etc/pacman.d/mirrorlist` and run `sudo pacman -Syy`.
+
+Omarchy's stable snapshot is a single host with no fallback, as on a stable
+Omarchy install; while it is down, updates fail.
 
 New users get Chrome. Existing users keep their current browser and editor.
 Chrome and Chromium both get native Wayland IME flags through **Install >

@@ -13,6 +13,27 @@ sudo modprobe v4l2loopback
 for metadata in modules.order modules.builtin modules.builtin.modinfo; do
   [[ -f /usr/lib/modules/$(uname -r)/$metadata ]]
 done
+# Before login the disk moved to Omarchy's stable snapshot, the mirrorlist
+# Omarchy's packages are built against, and once the network was up the
+# snapshot's databases were downloaded in place of the newer Arch ones.
+cmp /etc/pacman.d/mirrorlist /usr/share/omarchy/default/pacman/mirrorlist-stable
+grep -qx 'Server = https://stable-mirror.omarchy.org/[$]repo/os/[$]arch' /etc/pacman.d/mirrorlist
+grep -q . /var/lib/try-omarchy/snapshot-switch
+if [[ -e /var/lib/try-omarchy/mirrorlist-before-snapshot ]]; then
+  [[ $(sed -n 's/^Server = //p' /var/lib/try-omarchy/mirrorlist-before-snapshot) == \
+    $'https://fastly.mirror.pkgbuild.com/$repo/os/$arch\nhttps://geo.mirror.pkgbuild.com/$repo/os/$arch' ]]
+fi
+timeout 300 bash -c 'while [[ -e /var/lib/try-omarchy/snapshot-sync-pending ]]; do sleep 2; done'
+for repo in core extra multilib; do
+  [[ -s /var/lib/pacman/sync/$repo.db ]]
+done
+# The upgrade resolves on those databases, and the Install menu works before
+# the first update.
+sudo pacman -Su --print --noprogressbar > /tmp/upgrade-plan.log 2>&1 || { cat /tmp/upgrade-plan.log; exit 1; }
+if pacman -Q figlet 2>/dev/null; then exit 1; fi
+omarchy-pkg-add figlet
+pacman -Q figlet
+sudo pacman -Rns --noconfirm figlet
 # A lock deliberately owned by this test must block the transaction unchanged.
 [[ ! -e /var/lib/pacman/db.lck ]]
 printf 'upgrade-test-owned-lock\n' | sudo tee /var/lib/pacman/db.lck
@@ -23,6 +44,8 @@ sudo rm /var/lib/pacman/db.lck
 # Let optional reboot/orphan prompts time out without accepting them.
 GUM_CONFIRM_TIMEOUT=1s omarchy-update -y > /tmp/upgrade-packages.log 2>&1 || { cat /tmp/upgrade-packages.log; exit 1; }
 if grep -q "command failed to execute correctly" /tmp/upgrade-packages.log; then cat /tmp/upgrade-packages.log; exit 1; fi
+# For the record: what the update kept newer than the snapshot, and moved back.
+sed 's/\x1b\[[0-9;]*m//g' /tmp/upgrade-packages.log | grep -E 'is newer than|downgrading' || true
 # Matching headers hand the delivered camera and battery modules to DKMS
 # without install errors.
 if grep -q "Installation aborted" /tmp/upgrade-packages.log; then cat /tmp/upgrade-packages.log; exit 1; fi
@@ -76,9 +99,12 @@ if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
     test ! -e /usr/share/nautilus-python/extensions/try-omarchy-open-in-windows.py
     [[ $(xdg-mime query default inode/directory) == folio.desktop ]]
   fi
-  [[ $(pacman -Qq chromium) == chromium ]]
-  [[ $(xdg-mime query default x-scheme-handler/https) == chromium.desktop ]]
-  grep -qxF -- '--enable-wayland-ime' "$HOME/.config/chromium-flags.conf"
+  # A disk from before 4.6 keeps its Chromium; 4.6 images start on Chrome.
+  if grep -qx chromium "$HOME/upgrade-packages-before.txt"; then
+    [[ $(pacman -Qq chromium) == chromium ]]
+    [[ $(xdg-mime query default x-scheme-handler/https) == chromium.desktop ]]
+    grep -qxF -- '--enable-wayland-ime' "$HOME/.config/chromium-flags.conf"
+  fi
   [[ $(xdg-mime query default image/png) == omaview.desktop ]]
   [[ $(xdg-mime query default text/markdown) == omawrite.desktop ]]
   grep -Fxq 'compression-algorithm = lzo-rle' /etc/systemd/zram-generator.conf.d/99-try-omarchy.conf

@@ -5,6 +5,8 @@ systemctl is-active try-omarchy-system-ownership.service
 [[ $(pacman -Q try-omarchy-runtime) == "try-omarchy-runtime $CANDIDATE_RUNTIME" ]]
 [[ $(cat /usr/share/omarchy/version) == "$CANDIDATE_VERSION" ]]
 sha256sum -c "$HOME/upgrade-preserve.sha256"
+# The disk stays on Omarchy's stable snapshot, also when an older image boots it.
+grep -qx 'Server = https://stable-mirror.omarchy.org/[$]repo/os/[$]arch' /etc/pacman.d/mirrorlist
 # The update left the camera and battery modules for the running kernel.
 lsmod | grep -q '^try_omarchy_battery '
 [[ -c /dev/video42 ]]

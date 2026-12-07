@@ -29,6 +29,10 @@ PACKAGE
   sudo pacman -U --noconfirm "$archive"
 fi
 pacman -Qqe > "$HOME/upgrade-packages-before.txt"
+# Sync the image's own mirrors, as a user's update would have. On an image
+# from before Omarchy's snapshot these are Arch's, newer than the snapshot,
+# and the candidate's switch must not keep them.
+sudo pacman -Sy --noprogressbar
 # A personal input override that the pinch migration must keep.
 printf '\n-- upgrade preservation fixture\nhl.config({ input = { repeat_rate = 40 } })\n' >> "$HOME/.config/hypr/input.lua"
 cp -p "$HOME/.config/hypr/input.lua" "$HOME/upgrade-input-before.lua"
