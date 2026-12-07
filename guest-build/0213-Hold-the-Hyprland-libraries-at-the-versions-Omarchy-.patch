@@ -1,0 +1,376 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler South <tsouth2@gmail.com>
+Date: Sun, 6 Dec 2026 21:10:58 -0500
+Subject: [PATCH] Hold the Hyprland libraries at the versions Omarchy's build
+ needs
+
+Arch moved hyprgraphics, hyprtoolkit and hyprland-guiutils past the
+library versions Omarchy's Hyprland package is built against, so the
+guest package set no longer resolved. Pin the three at the versions in
+the lock, which v0.17.0 shipped.
+
+Pinned archives missing from the cache now come from the Arch Linux
+Archive with their signatures, so the pins also work on a clean builder,
+and the lock refresh resolves around them like the build.
+---
+ guest/build.sh                         |  41 ++-------
+ guest/scripts/package-cache-pins.sh    |  82 +++++++++++++++++
+ guest/scripts/refresh-package-lock.sh  |  21 +++++
+ guest/spec.json                        |   6 ++
+ guest/tests/test_package_cache_pins.py | 117 +++++++++++++++++++++++++
+ guest/tests/verify.py                  |  14 ++-
+ 6 files changed, 245 insertions(+), 36 deletions(-)
+ create mode 100755 guest/scripts/package-cache-pins.sh
+ create mode 100644 guest/tests/test_package_cache_pins.py
+
+diff --git a/guest/build.sh b/guest/build.sh
+index 259c235..08542bd 100755
+--- a/guest/build.sh
++++ b/guest/build.sh
+@@ -142,39 +142,12 @@ install -d -m 0755 "$package_cache"
+ # Omarchy's repository may contain binaries compiled against Qt's private ABI.
+ # Arch is rolling, so keep the small reviewed ABI set on the exact signed
+ # versions recorded in the transaction lock even after upstream mirrors move.
+-pinned_records_text=$(python3 -c '
+-import json, sys
+-spec = json.load(open(sys.argv[1]))
+-lock = json.load(open(sys.argv[2]))["packages"]
+-pins = spec["inputs"].get("packageCachePins", [])
+-if pins != sorted(set(pins)):
+-    raise SystemExit("packageCachePins must be sorted and unique")
+-for name in pins:
+-    if name not in lock:
+-        raise SystemExit(f"package cache pin is absent from the transaction lock: {name}")
+-    print(f"{name}|{lock[name]}")
+-' "$spec" "$package_lock_file") || fail "could not read reviewed cache pins"
+-pinned_records=()
+-if [[ -n $pinned_records_text ]]; then
+-  mapfile -t pinned_records <<<"$pinned_records_text"
+-fi
+-if ((${#pinned_records[@]})); then
+-  pinned_repo=$(mktemp -d "$work/pinned-repo.XXXXXX")
+-  for record in "${pinned_records[@]}"; do
+-    IFS='|' read -r package version <<<"$record"
+-    [[ -n $package && -n $version && $package != *'|'* && $version != *'|'* ]] \
+-      || fail "invalid package cache pin: $record"
+-    shopt -s nullglob
+-    matches=("$package_cache/$package-$version-"*.pkg.tar.zst)
+-    shopt -u nullglob
+-    ((${#matches[@]} == 1)) \
+-      || fail "expected exactly one cached archive for $package=$version, found ${#matches[@]}"
+-    archive=${matches[0]}
+-    [[ -f $archive.sig ]] || fail "cached package signature not found: $archive.sig"
+-    ln "$archive" "$archive.sig" "$pinned_repo/"
+-  done
+-  repo-add "$pinned_repo/try-omarchy-pinned-cache.db.tar.gz" \
+-    "$pinned_repo/"*.pkg.tar.zst >/dev/null
++pinned_repo=$(mktemp -d "$work/pinned-repo.XXXXXX")
++"$guest_dir/scripts/package-cache-pins.sh" --spec "$spec" --lock "$package_lock_file" \
++  --cache "$package_cache" --repo "$pinned_repo" || fail "could not prepare the reviewed cache pins"
++if [[ ! -e $pinned_repo/try-omarchy-pinned-cache.db.tar.gz ]]; then
++  rmdir "$pinned_repo"
++  pinned_repo=""
+ fi
+ 
+ # Preserve the pinned repository configuration exactly, adding only builder
+@@ -199,7 +172,7 @@ while IFS= read -r line || [[ -n $line ]]; do
+   fi
+ done <"$upstream_pacman_config" >"$pacman_config"
+ (( options_sections == 1 )) || fail "pinned pacman configuration must contain one [options] section"
+-(( ${#pinned_records[@]} == 0 || pinned_repo_inserted == 1 )) \
++[[ -z $pinned_repo || $pinned_repo_inserted == 1 ]] \
+   || fail "pinned pacman configuration does not contain a repository section"
+ 
+ # Resolve against an empty target database and require the reviewed transitive
+diff --git a/guest/scripts/package-cache-pins.sh b/guest/scripts/package-cache-pins.sh
+new file mode 100755
+index 0000000..855f556
+--- /dev/null
++++ b/guest/scripts/package-cache-pins.sh
+@@ -0,0 +1,82 @@
++#!/bin/bash
++
++# Build the repository that holds the spec's reviewed package pins.
++#
++# Omarchy's repository carries binaries built against exact library versions,
++# while Arch is rolling. A pin keeps a package on the signed version recorded
++# in the transaction lock after the Arch mirrors move past it. Archives missing
++# from the cache come from the Arch Linux Archive, with their signatures;
++# pacman verifies them like any other package when it installs them.
++set -euo pipefail
++
++fail() {
++  echo "package-cache-pins: $*" >&2
++  exit 1
++}
++
++spec="" lock="" cache="" repo=""
++while (($#)); do
++  case "$1" in
++    --spec) spec=${2:-}; shift 2 ;;
++    --lock) lock=${2:-}; shift 2 ;;
++    --cache) cache=${2:-}; shift 2 ;;
++    --repo) repo=${2:-}; shift 2 ;;
++    *) fail "unknown option: $1" ;;
++  esac
++done
++[[ -f $spec && -f $lock ]] || fail "--spec and --lock must be files"
++[[ -d $cache && -d $repo ]] || fail "--cache and --repo must be directories"
++archive_url=${OMARCHY_PACKAGE_ARCHIVE_URL:-https://archive.archlinux.org/packages}
++
++records_text=$(python3 -c '
++import json, sys
++spec = json.load(open(sys.argv[1]))
++lock = json.load(open(sys.argv[2]))["packages"]
++pins = spec["inputs"].get("packageCachePins", [])
++if pins != sorted(set(pins)):
++    raise SystemExit("packageCachePins must be sorted and unique")
++for name in pins:
++    if name not in lock:
++        raise SystemExit(f"package cache pin is absent from the transaction lock: {name}")
++    print(f"{name}|{lock[name]}")
++' "$spec" "$lock") || fail "could not read reviewed cache pins"
++[[ -n $records_text ]] || exit 0
++mapfile -t records <<<"$records_text"
++
++# Fetch an archive and its signature together, or neither.
++fetch() {
++  local package=$1 version=$2 architecture name file
++  for architecture in x86_64 any; do
++    name="$package-$version-$architecture.pkg.tar.zst"
++    for file in "$name" "$name.sig"; do
++      curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
++        "$archive_url/${package:0:1}/$package/$file" -o "$cache/.$file.part" || break
++    done
++    if [[ -s $cache/.$name.part && -s $cache/.$name.sig.part ]]; then
++      mv -f "$cache/.$name.sig.part" "$cache/$name.sig"
++      mv -f "$cache/.$name.part" "$cache/$name"
++      return 0
++    fi
++    rm -f "$cache/.$name.part" "$cache/.$name.sig.part"
++  done
++  return 1
++}
++
++for record in "${records[@]}"; do
++  IFS='|' read -r package version <<<"$record"
++  [[ -n $package && -n $version && $package != *[\|/]* && $version != *[\|/]* ]] \
++    || fail "invalid package cache pin: $record"
++  shopt -s nullglob
++  matches=("$cache/$package-$version-"*.pkg.tar.zst)
++  if ((${#matches[@]} == 0)) || [[ ! -f ${matches[0]}.sig ]]; then
++    fetch "$package" "$version" || fail "could not fetch $package=$version from the Arch Linux Archive"
++    matches=("$cache/$package-$version-"*.pkg.tar.zst)
++  fi
++  shopt -u nullglob
++  ((${#matches[@]} == 1)) \
++    || fail "expected exactly one cached archive for $package=$version, found ${#matches[@]}"
++  archive=${matches[0]}
++  [[ -f $archive.sig ]] || fail "cached package signature not found: $archive.sig"
++  ln "$archive" "$archive.sig" "$repo/" 2>/dev/null || cp "$archive" "$archive.sig" "$repo/"
++done
++repo-add "$repo/try-omarchy-pinned-cache.db.tar.gz" "$repo/"*.pkg.tar.zst >/dev/null
+diff --git a/guest/scripts/refresh-package-lock.sh b/guest/scripts/refresh-package-lock.sh
+index ca31b04..6097cc6 100755
+--- a/guest/scripts/refresh-package-lock.sh
++++ b/guest/scripts/refresh-package-lock.sh
+@@ -78,6 +78,27 @@ if [[ ${OMARCHY_PACMAN_DISABLE_SANDBOX:-0} == "1" ]]; then
+   sed -i '/^\[options\]$/a DisableSandbox' "$config"
+ fi
+ 
++# Resolve around the reviewed pins as the build does: they stay on the versions
++# the current lock records until the pin or its lock entry is changed by hand.
++lock_input=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["inputs"]["packageLock"])' "$spec")
++mkdir -p "$temporary/pin-cache" "$temporary/pinned-repo"
++chmod 0755 "$temporary/pin-cache" "$temporary/pinned-repo"
++"$script_dir/package-cache-pins.sh" --spec "$spec" --lock "$guest_dir/$lock_input" \
++  --cache "$temporary/pin-cache" --repo "$temporary/pinned-repo" || fail "could not prepare the reviewed cache pins"
++if [[ -e $temporary/pinned-repo/try-omarchy-pinned-cache.db.tar.gz ]]; then
++  awk -v repo="$temporary/pinned-repo" '
++    /^\[[^]]+\]$/ && $0 != "[options]" && !inserted {
++      print "[try-omarchy-pinned-cache]"
++      print "SigLevel = Required DatabaseOptional"
++      print "Server = file://" repo
++      print ""
++      inserted = 1
++    }
++    { print }
++  ' "$config" >"$config.pinned"
++  mv "$config.pinned" "$config"
++fi
++
+ pacman -Syy --noconfirm --config "$config" \
+   --dbpath "$temporary/db" --logfile "$temporary/pacman.log"
+ python3 "$script_dir/resolve-package-lock.py" \
+diff --git a/guest/spec.json b/guest/spec.json
+index 2560886..fc2c601 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -137,6 +137,12 @@
+   "inputs": {
+     "packages": "packages.txt",
+     "packageLock": "packages.lock.json",
++    "packageCachePins": [
++      "hyprgraphics",
++      "hyprland-guiutils",
++      "hyprtoolkit",
++      "xdg-desktop-portal-hyprland"
++    ],
+     "pacmanConfig": "pacman-x86_64.conf"
+   },
+   "authenticity": {
+diff --git a/guest/tests/test_package_cache_pins.py b/guest/tests/test_package_cache_pins.py
+new file mode 100644
+index 0000000..755fbdf
+--- /dev/null
++++ b/guest/tests/test_package_cache_pins.py
+@@ -0,0 +1,117 @@
++"""Behavioral tests for the reviewed package pins, with fake curl and repo-add."""
++
++from __future__ import annotations
++
++import json
++import os
++import shutil
++import subprocess
++import tempfile
++import unittest
++from pathlib import Path
++
++GUEST = Path(__file__).resolve().parents[1]
++SCRIPT = GUEST / "scripts/package-cache-pins.sh"
++ARCHIVE = "https://archive.archlinux.org/packages"
++
++
++class PackageCachePinTests(unittest.TestCase):
++    def setUp(self) -> None:
++        self.root = Path(tempfile.mkdtemp())
++        self.addCleanup(shutil.rmtree, self.root, True)
++        self.cache = self.root / "cache"
++        self.repo = self.root / "repo"
++        self.bin = self.root / "bin"
++        for directory in (self.cache, self.repo, self.bin):
++            directory.mkdir()
++        self.calls = self.root / "calls.log"
++        # The archive serves only the files listed in `served`.
++        self.served = self.root / "served"
++        self.served.write_text("")
++        self.fake("curl", f'''url=""; out=""
++while (($#)); do case "$1" in -o) out=$2; shift 2 ;; https://*) url=$1; shift ;; *) shift ;; esac; done
++echo "curl $url" >>"{self.calls}"
++grep -qxF "$url" "{self.served}" || exit 22
++printf 'from %s\\n' "$url" >"$out"''')
++        self.fake("repo-add", f'echo "repo-add $(basename "$1") $(cd "$(dirname "$1")" && ls *.pkg.tar.zst | tr "\\n" " ")" >>"{self.calls}"; : >"$1"')
++        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
++
++    def fake(self, name: str, body: str) -> None:
++        path = self.bin / name
++        path.write_text("#!/bin/bash\n" + body + "\n")
++        path.chmod(0o755)
++
++    def serve(self, *paths: str) -> None:
++        self.served.write_text("".join(f"{ARCHIVE}/{path}\n" for path in paths))
++
++    def run_pins(self, pins: list[str], lock: dict[str, str]) -> subprocess.CompletedProcess:
++        spec = self.root / "spec.json"
++        spec.write_text(json.dumps({"inputs": {"packageCachePins": pins}}))
++        lock_file = self.root / "lock.json"
++        lock_file.write_text(json.dumps({"packages": lock}))
++        return subprocess.run(
++            [str(SCRIPT), "--spec", str(spec), "--lock", str(lock_file), "--cache", str(self.cache), "--repo", str(self.repo)],
++            env=self.env, capture_output=True, text=True, timeout=30,
++        )
++
++    def called(self) -> list[str]:
++        return self.calls.read_text().splitlines() if self.calls.exists() else []
++
++    def test_no_pins_leave_the_repository_empty(self) -> None:
++        result = self.run_pins([], {"hyprgraphics": "0.7.0-1"})
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(list(self.repo.iterdir()), [])
++        self.assertEqual(self.called(), [])
++
++    def test_fetches_a_missing_pin_with_its_signature_at_the_locked_version(self) -> None:
++        name = "hyprgraphics-0.7.0-1-x86_64.pkg.tar.zst"
++        self.serve(f"h/hyprgraphics/{name}", f"h/hyprgraphics/{name}.sig")
++        result = self.run_pins(["hyprgraphics"], {"hyprgraphics": "0.7.0-1", "hyprland": "0.57.2-12"})
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), [
++            f"curl {ARCHIVE}/h/hyprgraphics/{name}",
++            f"curl {ARCHIVE}/h/hyprgraphics/{name}.sig",
++            f"repo-add try-omarchy-pinned-cache.db.tar.gz {name} ",
++        ])
++        for directory in (self.cache, self.repo):
++            self.assertEqual((directory / name).read_text(), f"from {ARCHIVE}/h/hyprgraphics/{name}\n")
++            self.assertEqual((directory / f"{name}.sig").read_text(), f"from {ARCHIVE}/h/hyprgraphics/{name}.sig\n")
++
++    def test_uses_a_cached_archive_without_downloading(self) -> None:
++        name = "hyprtoolkit-0.7.0-1-x86_64.pkg.tar.zst"
++        (self.cache / name).write_text("cached")
++        (self.cache / f"{name}.sig").write_text("signature")
++        (self.cache / "hyprtoolkit-0.8.0-1-x86_64.pkg.tar.zst").write_text("newer")
++        result = self.run_pins(["hyprtoolkit"], {"hyprtoolkit": "0.7.0-1"})
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), [f"repo-add try-omarchy-pinned-cache.db.tar.gz {name} "])
++        self.assertEqual((self.repo / name).read_text(), "cached")
++
++    def test_falls_back_to_an_architecture_independent_archive(self) -> None:
++        name = "hyprfonts-1-1-any.pkg.tar.zst"
++        self.serve(f"h/hyprfonts/{name}", f"h/hyprfonts/{name}.sig")
++        result = self.run_pins(["hyprfonts"], {"hyprfonts": "1-1"})
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertTrue((self.repo / name).exists() and (self.repo / f"{name}.sig").exists())
++
++    def test_an_archive_without_its_signature_fails_and_leaves_nothing_behind(self) -> None:
++        name = "hyprgraphics-0.7.0-1-x86_64.pkg.tar.zst"
++        self.serve(f"h/hyprgraphics/{name}")
++        result = self.run_pins(["hyprgraphics"], {"hyprgraphics": "0.7.0-1"})
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn("could not fetch hyprgraphics=0.7.0-1", result.stderr)
++        self.assertEqual(list(self.cache.iterdir()), [])
++        self.assertEqual(list(self.repo.iterdir()), [])
++
++    def test_rejects_unsorted_pins_and_pins_missing_from_the_lock(self) -> None:
++        unsorted = self.run_pins(["hyprtoolkit", "hyprgraphics"], {"hyprgraphics": "1-1", "hyprtoolkit": "1-1"})
++        self.assertNotEqual(unsorted.returncode, 0)
++        self.assertIn("sorted and unique", unsorted.stderr)
++        absent = self.run_pins(["hyprgraphics"], {"hyprland": "1-1"})
++        self.assertNotEqual(absent.returncode, 0)
++        self.assertIn("absent from the transaction lock", absent.stderr)
++        self.assertEqual(self.called(), [])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index baf7098..5cd17f4 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -54,8 +54,8 @@ def main() -> None:
+     # The launcher attaches the pinch touchpad only to images that declare it,
+     # which is safe because pinch-ready (checked below) gates the device.
+     check(spec["runtime"].get("optionalDevices") == ["virtio-pinch-pci", "dev.tryomarchy.timezone"], "guest declares the gated pinch and time-zone channels")
+-    check(set(spec["inputs"]) == {"packages", "packageLock", "pacmanConfig"}, "spec has a minimal input set")
+-    for path in spec["inputs"].values():
++    check(set(spec["inputs"]) - {"packageCachePins"} == {"packages", "packageLock", "pacmanConfig"}, "spec has a minimal input set")
++    for path in (value for key, value in spec["inputs"].items() if key != "packageCachePins"):
+         check((GUEST / path).is_file(), f"spec input exists: {path}")
+ 
+     authenticity = spec["authenticity"]
+@@ -133,6 +133,16 @@ def main() -> None:
+         "the runtime package declares the integration packages existing disks need",
+     )
+     check(package_lock.get("architecture") == "x86_64", "package lock is x86_64")
++    cache_pins = spec["inputs"].get("packageCachePins", [])
++    build_text = read(GUEST / "build.sh")
++    refresh_text = read(GUEST / "scripts/refresh-package-lock.sh")
++    check(
++        cache_pins == sorted(set(cache_pins))
++        and all(name in package_lock["packages"] for name in cache_pins)
++        and all(text.count("scripts/package-cache-pins.sh\"") + text.count("/package-cache-pins.sh\" --spec") >= 1
++                for text in (build_text, refresh_text)),
++        "reviewed package pins are locked and honoured by the build and the lock refresh",
++    )
+     check(
+         package_lock.get("requestedFileSha256") == hashlib.sha256(package_text).hexdigest(),
+         "package lock matches packages.txt",

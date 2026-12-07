@@ -21,7 +21,13 @@ release. Downloads are not a count of unique active installations.
 2. Boot the baseline copy and seed identifiable data with the guest check below.
    Upgrade that copy to the exact candidate using the supported pinned candidate
    flow. Check a visible, usable desktop, then verify the seeded files, empty
-   directory, settings and account identity. Check the fresh candidate too.
+   directory, settings and account identity. Check the fresh candidate too:
+   choose **My own username and password**, complete the form and reach the
+   desktop. Quick start alone skips Omarchy's first-boot form.
+   While compatibility revision 84 is carried, also run
+   `scripts/release/smoke-guest-owner.py CANDIDATE --disk-image V0.17.0_ROOTFS --expect-offline-kmscon`:
+   the kmscon archives come from each new image and must still start on a
+   disk created by v0.17.0.
 3. Run the focused native Windows tests below on the interactive scheduled-task
    desktop. Read their results: a skipped test or a scheduled task returning zero
    does not prove a feature worked.

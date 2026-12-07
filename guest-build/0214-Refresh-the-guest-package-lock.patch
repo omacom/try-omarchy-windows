@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler South <tsouth2@gmail.com>
+Date: Sun, 6 Dec 2026 21:11:39 -0500
+Subject: [PATCH] Refresh the guest package lock
+
+---
+ guest/packages.lock.json | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/guest/packages.lock.json b/guest/packages.lock.json
+index 00d3972..728fc4f 100644
+--- a/guest/packages.lock.json
++++ b/guest/packages.lock.json
+@@ -212,7 +212,7 @@
+     "kwidgetsaddons": "6.32.0-1",
+     "l-smash": "2.14.5-4",
+     "lame": "4.0-1",
+-    "layer-shell-qt": "6.8.3-2",
++    "layer-shell-qt": "6.8.4-1",
+     "lcms2": "2.20-1",
+     "leancrypto": "1.9.1-1",
+     "leptonica": "1.87.0-2",
+@@ -424,9 +424,9 @@
+     "libzip": "1.11.4-2",
+     "licenses": "20240728-1",
+     "lilv": "0.28.0-1",
+-    "linux": "7.3.6.arch1-2",
++    "linux": "7.3.7.arch1-1",
+     "linux-api-headers": "7.3-1",
+-    "linux-headers": "7.3.6.arch1-2",
++    "linux-headers": "7.3.7.arch1-1",
+     "llhttp": "9.3.1-1",
+     "llvm": "23.1.5-1",
+     "llvm-libs": "23.1.5-1",
+@@ -502,14 +502,14 @@
+     "pam": "1.7.3-1",
+     "pambase": "20260616-1",
+     "pamixer": "1.6-4",
+-    "pango": "1:1.58.3-1",
++    "pango": "1:1.59.0-1",
+     "papers": "51.1-1",
+     "parted": "3.8-1",
+     "patch": "2.8.1-1",
+     "pciutils": "3.15.0-1",
+     "pcre": "8.45-5",
+     "pcre2": "10.49-1",
+-    "pcsclite": "2.5.4-1",
++    "pcsclite": "2.5.5-1",
+     "perl": "5.44.0-1",
+     "perl-error": "0.17031-1",
+     "perl-mailtools": "2.22-3",
+@@ -585,7 +585,7 @@
+     "sqlite": "3.54.1-1",
+     "sratom": "0.6.22-1",
+     "srt": "1.5.7-3",
+-    "starship": "1.27.0-1",
++    "starship": "1.28.0-1",
+     "sudo": "1.9.17.p2-7",
+     "svt-av1": "4.3.0-1",
+     "systemd": "262.2-1",

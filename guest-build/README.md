@@ -28,6 +28,24 @@ VM display scale and rotation following the window size and makes the Nautilus
 Patch 0207 keeps monitor recovery from reloading Hyprland during package
 replacement and waits for the new compositor if the running one was replaced.
 
+Patches 0211 and 0212, with compatibility revision 84, make the first-boot
+account form work on Omarchy 4.6. Upstream draws the form in kmscon and
+records the first login for greetd. The image now ships kmscon, and after the
+form the new account is signed in through SDDM. Disks created by the v0.17.0
+image lack kmscon, so the initramfs carries its three package archives and the
+first boot installs them offline before the form starts.
+
+Patches 0213 and 0214 pin `hyprgraphics`, `hyprtoolkit`, `hyprland-guiutils`
+and `xdg-desktop-portal-hyprland` (`inputs.packageCachePins` in the guest
+spec) at the versions v0.17.0 shipped. Arch moved the first three past the
+library versions Omarchy's Hyprland package is built against, and the package
+set stopped resolving. The portal's rebuild links its share picker against the
+newer toolkit without a versioned dependency, so it is held with them. `guest/scripts/package-cache-pins.sh` fetches a pinned archive and
+its signature from the Arch Linux Archive when the builder's cache lacks it,
+and the lock refresh resolves around the pins. Remove a pin once Omarchy's
+repository carries a Hyprland built against the newer library: delete it from
+the spec and refresh the lock.
+
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching
 review. The review distinguishes physical hardware and firmware, persistent

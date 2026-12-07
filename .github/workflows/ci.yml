@@ -191,6 +191,9 @@ jobs:
       - name: Boot the complete guest candidate
         run: scripts/release/smoke-guest.py "$ARTIFACT_DIR"
 
+      - name: Complete the first-boot account form
+        run: scripts/release/smoke-guest-owner.py "$ARTIFACT_DIR"
+
       - name: Remove unpacked test input
         run: rm -- "$ARTIFACT_DIR/rootfs.ext4"
 

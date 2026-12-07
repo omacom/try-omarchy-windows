@@ -97,6 +97,9 @@ jobs:
       - name: Smoke-test instant first boot
         run: scripts/release/smoke-guest.py "$ARTIFACT_DIR"
 
+      - name: Smoke-test the first-boot account form
+        run: scripts/release/smoke-guest-owner.py "$ARTIFACT_DIR"
+
       - name: Remove unpacked release input
         run: rm -- "$ARTIFACT_DIR/rootfs.ext4"
 

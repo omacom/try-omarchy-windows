@@ -1,0 +1,638 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler South <tsouth2@gmail.com>
+Date: Sun, 6 Dec 2026 20:45:00 -0500
+Subject: [PATCH] Show the first-boot account form on Omarchy 4.6
+
+Omarchy 4.6 draws the first-boot form in kmscon and records the first
+login for greetd. The image shipped neither kmscon nor an SDDM hand-off,
+so choosing your own username left an empty window.
+
+Ship kmscon, install it offline on disks created without it, and sign
+the new account in through SDDM.
+---
+ guest/build.sh                                |  12 ++
+ .../usr/local/lib/try-omarchy/keep-autologin  |  25 ++-
+ .../usr/local/lib/try-omarchy/provision-owner |  36 +++-
+ guest/packages.txt                            |   1 +
+ guest/scripts/finalize-rootfs.sh              |  13 +-
+ guest/tests/test_aquamarine_contract.py       |   2 +-
+ guest/tests/test_battery_details.py           |   2 +-
+ guest/tests/test_clipboard_pull.py            |   2 +-
+ guest/tests/test_compositor_health.py         |   2 +-
+ guest/tests/test_desktop_drawn.py             |   2 +-
+ guest/tests/test_ghostty_gl.py                |   2 +-
+ guest/tests/test_guest_qol.py                 |   2 +-
+ guest/tests/test_kernel_headers_hold.py       |   2 +-
+ guest/tests/test_live_update.py               |   2 +-
+ guest/tests/test_native_nightlight.py         |   2 +-
+ guest/tests/test_notification_privacy.py      |   2 +-
+ guest/tests/test_owner_setup.py               | 191 ++++++++++++++++++
+ guest/tests/test_qt612_palette.py             |   2 +-
+ guest/tests/test_refresh_pacman.py            |   2 +-
+ guest/tests/test_snapper_guest.py             |   2 +-
+ guest/tests/test_url_schemes.py               |   2 +-
+ guest/tests/test_windows_volume_sync.py       |   2 +-
+ guest/tests/verify.py                         |  27 ++-
+ 23 files changed, 313 insertions(+), 24 deletions(-)
+ create mode 100644 guest/tests/test_owner_setup.py
+
+diff --git a/guest/build.sh b/guest/build.sh
+index f3970d3..259c235 100755
+--- a/guest/build.sh
++++ b/guest/build.sh
+@@ -269,6 +269,18 @@ printf '%s\n' etc/pam.d/omarchy-lock-password >>"$root/usr/share/try-omarchy/run
+   --work "$work" \
+   --spec "$spec" \
+   --pacman-config "$pacman_config"
++# Disks created by the v0.17.0 image have Omarchy 4.6's first-boot form but not
++# the kmscon it is drawn in. Carry the signature-checked archives this build
++# installed, for provision-owner to install offline on such a disk.
++owner_setup_packages="$root/usr/share/try-omarchy/owner-setup-packages"
++install -d -m 0755 "$owner_setup_packages"
++for name in kmscon kmscon-terminfo libtsm; do
++  version=$(arch-chroot "$root" pacman -Q "$name" | cut -d ' ' -f 2)
++  archives=("$package_cache/$name-$version"-*.pkg.tar.zst)
++  [[ ${#archives[@]} -eq 1 && -f ${archives[0]} && ! -L ${archives[0]} ]] ||
++    fail "verified $name archive missing from the package cache"
++  install -m 0644 "${archives[0]}" "$owner_setup_packages/"
++done
+ "$guest_dir/scripts/register-local-repository.sh" --root "$root" --spec "$spec"
+ arch-chroot "$root" /usr/local/lib/try-omarchy/finalize-rootfs
+ arch-chroot "$root" pacman -Q | LC_ALL=C sort >"$root/usr/share/try-omarchy/packages.lock.txt"
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/keep-autologin b/guest/factory-overlay/usr/local/lib/try-omarchy/keep-autologin
+index 5c93448..49e84c8 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/keep-autologin
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/keep-autologin
+@@ -1,11 +1,28 @@
+ #!/bin/bash
+-# Runs after omarchy-provision-owner succeeds. Upstream provisioning writes
+-# /etc/sddm.conf.d/autologin.conf and, on unencrypted installs, arms
+-# omarchy-provision-autologin-once.service to remove it on the next boot.
+-# Disarm that cleanup so every boot logs straight into the desktop.
++# Runs after omarchy-provision-owner succeeds. On unencrypted installs upstream
++# provisioning arms omarchy-provision-autologin-once.service to drop the
++# autologin on the next boot. Disarm that cleanup so every boot logs straight
++# into the desktop.
+ set -u
+ unit=omarchy-provision-autologin-once.service
+ rm -f "/etc/systemd/system/graphical.target.wants/$unit" "/etc/systemd/system/$unit"
++
++# Omarchy 4.6 records the first login for greetd (omarchy-system-login), and
++# this guest keeps SDDM. Carry the user it named over to SDDM's autologin, or
++# the first boot ends at SDDM's own login screen. Earlier provisioners and
++# quick start write SDDM's file themselves.
++greetd=/etc/greetd/config.toml
++sddm=/etc/sddm.conf.d/autologin.conf
++if [[ ! -e $sddm && -f $greetd ]]; then
++  user=$(awk -F'"' '/^\[/ { session = ($0 == "[initial_session]") } session && /^user[ =]/ { print $2; exit }' "$greetd")
++  if [[ $user =~ ^[A-Za-z0-9._-]+$ ]] && getent passwd "$user" >/dev/null; then
++    mkdir -p /etc/sddm.conf.d /var/lib/sddm
++    printf '[Last]\nSession=omarchy.desktop\nUser=%s\n' "$user" >/var/lib/sddm/state.conf
++    chown -R sddm:sddm /var/lib/sddm 2>/dev/null || true
++    printf '[Autologin]\nUser=%s\nSession=omarchy.desktop\n' "$user" >"$sddm"
++  fi
++fi
++
+ # Stock WHPX can drop writes made shortly before poweroff; make these stick.
+ sync
+ exit 0
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner b/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner
+index 4f4ddb3..9d58835 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/provision-owner
+@@ -1,8 +1,40 @@
+ #!/bin/bash
+ set -euo pipefail
+ 
+-if grep -qw 'tryomarchy.instant=1' /proc/cmdline; then
++# Disks from before quick start have this dispatcher but not the trial script.
++if grep -qw 'tryomarchy.instant=1' /proc/cmdline &&
++  [[ -x /usr/local/lib/try-omarchy/provision-instant-trial ]]; then
+   exec /usr/local/lib/try-omarchy/provision-instant-trial
+ fi
+ 
+-exec /usr/bin/omarchy-provision-owner
++# Omarchy 4.6 draws the first-boot form in kmscon and starts it again for as
++# long as setup is pending, so a disk without a working kmscon shows an empty
++# console forever. The v0.17.0 image left kmscon out: install the copies the
++# launcher delivers, offline, before the form starts.
++provisioner=/usr/bin/omarchy-provision-owner
++packages=/usr/share/try-omarchy/owner-setup-packages
++log=/var/log/omarchy-provision-owner.log
++
++# Every file of the three packages, not only the binary: a window closed
++# during the install can leave part of them behind.
++kmscon_ready() {
++  [[ -x /usr/bin/kmscon ]] && pacman -Qkq kmscon kmscon-terminfo libtsm >/dev/null 2>&1
++}
++
++if [[ -f /var/lib/omarchy/provisioning/pending ]] && grep -q kmscon "$provisioner" && ! kmscon_ready; then
++  echo "[$(date '+%Y-%m-%d %H:%M:%S')] try-omarchy: installing kmscon for the setup form" >>"$log"
++  # --overwrite: an install cut off before pacman recorded it leaves files
++  # that belong to these packages and would otherwise stop the next attempt.
++  pacman -U --noconfirm --overwrite '*' "$packages"/*.pkg.tar.zst >>"$log" 2>&1 || true
++  # Stock WHPX can drop writes made shortly before poweroff; make these stick.
++  sync
++  if ! kmscon_ready; then
++    # Say so instead of leaving an empty window. Setup stays pending.
++    printf '\n  Try Omarchy could not start account setup.\n\n'
++    printf '  Close this window, then start Try Omarchy with -instant to use the\n'
++    printf '  quick-start account, or with -fresh to begin again.\n'
++    exec sleep infinity
++  fi
++fi
++
++exec "$provisioner"
+diff --git a/guest/packages.txt b/guest/packages.txt
+index a3924ef..0055113 100644
+--- a/guest/packages.txt
++++ b/guest/packages.txt
+@@ -45,6 +45,7 @@ imagemagick
+ inotify-tools
+ jq
+ kimageformats
++kmscon
+ less
+ libnotify
+ libsecret
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index 97bf011..e2e8b85 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -36,6 +36,12 @@ ln -sfn /usr/lib/systemd/system/graphical.target /etc/systemd/system/default.tar
+ # provisioning flow on first boot.
+ [[ -x /usr/bin/omarchy-provision-owner ]] || { echo "Missing upstream owner provisioner" >&2; exit 1; }
+ [[ -f /var/lib/omarchy/provisioning/pending ]] || { echo "Factory provisioning is not armed" >&2; exit 1; }
++# Omarchy 4.6 draws the first-boot form in kmscon and waits for it forever.
++if grep -q kmscon /usr/bin/omarchy-provision-owner; then
++  [[ -x /usr/bin/kmscon ]] || { echo "The first-boot form needs kmscon" >&2; exit 1; }
++  compgen -G '/usr/share/try-omarchy/owner-setup-packages/kmscon-*.pkg.tar.zst' >/dev/null ||
++    { echo "Missing the kmscon archives for disks created without it" >&2; exit 1; }
++fi
+ expected_mise=$(read_spec '["supplyChain"]["mise"]["reportedVersion"]')
+ [[ -x /usr/bin/mise ]] || { echo "Missing pinned x86_64 mise" >&2; exit 1; }
+ [[ $(/usr/bin/mise --version) == "$expected_mise" ]] || { echo "Pinned mise identity mismatch" >&2; exit 1; }
+@@ -207,6 +213,9 @@ compat_paths=(
+   usr/local/lib/try-omarchy/request-sshd
+   usr/local/lib/try-omarchy/share-link
+   usr/local/lib/try-omarchy/show-factory-update-notice
++  usr/local/lib/try-omarchy/provision-owner
++  usr/local/lib/try-omarchy/keep-autologin
++  usr/share/try-omarchy/owner-setup-packages
+ )
+ kernel_release=$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
+ [[ -n $kernel_release && $kernel_release != *$'\n'* ]] || {
+@@ -304,7 +313,9 @@ tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
+ # Revision 81 ships desktop wallpaper retention in the Omarchy runtime.
+ # Revision 82 validates the live timing before guest display actions.
+ # Revision 83 keeps monitor recovery from reloading Hyprland during a live update.
+-compat_revision=83
++# Revision 84 installs kmscon for the first-boot form on disks created without
++# it and hands the new account to SDDM's autologin.
++compat_revision=84
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ 
+ # Fail the build if DKMS or networking modules were not packaged for this kernel.
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index cf4c91a..6eca1a5 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -78,7 +78,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+         self.assertIn('cp /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index bd6d18c..25dff86 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=83", finalize)
++        self.assertIn("compat_revision=84", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index fdcf952..885fa8f 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index 6ef3d49..e380a7d 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index 3fd9c3d..bf7ea68 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index 4f79f0e..0e9f582 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index b79b058..c4b4591 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=83", finalize)
++        self.assertIn("compat_revision=84", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index 543bff7..393e504 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=83', finalize)
++        self.assertIn('compat_revision=84', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index bf0ef2d..42bff0b 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -359,7 +359,7 @@ watch(99, 'start', state)
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index a3724e7..c29b360 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index 6b02761..f71d58e 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,7 +116,7 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+diff --git a/guest/tests/test_owner_setup.py b/guest/tests/test_owner_setup.py
+new file mode 100644
+index 0000000..e233355
+--- /dev/null
++++ b/guest/tests/test_owner_setup.py
+@@ -0,0 +1,191 @@
++"""Behavioral tests for the first-boot account setup helpers.
++
++The helpers use absolute system paths, so each test runs a copy whose paths
++point into a temporary root, with fake system tools on PATH."""
++
++from __future__ import annotations
++
++import os
++import re
++import shutil
++import subprocess
++import tempfile
++import unittest
++from pathlib import Path
++
++GUEST = Path(__file__).resolve().parents[1]
++LIB = GUEST / "factory-overlay/usr/local/lib/try-omarchy"
++DISPATCH = LIB / "provision-owner"
++KEEP_AUTOLOGIN = LIB / "keep-autologin"
++
++
++class OwnerSetupCase(unittest.TestCase):
++    def setUp(self) -> None:
++        self.root = Path(tempfile.mkdtemp())
++        self.addCleanup(shutil.rmtree, self.root, True)
++        self.bin = self.root / "fake-bin"
++        self.bin.mkdir()
++        self.calls = self.root / "calls.log"
++        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
++
++    def fake(self, name: str, body: str) -> None:
++        path = self.bin / name
++        path.write_text("#!/bin/bash\n" + body + "\n")
++        path.chmod(0o755)
++
++    def write(self, relative: str, text: str = "", mode: int = 0o644) -> Path:
++        path = self.root / relative
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(text)
++        path.chmod(mode)
++        return path
++
++    def run_copy(self, script: Path) -> subprocess.CompletedProcess:
++        text = re.sub(r"(?<![\w.$])/(proc|usr|var|etc)/", lambda m: f"{self.root}/{m.group(1)}/", script.read_text())
++        copy = self.root / script.name
++        copy.write_text(text)
++        copy.chmod(0o755)
++        return subprocess.run([str(copy)], env=self.env, capture_output=True, text=True, timeout=30)
++
++    def called(self) -> list[str]:
++        return self.calls.read_text().splitlines() if self.calls.exists() else []
++
++
++class DispatchTests(OwnerSetupCase):
++    def setUp(self) -> None:
++        super().setUp()
++        self.write("proc/cmdline", "root=/dev/vda rw\n")
++        self.write("var/lib/omarchy/provisioning/pending")
++        self.write("var/log/.keep")
++        self.write("usr/share/try-omarchy/owner-setup-packages/kmscon-1-1-x86_64.pkg.tar.zst")
++        self.write("usr/share/try-omarchy/owner-setup-packages/libtsm-1-1-x86_64.pkg.tar.zst")
++        self.provisioner("exec kmscon --login -- \"$0\"")
++        self.trial = self.write("usr/local/lib/try-omarchy/provision-instant-trial", f'#!/bin/bash\necho instant >>"{self.calls}"\n', 0o755)
++        # The file check passes once every package file is in place; a working
++        # install puts them there. Tests replace the install to fail.
++        self.complete = self.root / "packages-complete"
++        self.install = f'echo "pacman $*" >>"{self.calls}"; install -Dm755 /dev/null "{self.root}/usr/bin/kmscon"; touch "{self.complete}"'
++        self.pacman(self.install)
++        self.fake("sleep", f'echo "sleep $*" >>"{self.calls}"')
++        self.fake("sync", f'echo sync >>"{self.calls}"')
++        packages = self.root / "usr/share/try-omarchy/owner-setup-packages"
++        self.installed = f"pacman -U --noconfirm --overwrite * {packages}/kmscon-1-1-x86_64.pkg.tar.zst {packages}/libtsm-1-1-x86_64.pkg.tar.zst"
++
++    def pacman(self, install: str) -> None:
++        self.fake("pacman", f'if [[ $1 == -Qkq ]]; then [[ "$*" == "-Qkq kmscon kmscon-terminfo libtsm" && -e "{self.complete}" ]]; exit; fi\n{install}')
++
++    def provisioner(self, body: str) -> None:
++        self.write("usr/bin/omarchy-provision-owner", f'#!/bin/bash\necho form >>"{self.calls}"\nexit 0\n# {body}\n', 0o755)
++
++    def test_installs_the_delivered_kmscon_before_the_form_on_a_disk_without_it(self) -> None:
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), [self.installed, "sync", "form"])
++        self.assertIn("installing kmscon", (self.root / "var/log/omarchy-provision-owner.log").read_text())
++
++    def test_starts_the_form_directly_when_kmscon_is_installed(self) -> None:
++        self.write("usr/bin/kmscon", "", 0o755)
++        self.complete.touch()
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), ["form"])
++
++    def test_installs_again_when_an_interrupted_install_left_files_missing(self) -> None:
++        self.write("usr/bin/kmscon", "", 0o755)
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), [self.installed, "sync", "form"])
++
++    def test_leaves_a_form_that_does_not_use_kmscon_alone(self) -> None:
++        self.provisioner("gum input")
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), ["form"])
++
++    def test_installs_nothing_once_setup_is_done(self) -> None:
++        (self.root / "var/lib/omarchy/provisioning/pending").unlink()
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), ["form"])
++
++    def test_explains_and_waits_instead_of_starting_a_form_that_cannot_draw(self) -> None:
++        self.pacman(f'echo "pacman failed" >>"{self.calls}"; exit 1')
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), ["pacman failed", "sync", "sleep infinity"])
++        self.assertIn("could not start account setup", result.stdout)
++        self.assertIn("-instant", result.stdout)
++
++    def test_quick_start_skips_the_form_and_kmscon(self) -> None:
++        self.write("proc/cmdline", "root=/dev/vda rw tryomarchy.instant=1\n")
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), ["instant"])
++
++    def test_quick_start_on_a_disk_without_the_trial_script_shows_the_form(self) -> None:
++        self.write("proc/cmdline", "root=/dev/vda rw tryomarchy.instant=1\n")
++        self.trial.unlink()
++        result = self.run_copy(DISPATCH)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.called(), [self.installed, "sync", "form"])
++
++
++class KeepAutologinTests(OwnerSetupCase):
++    GREETD = (
++        '[terminal]\nvt = 1\ntext_mode = false\n\n[default_session]\n'
++        'command = "/usr/share/omarchy/default/splash/greeter {user}"\nuser = "greeter"\n'
++    )
++    INITIAL = '\n[initial_session]\ncommand = "/usr/share/omarchy/default/splash/login-session"\nuser = "{user}"\n'
++
++    def setUp(self) -> None:
++        super().setUp()
++        self.fake("getent", '[[ $1 == passwd && $2 == tester ]] && echo "tester:x:1000:1000::/home/tester:/bin/bash"')
++        self.fake("chown", "exit 0")
++        self.fake("sync", f'echo sync >>"{self.calls}"')
++        self.autologin = self.root / "etc/sddm.conf.d/autologin.conf"
++        self.state = self.root / "var/lib/sddm/state.conf"
++
++    def greetd(self, user: str, autologin: bool = True) -> None:
++        text = self.GREETD.format(user=user) + (self.INITIAL.format(user=user) if autologin else "")
++        self.write("etc/greetd/config.toml", text)
++
++    def test_hands_the_new_account_to_sddm_and_keeps_it_signed_in(self) -> None:
++        self.greetd("tester")
++        once = self.write("etc/systemd/system/omarchy-provision-autologin-once.service")
++        wanted = self.write("etc/systemd/system/graphical.target.wants/omarchy-provision-autologin-once.service")
++        result = self.run_copy(KEEP_AUTOLOGIN)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.autologin.read_text(), "[Autologin]\nUser=tester\nSession=omarchy.desktop\n")
++        self.assertEqual(self.state.read_text(), "[Last]\nSession=omarchy.desktop\nUser=tester\n")
++        self.assertFalse(once.exists() or wanted.exists())
++        self.assertEqual(self.called(), ["sync"])
++
++    def test_keeps_an_autologin_that_is_already_set(self) -> None:
++        self.greetd("tester")
++        self.write("etc/sddm.conf.d/autologin.conf", "[Autologin]\nUser=omarchy\nSession=omarchy.desktop\n")
++        result = self.run_copy(KEEP_AUTOLOGIN)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(self.autologin.read_text(), "[Autologin]\nUser=omarchy\nSession=omarchy.desktop\n")
++        self.assertFalse(self.state.exists())
++
++    def test_signs_nobody_in_when_setup_named_no_autologin(self) -> None:
++        self.greetd("tester", autologin=False)
++        result = self.run_copy(KEEP_AUTOLOGIN)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertFalse(self.autologin.exists())
++
++    def test_ignores_an_account_that_does_not_exist(self) -> None:
++        self.greetd("ghost")
++        result = self.run_copy(KEEP_AUTOLOGIN)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertFalse(self.autologin.exists())
++
++    def test_does_nothing_without_a_greetd_configuration(self) -> None:
++        result = self.run_copy(KEEP_AUTOLOGIN)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertFalse(self.autologin.exists())
++        self.assertEqual(self.called(), ["sync"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index a96579f..018a99c 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,7 +170,7 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+         self.assertEqual(self.build_spec['upstream']['packageRelease'], 4)
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index fd1ca97..234650e 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -155,7 +155,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/local/lib/try-omarchy/pacman-layer', paths)
+         self.assertIn('usr/share/try-omarchy/arch-mirrorlist', paths)
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+-        self.assertIn('compat_revision=83', finalize)
++        self.assertIn('compat_revision=84', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -D -m 0644 /etc/pacman.d/mirrorlist "$root/usr/share/try-omarchy/arch-mirrorlist"',
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index a1b3788..b23615e 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=83', finalizer)
++        self.assertIn('compat_revision=84', finalizer)
+         self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 4)
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index 55ff3b9..b5068ae 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=83", finalizer)
++        self.assertIn("compat_revision=84", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index 73859fe..c5dedb3 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=83", finalize)
++        self.assertIn("compat_revision=84", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 0f3eed2..baf7098 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -243,6 +243,31 @@ def main() -> None:
+         "ExecStart=/usr/local/lib/try-omarchy/provision-owner" in provision_override,
+         "owner provisioning uses the Try Omarchy dispatcher",
+     )
++    keep_autologin = read(GUEST / "factory-overlay/usr/local/lib/try-omarchy/keep-autologin")
++    build_script = read(GUEST / "build.sh")
++    finalize_script = read(GUEST / "scripts/finalize-rootfs.sh")
++    owner_packages = "usr/share/try-omarchy/owner-setup-packages"
++    check(
++        "kmscon" in package_text.decode().split()
++        and "for name in kmscon kmscon-terminfo libtsm; do" in build_script
++        and owner_packages in build_script
++        and """pacman -U --noconfirm --overwrite '*' "$packages"/*.pkg.tar.zst""" in provision_dispatch
++        and "pacman -Qkq kmscon kmscon-terminfo libtsm" in provision_dispatch
++        and f"packages=/{owner_packages}" in provision_dispatch
++        and "[[ -x /usr/bin/kmscon ]] ||" in finalize_script
++        and all(
++            f"  {path}\n" in finalize_script
++            for path in (owner_packages, "usr/local/lib/try-omarchy/provision-owner", "usr/local/lib/try-omarchy/keep-autologin")
++        ),
++        "the first-boot form has kmscon on new disks and on disks created without it",
++    )
++    check(
++        "ExecStartPost=/usr/local/lib/try-omarchy/keep-autologin" in provision_override
++        and "[initial_session]" in keep_autologin
++        and "/etc/sddm.conf.d/autologin.conf" in keep_autologin
++        and "Session=omarchy.desktop" in keep_autologin,
++        "the account the form creates is signed in through SDDM",
++    )
+     check(
+         "useradd -m" in instant_trial
+         and "omarchy-provision-user" in instant_trial
+@@ -397,7 +422,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=83" in finalize_rootfs
++        "compat_revision=84" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
