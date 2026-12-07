@@ -54,6 +54,15 @@ FACT_CHECKS = {
         "sleep 2; done; "
         f"loginctl list-sessions --no-legend | awk '$3 == \"{USERNAME}\" && $4 == \"seat0\" {{ found = 1 }} END {{ print found ? \"yes\" : \"no\" }}'"
     ),
+    # The desktop itself: Hyprland answers and the shell has mapped its
+    # wallpaper and bar layers, the same layers the launcher waits for.
+    "desktop-shell": (
+        "for attempt in $(seq 60); do "
+        "layers=$(hyprctl -i 0 layers 2>/dev/null); "
+        "echo \"$layers\" | grep -q omarchy-background && echo \"$layers\" | grep -q omarchy-bar && break; "
+        "sleep 2; done; "
+        "echo \"$layers\" | grep -q omarchy-background && echo \"$layers\" | grep -q omarchy-bar && echo yes || echo no"
+    ),
 }
 EXPECTED_FACTS = {
     "user": USERNAME,
@@ -61,6 +70,7 @@ EXPECTED_FACTS = {
     "kmscon": "present",
     "sddm-autologin": "yes",
     "desktop-session": "yes",
+    "desktop-shell": "yes",
 }
 
 
