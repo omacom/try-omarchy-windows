@@ -380,3 +380,20 @@ the window got its frame back, a region
 emptied and restored between two rounds, a resize after the frame, paused
 composition and an unreadable frame count, both time limits, the old self show, every exit and refused
 calls, and checks that every present reports its size.
+
+`0034-show-the-guest-unscaled-in-a-grown-full-screen-window.patch` keeps full
+screen sharp (#450). The launcher keeps a full screen window one line larger
+than its monitor, off the screen, so graphics drivers do not present it as an
+exclusive full screen window. Since `0033` the guest's mode leaves that line
+out, but QEMU still drew the guest over the whole window: 1440 lines
+stretched over 1441, which resamples every line and softens all text. The
+guest is now drawn at its own size in the monitor's part of the window, and
+the spare line stays empty, whichever side the launcher put it on (SDL
+reports a full screen window at its display's origin, so QEMU asks Windows
+where the window is). The guest's mode, the pointer position and the cursor
+size go by that same part of the window. Without OpenGL the picture was not
+stretched but sat one line off, with its first line off the screen; it is
+drawn in the same place now. `test-sdl-fullscreen-window.py` runs the guest
+area for each side, a second monitor and sizes that are not the launcher's,
+and the draw without OpenGL; `test-sdl-scanout.py` the OpenGL frames,
+`test-sdl-input.py` the pointer and `test-sdl-cursor.py` the cursor size.

@@ -49,6 +49,7 @@ typedef struct {QemuConsole *con;} DisplayChangeListener;
 typedef struct {int x,y,legacy_x,legacy_y;} SDLScroll;
 typedef struct {bool has_show_cursor,show_cursor,has_window_close,window_close;} DisplayOptions;
 typedef struct {int w,h,id,flags;} SDL_Window;
+typedef struct {int x,y,w,h;} SDL_Rect;
 typedef struct {int w,h;} DisplaySurface;
 typedef struct {int w,h,hot_x,hot_y; uint32_t first,last;} SDL_Cursor;
 typedef struct {void *pixels; int pitch,w,h;} SDL_Surface;
@@ -86,6 +87,11 @@ static void SDL_ShowCursor(int show) {visible=show;}
 static void SDL_SetRelativeMouseMode(int mode) {relative=mode;}
 static void SDL_FreeCursor(SDL_Cursor *c) {assert(current!=c); frees++; free(c);}
 static void SDL_GetWindowSize(SDL_Window *w,int *x,int *y) {*x=w->w;*y=w->h;}
+/* The part of the window the guest is shown in: all of it, or the one set here. */
+static SDL_Rect shown;
+static void sdl2_guest_area(struct sdl2_console *s,SDL_Rect *area) {
+ *area=shown.w?shown:(SDL_Rect){0,0,s->real_window->w,s->real_window->h};
+}
 static SDL_Surface *SDL_CreateRGBSurface(int f,int w,int h,int d,
  uint32_t r,uint32_t g,uint32_t b,uint32_t a) {
  assert(d==32 && r==0xff0000 && g==0x00ff00 && b==0xff && a==0xff000000);
@@ -194,7 +200,12 @@ int main(void) {
  consoles[0].opengl=true;consoles[0].scanout_mode=true;
  consoles[0].guest_fb.width=800;consoles[0].guest_fb.height=600;sdl_cursor_focus();
  assert(current->w==128 && current->h==64 && current->hot_x==6 && current->hot_y==1);
- puts("ok - fullscreen, letterbox and stretched GL scanout scale sprite and hotspot together");
+ /* The sprite has the scale of the guest area, not of a window larger than it. */
+ shown=(SDL_Rect){0,300,800,300};sdl_cursor_focus();
+ assert(current->w==64 && current->h==32 && current->hot_x==3 && current->hot_y==0);
+ shown=(SDL_Rect){0};sdl_cursor_focus();
+ assert(current->w==128 && current->h==64);
+ puts("ok - fullscreen, letterbox, stretched GL scanout and a guest area scale sprite and hotspot together");
  fail_cursor=true;sdl_mouse_define(&consoles[0].dcl,&other);assert(!visible && !consoles[0].guest_sprite);
  int attempts=creates;sdl_show_cursor(&consoles[0]);assert(creates==attempts);
  sdl_mouse_warp(&consoles[0].dcl,0,0,true);assert(!visible);
