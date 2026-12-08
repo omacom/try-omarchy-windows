@@ -5,9 +5,9 @@ Subject: [PATCH] Install the newer aquamarine rebuild on existing disks
 
 pacman upgrades from the first repository that has a package, so a plain -Su took Omarchy's 0.16.0-1.4 instead of the local 0.16.0-1.4.1 rebuild on any disk that had another build installed. Update > Omarchy now passes try-omarchy/aquamarine as a target in that case. Update commands from earlier images only pass the hold list, so it also keeps an earlier build of the same source that meets the runtime minimum, which is now 0.16.0-1.3. Compat revision 86 delivers this to every existing disk.
 ---
- guest/README.md                               |   9 +
- .../usr/local/lib/try-omarchy/pacman-layer    |  85 +++-
- guest/fragments/hold-aquamarine-update.sh     |  14 +-
+ guest/README.md                               |   9 ++
+ .../usr/local/lib/try-omarchy/pacman-layer    | 104 +++++++++++++++---
+ guest/fragments/hold-aquamarine-update.sh     |  14 ++-
  guest/scripts/aquamarine-contract.py          |   5 +
  guest/scripts/finalize-rootfs.sh              |   5 +-
  guest/scripts/materialize-omarchy.sh          |   2 +-
@@ -25,16 +25,14 @@ pacman upgrades from the first repository that has a package, so a plain -Su too
  guest/tests/test_native_nightlight.py         |   2 +-
  guest/tests/test_notification_privacy.py      |   2 +-
  guest/tests/test_qt612_palette.py             |   2 +-
- guest/tests/test_refresh_pacman.py            |  79 +++-
- guest/tests/test_runtime_package.py           |  21 +-
+ guest/tests/test_refresh_pacman.py            |  99 ++++++++++++++++-
+ guest/tests/test_runtime_package.py           |  21 ++--
  guest/tests/test_snapper_guest.py             |   2 +-
  guest/tests/test_url_schemes.py               |   2 +-
  guest/tests/test_windows_volume_sync.py       |   2 +-
  guest/tests/verify-materialized-upgrade.py    |   4 +-
  guest/tests/verify.py                         |   2 +-
- layer.new                                     | 395 ++++++++++++++++++
- 28 files changed, 616 insertions(+), 50 deletions(-)
- create mode 100755 layer.new
+ 27 files changed, 258 insertions(+), 52 deletions(-)
 
 diff --git a/guest/README.md b/guest/README.md
 index db38044..d12369e 100644
@@ -57,7 +55,7 @@ index db38044..d12369e 100644
  behavior while allowing the desktop upgrade. The real libalpm fixture tests
  cover these transactions and run a linked consumer after each upgrade.
 diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
-index f79b9fd..8c03135 100755
+index f79b9fd..4c72e1e 100755
 --- a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
 +++ b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
 @@ -23,6 +23,19 @@
@@ -80,7 +78,7 @@ index f79b9fd..8c03135 100755
  #   repair   Before login: a disk whose pacman.conf has no [try-omarchy] while
  #            the mirrorlist names only Omarchy's mirrors, which is what an
  #            unpatched refresh leaves, gets the hold and [try-omarchy] back.
-@@ -199,30 +212,75 @@ unedited_template() {
+@@ -199,30 +212,90 @@ unedited_template() {
    return 1
  }
  
@@ -108,7 +106,7 @@ index f79b9fd..8c03135 100755
 +# Fill holds (for ignore), kept (holds the update leaves in --ignore) and
 +# targets (rebuilds the update installs from the local repository).
 +plan() {
-+  local database=$repo/try-omarchy.db name version installed other minimum
++  local database=$repo/try-omarchy.db name version installed info other ours minimum held
 +  holds=() kept=() targets=()
    [[ -r $database ]] || return 0
 +  minimum=$(runtime_minimum "$database")
@@ -117,11 +115,19 @@ index f79b9fd..8c03135 100755
      installed=$("$pacman" --config "$config" -Q "$name" 2>/dev/null) || continue
 -    [[ $installed == "$name $version" ]] || continue
 +    installed=${installed#"$name "}
++    info=$(LC_ALL=C "$pacman" --config "$config" -Si "$name" 2>/dev/null) || true
      # The version the first other repository offers, which -uu would take.
-     other=$(LC_ALL=C "$pacman" --config "$config" -Si "$name" 2>/dev/null | awk '
+-    other=$(LC_ALL=C "$pacman" --config "$config" -Si "$name" 2>/dev/null | awk '
++    other=$(awk '
        $1 == "Repository" { repository = $3 }
        $1 == "Version" && repository != "try-omarchy" { print $3; exit }
-     ') || true
+-    ') || true
++    ' <<<"$info")
++    # The version pacman's try-omarchy repository offers, if it is configured.
++    ours=$(awk '
++      $1 == "Repository" { repository = $3 }
++      $1 == "Version" && repository == "try-omarchy" { print $3; exit }
++    ' <<<"$info")
      [[ -n $other ]] || continue
 -    if [[ $name == aquamarine && ${other%-*} == "${version%-*}" ]] ||
 -      (( $(vercmp "$other" "$version") <= 0 )); then
@@ -134,10 +140,19 @@ index f79b9fd..8c03135 100755
 +        continue
 +      fi
 +      (( $(vercmp "${installed%-*}" "${version%-*}") <= 0 )) || continue
-+      targets+=("try-omarchy/$name")
++      held=0
 +      if [[ ${installed%-*} == "${version%-*}" ]] &&
 +        { [[ -z $minimum ]] || (( $(vercmp "$installed" "$minimum") >= 0 )); }; then
-+        holds+=("$name")
++        holds+=("$name") held=1
++      fi
++      # Name the target only when pacman resolves it to this rebuild. Without
++      # the repository in pacman.conf, or with a stale sync database, the
++      # target would fail the update or install another build, so keep a held
++      # build instead.
++      if [[ $ours == "$version" ]]; then
++        targets+=("try-omarchy/$name")
++      elif ((held)); then
++        kept+=("$name")
 +      fi
 +    elif [[ $installed == "$version" ]] && (( $(vercmp "$other" "$version") <= 0 )); then
 +      holds+=("$name") kept+=("$name")
@@ -168,7 +183,7 @@ index f79b9fd..8c03135 100755
  }
  
  digest() {
-@@ -325,12 +383,13 @@ case ${1:-} in
+@@ -325,12 +398,13 @@ case ${1:-} in
    refresh) refresh ;;
    sync) sync ;;
    ignore) ignore ;;
@@ -445,7 +460,7 @@ index 7c7585b..c44f102 100644
          self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
          self.assertEqual(self.build_spec['upstream']['packageRelease'], 6)
 diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
-index dfe8308..aa939fa 100644
+index dfe8308..4984e61 100644
 --- a/guest/tests/test_refresh_pacman.py
 +++ b/guest/tests/test_refresh_pacman.py
 @@ -174,7 +174,7 @@ class BackportTests(unittest.TestCase):
@@ -466,7 +481,7 @@ index dfe8308..aa939fa 100644
          info = [f'pkgname = {name}', f'pkgver = {version}', 'pkgdesc = fixture', 'arch = x86_64', 'size = 1']
          info += [f'depend = {depends}'] if depends else []
          info += [f'provides = {provides}'] if provides else []
-@@ -990,6 +990,81 @@ Include = {self.mirrorlist}
+@@ -990,6 +990,101 @@ Include = {self.mirrorlist}
          self.assertEqual((after['aquamarine'], after['hyprland']), ('0.17.0-1', '3-1'))
          self.pacman('-Dk')
  
@@ -533,6 +548,26 @@ index dfe8308..aa939fa 100644
 +                self.assertEqual(self.earlier_update()['aquamarine'], installed)
 +                self.assertEqual(self.upgrade_arguments(), ['try-omarchy/aquamarine'])
 +                self.assertEqual(self.update(self.upgrade_arguments())['aquamarine'], '0.16.0-1.4.1')
++
++    def test_no_rebuild_target_when_pacman_conf_lacks_the_local_repository(self):
++        # The user replaced pacman.conf, so the boot repair left it alone, but
++        # the local repository files are still on disk. The update keeps the
++        # earlier rebuild rather than naming a repository pacman lacks.
++        self.repin('0.16.0-1.3.1')
++        self.config.write_text(self.guest_conf.split('\n[try-omarchy]\n')[0] + '\n')
++        self.pacman('-Sy')
++        self.assertEqual(self.upgrade_arguments(), ['--ignore', 'aquamarine'])
++        self.assertEqual(self.update(self.upgrade_arguments())['aquamarine'], '0.16.0-1.3.1')
++
++    def test_no_rebuild_target_when_the_sync_database_offers_another_build(self):
++        # The local repository moved on, but pacman's try-omarchy database
++        # still offers the build it had at the last sync.
++        self.repin('0.16.0-1.3.1')
++        (self.repos['local'] / 'aquamarine-0.16.0-1.4.1-x86_64.pkg.tar.gz').unlink()
++        self.package('local', 'aquamarine', '0.16.0-1.5.1', provides='libaquamarine.so=15-64')
++        self.publish()
++        self.assertEqual(self.upgrade_arguments(), ['--ignore', 'aquamarine'])
++        self.assertEqual(self.update(self.upgrade_arguments())['aquamarine'], '0.16.0-1.3.1')
 +
 +    def test_a_newer_source_still_replaces_an_earlier_rebuild_with_its_hyprland(self):
 +        self.repin('0.16.0-1.3.1')
@@ -642,404 +677,6 @@ index 10015d1..5d0c7a5 100755
          and "usr/local/bin/mpv" in compat_paths
          and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
          and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
-diff --git a/layer.new b/layer.new
-new file mode 100755
-index 0000000..8c03135
---- /dev/null
-+++ b/layer.new
-@@ -0,0 +1,395 @@
-+#!/bin/bash
-+# Keeps the guest's own pacman layer when Omarchy resets pacman's files, and
-+# moves disks from rolling Arch to Omarchy's stable snapshot.
-+#
-+# `omarchy refresh pacman` (and so channel switches and package reinstalls)
-+# copies Omarchy's channel templates over /etc/pacman.conf and the mirrorlist,
-+# then runs a full -Syyuu that may downgrade packages. Those templates do not
-+# know the guest: they drop the local [try-omarchy] repository that carries the
-+# runtime and the patched aquamarine, and the IgnorePkg hold that keeps linux
-+# and linux-headers on the kernel the launcher boots.
-+#
-+#   refresh  After Omarchy wrote its templates, put the guest's layer back:
-+#            the kernel hold and [try-omarchy] after the Arch repositories.
-+#            The channel's mirrorlist stays as Omarchy wrote it. This runs
-+#            before the user's pre-refresh-pacman hook, so the hook can still
-+#            change servers or add repositories.
-+#   sync     After that hook, refresh the package databases for the final
-+#            configuration, so the ignore list below reads current versions.
-+#   ignore   Print the installed managed rebuilds, comma separated, that a
-+#            transaction allowed to downgrade must leave alone. The local
-+#            repository comes after Arch, so -uu would replace the patched
-+#            aquamarine with Arch's build of the same version, or an older one.
-+#            Also keep the Aquamarine rebuild against a later pkgrel of the
-+#            same source version. A newer source version can upgrade with
-+#            Hyprland and the new ABI.
-+#            pacman upgrades from the first repository that has a package, so
-+#            a plain -Su never takes a newer rebuild of the same source from
-+#            the local repository; it would take the signed build instead.
-+#            Until an update installs the rebuild (see upgrade), an installed
-+#            aquamarine of the same source is kept too, when it meets the
-+#            minimum the local repository's runtime requires. Update commands
-+#            from earlier images only pass this list, and keep the disk's
-+#            patched build that way instead of Omarchy's unpatched one.
-+#   upgrade  Print the guest's arguments for Update > Omarchy's -Su, one per
-+#            line: the held rebuilds as --ignore, and try-omarchy/aquamarine
-+#            as a target while the installed aquamarine is another build of
-+#            the rebuild's source (or an older source) and the signed
-+#            repositories offer no newer source.
-+#   repair   Before login: a disk whose pacman.conf has no [try-omarchy] while
-+#            the mirrorlist names only Omarchy's mirrors, which is what an
-+#            unpatched refresh leaves, gets the hold and [try-omarchy] back.
-+#            Its pacman.conf.bak is restored only while pacman.conf is still
-+#            exactly one of Omarchy's templates, so later edits are kept. The
-+#            mirrorlist is never written. No package transaction runs.
-+#            Catch-up runs it at every boot: until Update > Omarchy installs
-+#            the patched commands, an unpatched refresh can break the disk
-+#            again. On a healthy disk it reads two files and writes nothing.
-+#   commands Before login: replace Omarchy's unpatched refresh and reinstall
-+#            commands with the patched copies the image carries, so a refresh
-+#            before the next Update > Omarchy already keeps the layer. Only
-+#            the exact reviewed originals are replaced; an edited command or
-+#            another Omarchy release's is left to the package.
-+#   switch   Before login: move a disk from the Arch mirrors every image up to
-+#            v0.17.0 shipped to Omarchy's stable snapshot, which Omarchy builds
-+#            its packages against. Only a mirrorlist that is exactly those two
-+#            Arch mirrors is replaced, by the installed Omarchy release's
-+#            stable template; the old list is kept in the state directory.
-+#            A disk whose pacman.conf takes Omarchy's packages from the rc
-+#            or edge channel keeps its mirrors: the stable snapshot is not
-+#            what those are built against.
-+#            The Arch package databases are removed, since the snapshot's are
-+#            older and a plain -Sy would keep them. Any other mirrorlist is
-+#            left alone. Either way a marker records that the disk was
-+#            decided, so a list the user puts back later is not replaced again.
-+#            Without the template nothing is decided and the next boot tries
-+#            again. pacman.conf is never touched.
-+#   first-sync
-+#            After a switch, once the network is up: download the snapshot's
-+#            package databases, so installing a package works before the
-+#            first Update > Omarchy. Tried again at the next boot until it
-+#            succeeds. No package is installed or upgraded.
-+set -euo pipefail
-+
-+config=${TRY_OMARCHY_PACMAN_CONF:-/etc/pacman.conf}
-+mirrorlist=${TRY_OMARCHY_MIRRORLIST:-/etc/pacman.d/mirrorlist}
-+repo=${TRY_OMARCHY_LOCAL_REPO:-/usr/share/try-omarchy/repo}
-+pacman=${TRY_OMARCHY_PACMAN:-pacman}
-+templates=${TRY_OMARCHY_OMARCHY_TEMPLATES:-/usr/share/omarchy/default/pacman}
-+command_dir=${TRY_OMARCHY_COMMANDS:-/usr/bin}
-+patched_commands=${TRY_OMARCHY_PATCHED_COMMANDS:-/usr/share/try-omarchy/refresh-pacman}
-+state_dir=${TRY_OMARCHY_STATE_DIR:-/var/lib/try-omarchy}
-+sync_dir=${TRY_OMARCHY_SYNC_DIR:-/var/lib/pacman/sync}
-+sync_attempts=${TRY_OMARCHY_SYNC_ATTEMPTS:-12}
-+sync_delay=${TRY_OMARCHY_SYNC_DELAY:-15}
-+switched=$state_dir/snapshot-switch
-+sync_pending=$state_dir/snapshot-sync-pending
-+saved_mirrors=$state_dir/mirrorlist-before-snapshot
-+
-+# The Arch mirrors in every image before the switch: the builder container's
-+# mirrorlist, which has had exactly these two lines since the first image.
-+shipped_arch_mirrors='https://fastly.mirror.pkgbuild.com/$repo/os/$arch
-+https://geo.mirror.pkgbuild.com/$repo/os/$arch'
-+
-+# Each command's digest in the pinned Omarchy release, then with the reviewed
-+# refresh-pacman-guest-layer patch. They match its targets in guest/spec.json.
-+reviewed_commands=(
-+  "omarchy-refresh-pacman e2832cb1963ee951fb2ab32b2989083cbb599c77c30c97f720cc19c43dca369e 0fb8ce1c0ff67c59986c864448ad9f065e21305d9d27af257250b145e636a88c"
-+  "omarchy-reinstall-pkgs c3767c3b27e7ccad073d8a79738da4a69710cdad12e4767668054ce1954f4070 353f12a240e7747e3b9425bfbe7382de31362a85c6e734fbd77b305f87a6625b"
-+)
-+
-+regular() {
-+  [[ -f $1 && ! -L $1 ]]
-+}
-+
-+# Two text files with the same bytes, without needing cmp from diffutils.
-+same() {
-+  local a b
-+  a=$(cat -- "$1"; echo .) && b=$(cat -- "$2"; echo .) && [[ $a == "$b" ]]
-+}
-+
-+# The active Server lines of a mirrorlist.
-+servers() {
-+  sed -n 's/^[[:space:]]*Server[[:space:]]*=[[:space:]]*//; T; s/[[:space:]]*$//; p' "$1"
-+}
-+
-+# pacman.conf takes Omarchy's own packages from the rc or edge channel.
-+off_stable() {
-+  regular "$config" &&
-+    grep -Eq '^[[:space:]]*Server[[:space:]]*=[[:space:]]*https://pkgs\.omarchy\.org/(rc|edge)/' "$config"
-+}
-+
-+# A mirrorlist that only names Omarchy's mirrors (stable-mirror, rc-mirror,
-+# mirror, and the regional copies).
-+omarchy_mirrors() {
-+  local server count=0
-+  regular "$1" || return 1
-+  while IFS= read -r server; do
-+    [[ $server =~ ^https?://([a-z0-9-]+\.)*omarchy\.(org|cn)/ ]] || return 1
-+    count=$((count + 1))
-+  done < <(servers "$1")
-+  (( count > 0 ))
-+}
-+
-+has_local_repo() {
-+  grep -q '^[[:space:]]*\[try-omarchy\][[:space:]]*$' "$1"
-+}
-+
-+# Replace file with the text on stdin, keeping its owner and mode.
-+replace() {
-+  local file=$1 tmp
-+  tmp=$(mktemp "$(dirname "$file")/.${file##*/}.XXXXXX")
-+  cat >"$tmp"
-+  chown --reference="$file" "$tmp"
-+  chmod --reference="$file" "$tmp"
-+  mv -f "$tmp" "$file"
-+}
-+
-+# Hold linux and linux-headers in [options]: add the missing names to the
-+# first IgnorePkg line there, or add a line after HoldPkg (or the header).
-+hold_kernel() {
-+  local text
-+  text=$(awk '
-+    function section(line) { return line ~ /^[[:space:]]*\[.*\][[:space:]]*$/ }
-+    { lines[NR] = $0 }
-+    section($0) { options = ($0 ~ /^[[:space:]]*\[options\][[:space:]]*$/); if (options && !header) header = NR; next }
-+    options && /^[[:space:]]*IgnorePkg[[:space:]]*=/ {
-+      value = $0; sub(/^[^=]*=/, "", value)
-+      count = split(value, names, /[[:space:]]+/)
-+      for (i = 1; i <= count; i++) held[names[i]] = 1
-+      if (!ignore) ignore = NR
-+    }
-+    options && /^[[:space:]]*HoldPkg[[:space:]]*=/ { hold = NR }
-+    END {
-+      missing = ""
-+      if (!("linux" in held)) missing = missing " linux"
-+      if (!("linux-headers" in held)) missing = missing " linux-headers"
-+      if (missing == "" || !header) { exit 1 }
-+      for (n = 1; n <= NR; n++) {
-+        line = lines[n]
-+        if (n == ignore) { sub(/[[:space:]]*$/, missing, line) }
-+        print line
-+        if (!ignore && n == (hold ? hold : header)) {
-+          print "# Try Omarchy: the launcher boots its own kernel; keep its modules and headers."
-+          print "IgnorePkg =" missing
-+        }
-+      }
-+    }
-+  ' "$config") || return 0
-+  printf '%s\n' "$text" | replace "$config"
-+  echo "held linux and linux-headers in $config" >&2
-+}
-+
-+add_local_repo() {
-+  has_local_repo "$config" && return 0
-+  { cat "$config"; cat <<EOF
-+
-+# Immutable packages assembled from the checksummed Try Omarchy build spec.
-+[try-omarchy]
-+SigLevel = Optional TrustAll
-+Server = file://$repo
-+EOF
-+  } | replace "$config"
-+  echo "added the Try Omarchy package repository to $config" >&2
-+}
-+
-+refresh() {
-+  regular "$config" || { echo "pacman-layer: $config is not a regular file" >&2; exit 1; }
-+  hold_kernel
-+  add_local_repo
-+}
-+
-+sync() {
-+  "$pacman" --config "$config" -Sy >&2
-+}
-+
-+# pacman.conf is still exactly one of the templates omarchy-refresh-pacman copies.
-+unedited_template() {
-+  local template
-+  for template in "$templates"/pacman-*.conf; do
-+    [[ -f $template ]] && same "$template" "$config" && return 0
-+  done
-+  return 1
-+}
-+
-+# The packages in the local repository, one "name version" per line.
-+local_packages() {
-+  tar -xzOf "$1" --wildcards '*/desc' 2>/dev/null | awk '
-+    /^%NAME%$/ { getline name; next }
-+    /^%VERSION%$/ { getline version; print name, version }
-+  '
-+}
-+
-+# The aquamarine minimum of the local repository's runtime, if it has one.
-+runtime_minimum() {
-+  tar -xzOf "$1" --wildcards '*/desc' 2>/dev/null | awk '
-+    /^%NAME%$/ { getline name; next }
-+    /^%DEPENDS%$/ {
-+      while ((getline line) > 0 && line != "")
-+        if (name == "try-omarchy-runtime" && sub(/^aquamarine>=/, "", line)) print line
-+    }
-+  ' | head -n 1
-+}
-+
-+# Fill holds (for ignore), kept (holds the update leaves in --ignore) and
-+# targets (rebuilds the update installs from the local repository).
-+plan() {
-+  local database=$repo/try-omarchy.db name version installed other minimum
-+  holds=() kept=() targets=()
-+  [[ -r $database ]] || return 0
-+  minimum=$(runtime_minimum "$database")
-+  while IFS=' ' read -r name version; do
-+    [[ -n $name && $name != try-omarchy-* ]] || continue
-+    installed=$("$pacman" --config "$config" -Q "$name" 2>/dev/null) || continue
-+    installed=${installed#"$name "}
-+    # The version the first other repository offers, which -uu would take.
-+    other=$(LC_ALL=C "$pacman" --config "$config" -Si "$name" 2>/dev/null | awk '
-+      $1 == "Repository" { repository = $3 }
-+      $1 == "Version" && repository != "try-omarchy" { print $3; exit }
-+    ') || true
-+    [[ -n $other ]] || continue
-+    if [[ $name == aquamarine ]]; then
-+      # A newer source version upgrades with Hyprland and the new ABI.
-+      (( $(vercmp "${other%-*}" "${version%-*}") <= 0 )) || continue
-+      if [[ $installed == "$version" ]]; then
-+        holds+=("$name") kept+=("$name")
-+        continue
-+      fi
-+      (( $(vercmp "${installed%-*}" "${version%-*}") <= 0 )) || continue
-+      targets+=("try-omarchy/$name")
-+      if [[ ${installed%-*} == "${version%-*}" ]] &&
-+        { [[ -z $minimum ]] || (( $(vercmp "$installed" "$minimum") >= 0 )); }; then
-+        holds+=("$name")
-+      fi
-+    elif [[ $installed == "$version" ]] && (( $(vercmp "$other" "$version") <= 0 )); then
-+      holds+=("$name") kept+=("$name")
-+    fi
-+  done < <(local_packages "$database")
-+}
-+
-+ignore() {
-+  plan
-+  (( ${#holds[@]} )) || return 0
-+  local IFS=,
-+  echo "${holds[*]}"
-+}
-+
-+upgrade() {
-+  plan
-+  if (( ${#kept[@]} )); then
-+    local IFS=,
-+    printf '%s\n' --ignore "${kept[*]}"
-+  fi
-+  (( ${#targets[@]} == 0 )) || printf '%s\n' "${targets[@]}"
-+}
-+
-+digest() {
-+  local sum
-+  sum=$(sha256sum -- "$1") && echo "${sum%% *}"
-+}
-+
-+commands() {
-+  local entry name before after target patched
-+  for entry in "${reviewed_commands[@]}"; do
-+    read -r name before after <<<"$entry"
-+    target=$command_dir/$name patched=$patched_commands/$name
-+    regular "$target" && regular "$patched" || continue
-+    [[ $(digest "$target") == "$before" && $(digest "$patched") == "$after" ]] || continue
-+    replace "$target" <"$patched"
-+    echo "patched $target to keep the guest's pacman layer"
-+  done
-+}
-+
-+repair() {
-+  if ! regular "$config"; then
-+    echo "left $config alone: not a regular file"
-+    return 0
-+  fi
-+  has_local_repo "$config" && return 0
-+  if ! omarchy_mirrors "$mirrorlist"; then
-+    echo "left $config alone: it has no Try Omarchy repository, but the mirrorlist is not Omarchy's"
-+    return 0
-+  fi
-+  # A refused refresh changed no packages, so put back what it replaced when
-+  # Omarchy's backup is the guest's own and nobody edited the template since.
-+  if unedited_template && regular "$config.bak" && has_local_repo "$config.bak"; then
-+    replace "$config" <"$config.bak"
-+    echo "restored $config from $config.bak"
-+  fi
-+  hold_kernel 2>&1
-+  add_local_repo 2>&1
-+}
-+
-+# Record that this disk's mirrorlist was decided, with the reason.
-+decided() {
-+  mkdir -p "$state_dir"
-+  printf '%s\n' "$1" >"$switched"
-+  echo "$1"
-+}
-+
-+switch() {
-+  local template=$templates/mirrorlist-stable repo suffix
-+  [[ ! -e $switched ]] || return 0
-+  if ! regular "$mirrorlist"; then
-+    decided "left $mirrorlist on its own mirrors: not a regular file"
-+    return 0
-+  fi
-+  if regular "$template" && same "$template" "$mirrorlist"; then
-+    decided "left $mirrorlist alone: it already names Omarchy's stable snapshot"
-+    return 0
-+  fi
-+  if [[ $(servers "$mirrorlist") != "$shipped_arch_mirrors" ]]; then
-+    decided "left $mirrorlist on its own mirrors: not the Arch mirrors the image shipped"
-+    return 0
-+  fi
-+  if off_stable; then
-+    decided "left $mirrorlist on the Arch mirrors: pacman.conf is on Omarchy's rc or edge channel, not stable"
-+    return 0
-+  fi
-+  if ! regular "$template" || [[ -z $(servers "$template") ]]; then
-+    echo "left $mirrorlist on the Arch mirrors for now: $template is missing or has no servers; trying again at the next boot"
-+    return 0
-+  fi
-+  mkdir -p "$state_dir"
-+  [[ -e $saved_mirrors ]] || cp -p -- "$mirrorlist" "$saved_mirrors"
-+  # The databases go first: the mirrorlist only changes once they are gone,
-+  # so an interrupted switch is simply done again at the next boot.
-+  : >"$sync_pending"
-+  for repo in core extra multilib; do
-+    for suffix in db db.sig files files.sig; do
-+      rm -f -- "$sync_dir/$repo.$suffix"
-+    done
-+  done
-+  replace "$mirrorlist" <"$template"
-+  decided "moved $mirrorlist to Omarchy's stable snapshot; the Arch mirrors are kept in $saved_mirrors"
-+}
-+
-+first_sync() {
-+  local attempt
-+  [[ -e $sync_pending ]] || return 0
-+  for ((attempt = 1; attempt <= sync_attempts; attempt++)); do
-+    if "$pacman" --config "$config" -Sy --noprogressbar; then
-+      rm -f -- "$sync_pending"
-+      echo "downloaded the package databases from $(servers "$mirrorlist" | head -n 1)"
-+      return 0
-+    fi
-+    (( attempt == sync_attempts )) || sleep "$sync_delay"
-+  done
-+  echo "could not download the package databases; trying again at the next boot" >&2
-+  return 1
-+}
-+
-+case ${1:-} in
-+  refresh) refresh ;;
-+  sync) sync ;;
-+  ignore) ignore ;;
-+  upgrade) upgrade ;;
-+  repair) repair ;;
-+  commands) commands ;;
-+  switch) switch ;;
-+  first-sync) first_sync ;;
-+  *)
-+    echo "Usage: pacman-layer refresh|sync|ignore|upgrade|repair|commands|switch|first-sync" >&2
-+    exit 2
-+    ;;
-+esac
+-- 
+2.53.0
+

@@ -3,7 +3,7 @@ From: Tyler South <tsouth2@gmail.com>
 Date: Tue, 8 Dec 2026 17:29:02 -0500
 Subject: [PATCH] Rebuild the patched aquamarine from Omarchy 0.16.0-1.4
 
-Omarchy's aquamarine 0.16.0-1.4 adds a GBM EGL fallback patch for display-only KMS devices on the same 0.16.0 source. Carry it in our patch set and pin the rebuild as 0.16.0-1.4.1. Runtime 4.6.0-6 requires aquamarine>=0.16.0-1.4. The compat revision stays at 85, so disks from earlier releases keep their installed rebuild.
+Omarchy's aquamarine 0.16.0-1.4 adds a GBM EGL fallback patch for display-only KMS devices on the same 0.16.0 source. Carry it in our patch set and pin the rebuild as 0.16.0-1.4.1, with runtime 4.6.0-6. A later patch sets the runtime's aquamarine minimum and the compat revision that bring the rebuild to existing disks.
 ---
  guest/patches/aquamarine/cursor-hotspot.patch | 22 +++++++++++++++++++
  guest/spec.json                               |  8 +++----
