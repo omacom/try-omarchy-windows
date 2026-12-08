@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler South <tsouth2@gmail.com>
+Date: Tue, 8 Dec 2026 17:29:02 -0500
+Subject: [PATCH] Rebuild the patched aquamarine from Omarchy 0.16.0-1.4
+
+Omarchy's aquamarine 0.16.0-1.4 adds a GBM EGL fallback patch for display-only KMS devices on the same 0.16.0 source. Carry it in our patch set and pin the rebuild as 0.16.0-1.4.1. Runtime 4.6.0-6 requires aquamarine>=0.16.0-1.4. The compat revision stays at 85, so disks from earlier releases keep their installed rebuild.
+---
+ guest/patches/aquamarine/cursor-hotspot.patch | 22 +++++++++++++++++++
+ guest/spec.json                               |  8 +++----
+ guest/tests/test_notification_privacy.py      |  2 +-
+ guest/tests/test_qt612_palette.py             |  2 +-
+ guest/tests/test_runtime_package.py           |  4 ++--
+ guest/tests/test_snapper_guest.py             |  2 +-
+ guest/tests/verify-materialized-upgrade.py    |  6 ++---
+ 7 files changed, 34 insertions(+), 12 deletions(-)
+
+diff --git a/guest/patches/aquamarine/cursor-hotspot.patch b/guest/patches/aquamarine/cursor-hotspot.patch
+index 7d48db4..a7608f6 100644
+--- a/guest/patches/aquamarine/cursor-hotspot.patch
++++ b/guest/patches/aquamarine/cursor-hotspot.patch
+@@ -488,6 +488,28 @@ index dc3e0a93..3dc02c4b 100644
+          }
+  
+ 
++diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
++--- a/src/backend/drm/DRM.cpp
+++++ b/src/backend/drm/DRM.cpp
++@@ -878,6 +878,8 @@ bool Aquamarine::CDRMBackend::initMgpu() {
++     }
++ 
++     rendererState.renderer = CDRMRenderer::attempt(backend.lock(), gpu->renderNodeFd >= 0 ? gpu->renderNodeFd : gpu->fd);
+++    if (!rendererState.renderer)
+++        rendererState.renderer = CDRMRenderer::attempt(backend.lock(), newAllocator);
++ 
++     if (!rendererState.renderer) {
++         backend->log(AQ_LOG_ERROR, "drm: initMgpu: no renderer");
++@@ -1543,6 +1545,8 @@ void Aquamarine::CDRMBackend::onReady() {
++             backend->log(AQ_LOG_ERROR, "drm: onReady: no renderer for gl formats");
++         else {
++             auto r = CDRMRenderer::attempt(backend.lock(), gpu->renderNodeFd >= 0 ? gpu->renderNodeFd : gpu->fd);
+++            if (!r)
+++                r = CDRMRenderer::attempt(backend.lock(), a);
++             if (!r)
++                 backend->log(AQ_LOG_ERROR, "drm: onReady: no renderer for gl formats");
++             else {
++
+ diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
+ index 688ed97..6468e6a 100644
+ --- a/src/backend/drm/DRM.cpp
+diff --git a/guest/spec.json b/guest/spec.json
+index 72304e3..7307ad9 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -30,7 +30,7 @@
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+-    "packageRelease": 5,
++    "packageRelease": 6,
+     "integrationDepends": [
+       "adwaita-cursors",
+       "disktree-bin",
+@@ -94,12 +94,12 @@
+     },
+     "aquamarine": {
+       "version": "0.16.0",
+-      "archVersion": "0.16.0-1.3",
+-      "packageVersion": "0.16.0-1.3.1",
++      "archVersion": "0.16.0-1.4",
++      "packageVersion": "0.16.0-1.4.1",
+       "url": "https://github.com/hyprwm/aquamarine/archive/v0.16.0/aquamarine-0.16.0.tar.gz",
+       "sha256": "42339c3096c9de6582c0d71bc86b7e63334a3faf6a2b917d385ad093caf66c3c",
+       "patch": "patches/aquamarine/cursor-hotspot.patch",
+-      "patchSha256": "e9f8b4582cb1ccbd413c7c93e4c7c060ea860096ebeb6e42fb906be0d9ad9a66",
++      "patchSha256": "fad51fd2406fb27687d38e3af3f3ea0f96ebe012128147e9d8a5b8a74f5726fb",
+       "soname": "libaquamarine.so.15",
+       "provide": "libaquamarine.so=15-64",
+       "buildPackages": [
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index 1f75af4..799457d 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -120,4 +120,4 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 5)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 6)
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index 227c4fb..7c7585b 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -173,7 +173,7 @@ class Qt612PaletteTests(unittest.TestCase):
+         self.assertIn('compat_revision=85', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+-        self.assertEqual(self.build_spec['upstream']['packageRelease'], 5)
++        self.assertEqual(self.build_spec['upstream']['packageRelease'], 6)
+         service = (OVERLAY / 'etc/systemd/system/try-omarchy-catch-up.service').read_text()
+         self.assertIn('Before=display-manager.service', service)
+         catch_up = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
+diff --git a/guest/tests/test_runtime_package.py b/guest/tests/test_runtime_package.py
+index d36cdd0..9bf2fa5 100644
+--- a/guest/tests/test_runtime_package.py
++++ b/guest/tests/test_runtime_package.py
+@@ -127,11 +127,11 @@ exit 0''')
+ 
+     def test_aquamarine_dependency_has_a_minimum_and_no_version_hold(self):
+         spec = json.loads(self.spec.read_text())
+-        spec['supplyChain'] = {'aquamarine': {'archVersion': '0.16.0-1.3', 'packageVersion': '0.16.0-1.3.1'}}
++        spec['supplyChain'] = {'aquamarine': {'archVersion': '0.16.0-1.4', 'packageVersion': '0.16.0-1.4.1'}}
+         self.spec.write_text(json.dumps(spec))
+         result = self.run_builder()
+         self.assertEqual(result.returncode, 0, result.stderr)
+         with tarfile.open(self.capture) as archive:
+             metadata = archive.extractfile('.PKGINFO').read().decode()
+-        self.assertIn('depend = aquamarine>=0.16.0-1.3\n', metadata)
++        self.assertIn('depend = aquamarine>=0.16.0-1.4\n', metadata)
+         self.assertNotIn('conflict = aquamarine', metadata)
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index 1a9aa64..31f1842 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -45,4 +45,4 @@ class GuestSnapperTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+         self.assertIn('compat_revision=85', finalizer)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 5)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 6)
+diff --git a/guest/tests/verify-materialized-upgrade.py b/guest/tests/verify-materialized-upgrade.py
+index 9eb4df4..65d6c0c 100644
+--- a/guest/tests/verify-materialized-upgrade.py
++++ b/guest/tests/verify-materialized-upgrade.py
+@@ -9,7 +9,7 @@ root = Path(sys.argv[1])
+ transaction = RefreshTransactionTests()
+ try:
+     transaction.setUp()
+-    rebuild = transaction.package("local", "aquamarine", "0.16.0-1.3.1", provides="libaquamarine.so=15-64")
++    rebuild = transaction.package("local", "aquamarine", "0.16.0-1.4.1", provides="libaquamarine.so=15-64")
+     transaction.pacman("-U", "--noscriptlet", str(rebuild))
+     command = (root / "usr/bin/omarchy-update-system-pkgs").read_text()
+     under_test = transaction.base / "omarchy-update-system-pkgs"
+@@ -24,11 +24,11 @@ try:
+         transaction.pacman("-Dk")
+         return transaction.installed()
+ 
+-    for pkgrel in ("1.3", "1.4"):
++    for pkgrel in ("1.4", "1.5"):
+         transaction.package("omarchy", "aquamarine", f"0.16.0-{pkgrel}", provides="libaquamarine.so=15-64")
+         transaction.publish()
+         installed = update()
+-        transaction.assertEqual(installed["aquamarine"], "0.16.0-1.3.1")
++        transaction.assertEqual(installed["aquamarine"], "0.16.0-1.4.1")
+         transaction.assertEqual(installed["foo"], "3-1")
+ 
+     transaction.package("omarchy", "aquamarine", "0.17.0-1", provides="libaquamarine.so=16-64")
+-- 
+2.53.0
+

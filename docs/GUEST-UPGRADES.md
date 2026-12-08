@@ -118,6 +118,14 @@ builder digests, Arch version, SONAME and provide. Use the new Arch version plus
 revision, and repeat contract, real pacman transaction and image build/boot
 checks. The build fails if source, build-tool pins, metadata or SONAME drift.
 
+Raise the compat revision only when the source version moves. For a new
+Omarchy pkgrel of the same source, keep it: `pacman-layer ignore` holds the
+rebuild only while it matches the version in the disk's local repository,
+and pacman upgrades from the first repository that has the package, so a disk
+offered the newer rebuild would take Omarchy's build instead. The 0.16.0-1.4.1
+re-pin (runtime `4.6.0-6`) therefore ships in new images only, and existing
+disks keep 0.16.0-1.3.1 and runtime `4.6.0-5`, which still satisfy each other.
+
 Compatibility revision 68 moves existing disks to Omarchy 4.5.0. The next
 **Update > Omarchy** installs runtime `4.5.0-14`, mise 2026.10.25 and the new
 desktop packages (Omasnap, Disktree, vi, xorg-xsetroot, qt6-imageformats),
