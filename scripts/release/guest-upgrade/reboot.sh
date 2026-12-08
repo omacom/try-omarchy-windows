@@ -4,6 +4,9 @@ systemctl is-active try-omarchy-update-repository.service
 systemctl is-active try-omarchy-system-ownership.service
 [[ $(pacman -Q try-omarchy-runtime) == "try-omarchy-runtime $CANDIDATE_RUNTIME" ]]
 [[ $(cat /usr/share/omarchy/version) == "$CANDIDATE_VERSION" ]]
+# The disk runs the guest's patched aquamarine, held against Omarchy's build.
+# An older image booting the disk does not change that.
+bash /mnt/host/aquamarine.sh reboot --check
 sha256sum -c "$HOME/upgrade-preserve.sha256"
 # The disk stays on Omarchy's stable snapshot, also when an older image boots it.
 grep -qx 'Server = https://stable-mirror.omarchy.org/[$]repo/os/[$]arch' /etc/pacman.d/mirrorlist

@@ -41,9 +41,11 @@ if sudo pacman -Syu --noconfirm > /tmp/upgrade-lock-test.log 2>&1; then exit 1; 
 grep -q 'unable to lock database' /tmp/upgrade-lock-test.log
 grep -qx 'upgrade-test-owned-lock' /var/lib/pacman/db.lck
 sudo rm /var/lib/pacman/db.lck
+bash /mnt/host/aquamarine.sh before-update
 # Let optional reboot/orphan prompts time out without accepting them.
 GUM_CONFIRM_TIMEOUT=1s omarchy-update -y > /tmp/upgrade-packages.log 2>&1 || { cat /tmp/upgrade-packages.log; exit 1; }
 if grep -q "command failed to execute correctly" /tmp/upgrade-packages.log; then cat /tmp/upgrade-packages.log; exit 1; fi
+bash /mnt/host/aquamarine.sh after-update
 # For the record: what the update kept newer than the snapshot, and moved back.
 sed 's/\x1b\[[0-9;]*m//g' /tmp/upgrade-packages.log | grep -E 'is newer than|downgrading' || true
 # Matching headers hand the delivered camera and battery modules to DKMS
@@ -188,6 +190,7 @@ sha256sum "$input" > "$HOME/upgrade-input-after.sha256"
 pacman -Qq | sort > /tmp/packages-before-second-update
 GUM_CONFIRM_TIMEOUT=1s omarchy-update -y > /tmp/second-update.log 2>&1 || { cat /tmp/second-update.log; exit 1; }
 if grep -q "command failed to execute correctly" /tmp/second-update.log; then cat /tmp/second-update.log; exit 1; fi
+bash /mnt/host/aquamarine.sh after-second-update
 pacman -Qq | sort > /tmp/packages-after-second-update
 comm -23 /tmp/packages-before-second-update /tmp/packages-after-second-update > /tmp/packages-removed-second-update
 [[ ! -s /tmp/packages-removed-second-update ]] || { cat /tmp/packages-removed-second-update; exit 1; }
