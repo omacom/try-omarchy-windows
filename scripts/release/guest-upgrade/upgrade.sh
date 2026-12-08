@@ -191,6 +191,12 @@ pacman -Qq | sort > /tmp/packages-before-second-update
 GUM_CONFIRM_TIMEOUT=1s omarchy-update -y > /tmp/second-update.log 2>&1 || { cat /tmp/second-update.log; exit 1; }
 if grep -q "command failed to execute correctly" /tmp/second-update.log; then cat /tmp/second-update.log; exit 1; fi
 bash /mnt/host/aquamarine.sh after-second-update
+# Once the rebuild is in, another update changes no package and is not refused.
+pacman -Q > /tmp/packages-before-third-update
+GUM_CONFIRM_TIMEOUT=1s omarchy-update -y > /tmp/third-update.log 2>&1 || { cat /tmp/third-update.log; exit 1; }
+if grep -q "command failed to execute correctly" /tmp/third-update.log; then cat /tmp/third-update.log; exit 1; fi
+pacman -Q | diff /tmp/packages-before-third-update -
+bash /mnt/host/aquamarine.sh after-third-update --check
 pacman -Qq | sort > /tmp/packages-after-second-update
 comm -23 /tmp/packages-before-second-update /tmp/packages-after-second-update > /tmp/packages-removed-second-update
 [[ ! -s /tmp/packages-removed-second-update ]] || { cat /tmp/packages-removed-second-update; exit 1; }

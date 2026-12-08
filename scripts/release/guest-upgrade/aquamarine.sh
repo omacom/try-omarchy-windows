@@ -35,3 +35,5 @@ if [[ $newest_source == "${ours%-*}" ]]; then
 else
   [[ ${installed%-*} == "$newest_source" ]]
 fi
+# Hyprland resolves every symbol against the installed aquamarine.
+LD_BIND_NOW=1 Hyprland --version >/dev/null
