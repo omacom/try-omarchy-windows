@@ -56,6 +56,12 @@ package databases are removed, and a new service downloads the snapshot's once
 the network is up. `omarchy refresh pacman` now keeps Omarchy's channel
 mirrorlist. See [GUEST-UPGRADES.md](../docs/GUEST-UPGRADES.md).
 
+Patches 0218 and 0219 follow Omarchy's aquamarine `0.16.0-1.4`, the same
+0.16.0 source with a new GBM EGL fallback patch. The guest's rebuild carries
+that patch too and becomes `0.16.0-1.4.1`, runtime `4.6.0-6` requires
+`aquamarine>=0.16.0-1.4`, and the lock takes Chrome 159. Compatibility
+revision 85 stays, so existing disks keep their `0.16.0-1.3.1` rebuild.
+
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching
 review. The review distinguishes physical hardware and firmware, persistent
