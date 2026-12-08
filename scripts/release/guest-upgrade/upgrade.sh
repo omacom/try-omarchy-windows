@@ -45,7 +45,9 @@ bash /mnt/host/aquamarine.sh before-update
 # Let optional reboot/orphan prompts time out without accepting them.
 GUM_CONFIRM_TIMEOUT=1s omarchy-update -y > /tmp/upgrade-packages.log 2>&1 || { cat /tmp/upgrade-packages.log; exit 1; }
 if grep -q "command failed to execute correctly" /tmp/upgrade-packages.log; then cat /tmp/upgrade-packages.log; exit 1; fi
-bash /mnt/host/aquamarine.sh after-update
+# A disk that had a rebuild meeting the runtime minimum keeps one through the
+# first update, which runs the earlier image's update command.
+bash /mnt/host/aquamarine.sh after-update --kept
 # For the record: what the update kept newer than the snapshot, and moved back.
 sed 's/\x1b\[[0-9;]*m//g' /tmp/upgrade-packages.log | grep -E 'is newer than|downgrading' || true
 # Matching headers hand the delivered camera and battery modules to DKMS
