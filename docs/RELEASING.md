@@ -72,6 +72,20 @@ artifact for verification. Use it after changing the OIDC or signing configurati
    `app/rsrc_windows_amd64.syso` using the commands in `versioninfo.rc`.
 5. Run `scripts/release/validate-pin.py TAG`, commit, and push the pin.
 
+### A release that changes no guest input
+
+A launcher or runtime fix does not need a new guest. Building one anyway takes
+whatever Omarchy's package repositories hold that day, so every user would
+download new boot files, and get newer packages, for a release that never
+touched them. Run `prepare` with `guest_from` set to the last release instead,
+for example `guest_from=v0.17.1`. `scripts/release/reuse-guest.sh` refuses
+unless `guest-build` is unchanged since that tag apart from
+`runtime.lock.json`, takes that release's guest files, checks them against the
+`SHA256SUMS` its launcher pins in `app/testdata`, and leaves out its runtime
+archives and importer. The workflow then adds the locked runtime and this
+release's importer, runs the same boot checks, and creates the draft. Steps 4
+and 5 are the same.
+
 The pinned tag must be on `master` before `publish` runs: the workflow's guard
 requires `refs/heads/master`, and the publish phase verifies that the source pin
 matches the draft release manifest. This has one consequence worth expecting:

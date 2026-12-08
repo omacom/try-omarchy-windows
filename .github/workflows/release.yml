@@ -15,6 +15,11 @@ on:
         description: Release tag, for example v0.0.12-preview or v1.0.0
         required: true
         type: string
+      guest_from:
+        description: Prepare only. Reuse the guest files of this earlier release, for a release that changes no guest input. Leave empty to build the guest
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: release
@@ -71,10 +76,17 @@ jobs:
       - name: Install headless QEMU and Lua for the guest tests
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends qemu-system-x86 lua5.4
+          sudo apt-get install --yes --no-install-recommends qemu-system-x86 lua5.4 zstd
 
       - name: Build locked guest image
+        if: inputs.guest_from == ''
         run: scripts/release/build-guest.sh --output "$ARTIFACT_DIR"
+
+      - name: Reuse the guest of an earlier release
+        if: inputs.guest_from != ''
+        env:
+          GUEST_FROM: ${{ inputs.guest_from }}
+        run: scripts/release/reuse-guest.sh "$GUEST_FROM" "$ARTIFACT_DIR"
 
       - name: Add and verify the locked runtime
         run: scripts/release/prepare-assets.sh "$ARTIFACT_DIR"
