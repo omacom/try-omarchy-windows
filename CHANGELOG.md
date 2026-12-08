@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.17.2 - 2026-12-08
+
+- Full screen is sharp again with GPU rendering. Since v0.17.0 the whole
+  desktop looked slightly soft there, text most of all, because the picture
+  was stretched by one line to fill a window kept one line taller than the
+  screen. Omarchy is now drawn at its own size. With CPU rendering the
+  picture was sharp but sat one line too high in full screen, and is back in
+  place (#450, #451).
+
 ## v0.17.1 - 2026-12-07
 
 - Choosing **My own username and password** on a new install shows Omarchy's
