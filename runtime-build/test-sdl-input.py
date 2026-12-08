@@ -10,14 +10,17 @@ parser.add_argument('source', type=Path)
 source = parser.parse_args().source.read_text(encoding='utf-8')
 lookup = source[source.index('static struct sdl2_console *get_scon_from_window('):
                 source.index('void sdl2_window_create(')]
-handlers = source[source.index('static void handle_mousemotion('):
+handlers = source[source.index('static int sdl2_guest_position('):
                   source.index('static void sdl_send_wheel_buttons(')]
 harness = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#define MAX(a,b) ((a)>(b)?(a):(b))
 typedef struct {int w, h;} SDL_Window;
+typedef struct {int x, y, w, h;} SDL_Rect;
 typedef struct {int w, h;} Surface;
 typedef struct {uint32_t windowID; int x, y, button;} SDL_MouseButtonEvent;
 typedef struct {int type; struct {uint32_t windowID; int x,y,xrel,yrel,state;} motion;
@@ -32,6 +35,11 @@ enum {SDL_MOUSEBUTTONUP=1,SDL_MOUSEBUTTONDOWN,SDL_BUTTON_LEFT=1};
 #define SDL_BUTTON(b) (1 << ((b)-1))
 static SDL_Window *SDL_GetWindowFromID(uint32_t id) {return id==11?&window:NULL;}
 static void SDL_GetWindowSize(SDL_Window *w,int *x,int *y) {*x=w?w->w:0;*y=w?w->h:0;}
+/* The part of the window the guest is shown in: all of it, or the one set here. */
+static SDL_Rect shown;
+static void sdl2_guest_area(struct sdl2_console *s,SDL_Rect *area) {
+    *area=shown.w?shown:(SDL_Rect){0,0,s->real_window->w,s->real_window->h};
+}
 static int SDL_GetMouseState(void *x,void *y) {return 0;}
 static bool qemu_console_is_graphic(int con) {return true;}
 static bool qemu_input_is_absolute(int con) {return true;}
@@ -60,6 +68,22 @@ int main(void) {
     sdl2_console[1].surface=&surface;
     handle_mousemotion(&ev);assert(sent==1 && last_x==100 && last_y==50);
     handle_mousebutton(&ev);assert(sent==2 && last_x==40 && last_y==20);
+    /* A full screen window one line taller than its monitor, the line on
+     * top: the guest is shown below it at its own size, and the pointer is
+     * over the pixel it points at. */
+    window=(SDL_Window){640,401};shown=(SDL_Rect){0,1,640,400};
+    ev.motion.x=50;ev.motion.y=25;ev.button.x=639;ev.button.y=400;
+    handle_mousemotion(&ev);assert(sent==3 && last_x==50 && last_y==24);
+    handle_mousebutton(&ev);assert(sent==4 && last_x==639 && last_y==399);
+    /* The line itself belongs to the guest's first row, not to one above it. */
+    ev.motion.y=0;handle_mousemotion(&ev);assert(sent==5 && last_y==0);
+    /* A column on the left, and one on the right. */
+    window=(SDL_Window){641,400};shown=(SDL_Rect){1,0,640,400};
+    ev.motion.x=1;ev.motion.y=399;handle_mousemotion(&ev);assert(last_x==0 && last_y==399);
+    ev.motion.x=0;handle_mousemotion(&ev);assert(last_x==0);
+    shown=(SDL_Rect){0,0,640,400};
+    ev.motion.x=639;handle_mousemotion(&ev);assert(last_x==639);
+    ev.motion.x=640;handle_mousemotion(&ev);assert(last_x==639);
     return 0;
 }
 '''
@@ -69,4 +93,4 @@ with tempfile.TemporaryDirectory(prefix='tryomarchy-sdl-input-') as temporary:
     subprocess.run(['gcc', '-std=gnu11', '-O2', str(root / 'test.c'),
                     '-o', str(root / 'test.exe')], check=True)
     subprocess.run([str(root / 'test.exe')], check=True)
-print('ok - stale SDL ids, zero-size windows, missing surfaces and valid pointer scaling')
+print('ok - stale SDL ids, zero-size windows, missing surfaces, pointer scaling and the guest area of a grown full screen window')

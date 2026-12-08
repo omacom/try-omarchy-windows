@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "name": "winq-emu-alpha10-source-r29",
+  "name": "winq-emu-alpha10-source-r30",
   "sourceDateEpoch": 1777269494,
   "qemu": {
     "repository": "https://github.com/cmspam/winq-emu-qemu.git",
@@ -141,6 +141,10 @@
       {
         "file": "patches/qemu/0033-hold-the-guest-picture-through-full-screen-switches.patch",
         "sha256": "884ed8dafecce6bbff71dae7e110745a99b76a76e4b142c773f5debe9d32a7fd"
+      },
+      {
+        "file": "patches/qemu/0034-show-the-guest-unscaled-in-a-grown-full-screen-window.patch",
+        "sha256": "9f445bae8dffe5045d4c9a558d9a561049e9270639cc834f542a2c371589a095"
       }
     ]
   },
