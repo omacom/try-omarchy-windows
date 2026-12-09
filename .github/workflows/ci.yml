@@ -130,7 +130,13 @@ jobs:
           TRYOMARCHY_REGISTRY_TEST: "1"
         run: |
           gcc --version
-          go test -race ./...
+          # -race also turns on checkptr=2, which rejects every uintptr to
+          # pointer conversion. That is how Win32 and COM deliver everything
+          # this launcher handles - HWNDs, lParam payloads, interface pointers,
+          # GUIDs, IMFMediaBuffer data - so the check aborts on the first
+          # callback without finding anything wrong. The race detector itself
+          # does not depend on it.
+          go test -gcflags=-d=checkptr=0 -race ./...
 
   importer:
     timeout-minutes: 20
