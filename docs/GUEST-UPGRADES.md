@@ -118,6 +118,21 @@ builder digests, Arch version, SONAME and provide. Use the new Arch version plus
 revision, and repeat contract, real pacman transaction and image build/boot
 checks. The build fails if source, build-tool pins, metadata or SONAME drift.
 
+For a new Omarchy pkgrel of the same source, raise the compat revision too,
+and set `runtimeMinimum` to the release the previous rebuild came from.
+pacman upgrades from the first repository that has the package, so a plain
+`-Su` would take Omarchy's build over the newer rebuild in the local
+repository. `pacman-layer upgrade` passes `try-omarchy/aquamarine` as an
+explicit target while the disk has another build of the same source, so
+Update > Omarchy installs the rebuild. Update commands from earlier images
+only pass `pacman-layer ignore`, which also holds a build of the same source
+that meets the runtime's minimum: the first update keeps the disk's earlier
+rebuild and installs the new runtime, and the next update installs the new
+rebuild. A disk whose build is below the minimum takes Omarchy's build in that
+first update, as earlier images did, and the rebuild in the next. Compatibility
+revision 86 does this for the 0.16.0-1.4.1 re-pin (runtime `4.6.0-6`, minimum
+`aquamarine>=0.16.0-1.3`).
+
 Compatibility revision 68 moves existing disks to Omarchy 4.5.0. The next
 **Update > Omarchy** installs runtime `4.5.0-14`, mise 2026.10.25 and the new
 desktop packages (Omasnap, Disktree, vi, xorg-xsetroot, qt6-imageformats),

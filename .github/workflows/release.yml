@@ -65,13 +65,20 @@ jobs:
         run: |
           test "$(df --output=avail -B1G "$RUNNER_TEMP" | tail -1)" -ge 14
           test -e /dev/kvm
-          sudo chmod 666 /dev/kvm
+          # Installing QEMU makes udev apply its rules to /dev/kvm again, which
+          # undid a plain chmod on some runners. A rule keeps it open.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm-for-runner.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
           df -h "$RUNNER_TEMP" /var/lib/docker
 
       - name: Install headless QEMU and Lua for the guest tests
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends qemu-system-x86 lua5.4
+          sudo udevadm settle
+          test -r /dev/kvm -a -w /dev/kvm
 
       - name: Build locked guest image
         run: scripts/release/build-guest.sh --output "$ARTIFACT_DIR"

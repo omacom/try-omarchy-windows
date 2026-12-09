@@ -1,0 +1,682 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler South <tsouth2@gmail.com>
+Date: Tue, 8 Dec 2026 17:46:38 -0500
+Subject: [PATCH] Install the newer aquamarine rebuild on existing disks
+
+pacman upgrades from the first repository that has a package, so a plain -Su took Omarchy's 0.16.0-1.4 instead of the local 0.16.0-1.4.1 rebuild on any disk that had another build installed. Update > Omarchy now passes try-omarchy/aquamarine as a target in that case. Update commands from earlier images only pass the hold list, so it also keeps an earlier build of the same source that meets the runtime minimum, which is now 0.16.0-1.3. Compat revision 86 delivers this to every existing disk.
+---
+ guest/README.md                               |   9 ++
+ .../usr/local/lib/try-omarchy/pacman-layer    | 104 +++++++++++++++---
+ guest/fragments/hold-aquamarine-update.sh     |  14 ++-
+ guest/scripts/aquamarine-contract.py          |   5 +
+ guest/scripts/finalize-rootfs.sh              |   5 +-
+ guest/scripts/materialize-omarchy.sh          |   2 +-
+ guest/scripts/register-omarchy-runtime.sh     |   6 +-
+ guest/spec.json                               |   1 +
+ guest/tests/test_aquamarine_contract.py       |  10 +-
+ guest/tests/test_battery_details.py           |   2 +-
+ guest/tests/test_clipboard_pull.py            |   2 +-
+ guest/tests/test_compositor_health.py         |   2 +-
+ guest/tests/test_desktop_drawn.py             |   2 +-
+ guest/tests/test_ghostty_gl.py                |   2 +-
+ guest/tests/test_guest_qol.py                 |   2 +-
+ guest/tests/test_kernel_headers_hold.py       |   2 +-
+ guest/tests/test_live_update.py               |   2 +-
+ guest/tests/test_native_nightlight.py         |   2 +-
+ guest/tests/test_notification_privacy.py      |   2 +-
+ guest/tests/test_qt612_palette.py             |   2 +-
+ guest/tests/test_refresh_pacman.py            |  99 ++++++++++++++++-
+ guest/tests/test_runtime_package.py           |  21 ++--
+ guest/tests/test_snapper_guest.py             |   2 +-
+ guest/tests/test_url_schemes.py               |   2 +-
+ guest/tests/test_windows_volume_sync.py       |   2 +-
+ guest/tests/verify-materialized-upgrade.py    |   4 +-
+ guest/tests/verify.py                         |   2 +-
+ 27 files changed, 258 insertions(+), 52 deletions(-)
+
+diff --git a/guest/README.md b/guest/README.md
+index db38044..d12369e 100644
+--- a/guest/README.md
++++ b/guest/README.md
+@@ -80,6 +80,15 @@ switches and package reinstalls) is the one exception: it passes
+ `--ignore aquamarine` while Arch offers the same version or an older one, so
+ `-uu` keeps the rebuild, and lets a newer Arch release through. The list is
+ worked out after the databases sync, which runs after the user's hook.
++
++A later rebuild of the same source reaches existing disks through the local
++repository, which plain `-Su` never takes it from. `pacman-layer upgrade`
++gives Update > Omarchy `try-omarchy/aquamarine` as a target while the disk has
++another build of that source and the signed repositories offer no newer one.
++Update commands from earlier images pass only `pacman-layer ignore`, which also
++holds an installed build of the same source that meets the runtime's minimum
++(`runtimeMinimum`, else `archVersion`), so the first update keeps the disk's
++earlier rebuild and the next one installs the new rebuild.
+ The patch can disappear after that bump, restoring the previous in-frame cursor
+ behavior while allowing the desktop upgrade. The real libalpm fixture tests
+ cover these transactions and run a linked consumer after each upgrade.
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
+index f79b9fd..4c72e1e 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
+@@ -23,6 +23,19 @@
+ #            Also keep the Aquamarine rebuild against a later pkgrel of the
+ #            same source version. A newer source version can upgrade with
+ #            Hyprland and the new ABI.
++#            pacman upgrades from the first repository that has a package, so
++#            a plain -Su never takes a newer rebuild of the same source from
++#            the local repository; it would take the signed build instead.
++#            Until an update installs the rebuild (see upgrade), an installed
++#            aquamarine of the same source is kept too, when it meets the
++#            minimum the local repository's runtime requires. Update commands
++#            from earlier images only pass this list, and keep the disk's
++#            patched build that way instead of Omarchy's unpatched one.
++#   upgrade  Print the guest's arguments for Update > Omarchy's -Su, one per
++#            line: the held rebuilds as --ignore, and try-omarchy/aquamarine
++#            as a target while the installed aquamarine is another build of
++#            the rebuild's source (or an older source) and the signed
++#            repositories offer no newer source.
+ #   repair   Before login: a disk whose pacman.conf has no [try-omarchy] while
+ #            the mirrorlist names only Omarchy's mirrors, which is what an
+ #            unpatched refresh leaves, gets the hold and [try-omarchy] back.
+@@ -199,30 +212,90 @@ unedited_template() {
+   return 1
+ }
+ 
+-ignore() {
+-  local database=$repo/try-omarchy.db names=() name version installed other
++# The packages in the local repository, one "name version" per line.
++local_packages() {
++  tar -xzOf "$1" --wildcards '*/desc' 2>/dev/null | awk '
++    /^%NAME%$/ { getline name; next }
++    /^%VERSION%$/ { getline version; print name, version }
++  '
++}
++
++# The aquamarine minimum of the local repository's runtime, if it has one.
++runtime_minimum() {
++  tar -xzOf "$1" --wildcards '*/desc' 2>/dev/null | awk '
++    /^%NAME%$/ { getline name; next }
++    /^%DEPENDS%$/ {
++      while ((getline line) > 0 && line != "")
++        if (name == "try-omarchy-runtime" && sub(/^aquamarine>=/, "", line)) print line
++    }
++  ' | head -n 1
++}
++
++# Fill holds (for ignore), kept (holds the update leaves in --ignore) and
++# targets (rebuilds the update installs from the local repository).
++plan() {
++  local database=$repo/try-omarchy.db name version installed info other ours minimum held
++  holds=() kept=() targets=()
+   [[ -r $database ]] || return 0
++  minimum=$(runtime_minimum "$database")
+   while IFS=' ' read -r name version; do
+     [[ -n $name && $name != try-omarchy-* ]] || continue
+     installed=$("$pacman" --config "$config" -Q "$name" 2>/dev/null) || continue
+-    [[ $installed == "$name $version" ]] || continue
++    installed=${installed#"$name "}
++    info=$(LC_ALL=C "$pacman" --config "$config" -Si "$name" 2>/dev/null) || true
+     # The version the first other repository offers, which -uu would take.
+-    other=$(LC_ALL=C "$pacman" --config "$config" -Si "$name" 2>/dev/null | awk '
++    other=$(awk '
+       $1 == "Repository" { repository = $3 }
+       $1 == "Version" && repository != "try-omarchy" { print $3; exit }
+-    ') || true
++    ' <<<"$info")
++    # The version pacman's try-omarchy repository offers, if it is configured.
++    ours=$(awk '
++      $1 == "Repository" { repository = $3 }
++      $1 == "Version" && repository == "try-omarchy" { print $3; exit }
++    ' <<<"$info")
+     [[ -n $other ]] || continue
+-    if [[ $name == aquamarine && ${other%-*} == "${version%-*}" ]] ||
+-      (( $(vercmp "$other" "$version") <= 0 )); then
+-      names+=("$name")
++    if [[ $name == aquamarine ]]; then
++      # A newer source version upgrades with Hyprland and the new ABI.
++      (( $(vercmp "${other%-*}" "${version%-*}") <= 0 )) || continue
++      if [[ $installed == "$version" ]]; then
++        holds+=("$name") kept+=("$name")
++        continue
++      fi
++      (( $(vercmp "${installed%-*}" "${version%-*}") <= 0 )) || continue
++      held=0
++      if [[ ${installed%-*} == "${version%-*}" ]] &&
++        { [[ -z $minimum ]] || (( $(vercmp "$installed" "$minimum") >= 0 )); }; then
++        holds+=("$name") held=1
++      fi
++      # Name the target only when pacman resolves it to this rebuild. Without
++      # the repository in pacman.conf, or with a stale sync database, the
++      # target would fail the update or install another build, so keep a held
++      # build instead.
++      if [[ $ours == "$version" ]]; then
++        targets+=("try-omarchy/$name")
++      elif ((held)); then
++        kept+=("$name")
++      fi
++    elif [[ $installed == "$version" ]] && (( $(vercmp "$other" "$version") <= 0 )); then
++      holds+=("$name") kept+=("$name")
+     fi
+-  done < <(tar -xzOf "$database" --wildcards '*/desc' 2>/dev/null | awk '
+-    /^%NAME%$/ { getline name; next }
+-    /^%VERSION%$/ { getline version; print name, version }
+-  ')
+-  (( ${#names[@]} )) || return 0
++  done < <(local_packages "$database")
++}
++
++ignore() {
++  plan
++  (( ${#holds[@]} )) || return 0
+   local IFS=,
+-  echo "${names[*]}"
++  echo "${holds[*]}"
++}
++
++upgrade() {
++  plan
++  if (( ${#kept[@]} )); then
++    local IFS=,
++    printf '%s\n' --ignore "${kept[*]}"
++  fi
++  (( ${#targets[@]} == 0 )) || printf '%s\n' "${targets[@]}"
+ }
+ 
+ digest() {
+@@ -325,12 +398,13 @@ case ${1:-} in
+   refresh) refresh ;;
+   sync) sync ;;
+   ignore) ignore ;;
++  upgrade) upgrade ;;
+   repair) repair ;;
+   commands) commands ;;
+   switch) switch ;;
+   first-sync) first_sync ;;
+   *)
+-    echo "Usage: pacman-layer refresh|sync|ignore|repair|commands|switch|first-sync" >&2
++    echo "Usage: pacman-layer refresh|sync|ignore|upgrade|repair|commands|switch|first-sync" >&2
+     exit 2
+     ;;
+ esac
+diff --git a/guest/fragments/hold-aquamarine-update.sh b/guest/fragments/hold-aquamarine-update.sh
+index e7a0464..a98e75a 100644
+--- a/guest/fragments/hold-aquamarine-update.sh
++++ b/guest/fragments/hold-aquamarine-update.sh
+@@ -1,7 +1,11 @@
+-
+ omarchy-update-pacman -Sy
+-guest_ignore=()
+-rebuilds=$(/usr/local/lib/try-omarchy/pacman-layer ignore)
+-if [[ -n $rebuilds ]]; then
+-  guest_ignore=(--ignore "$rebuilds")
++# The guest's rebuilds: keep the installed ones, and install a newer rebuild
++# from the local repository in place of another build of the same source.
++guest_upgrade=()
++if ! upgrade_args=$(/usr/local/lib/try-omarchy/pacman-layer upgrade 2>/dev/null); then
++  rebuilds=$(/usr/local/lib/try-omarchy/pacman-layer ignore)
++  upgrade_args=${rebuilds:+--ignore$'\n'$rebuilds}
++fi
++if [[ -n $upgrade_args ]]; then
++  readarray -t guest_upgrade <<<"$upgrade_args"
+ fi
+diff --git a/guest/scripts/aquamarine-contract.py b/guest/scripts/aquamarine-contract.py
+index d5daed2..7e19062 100755
+--- a/guest/scripts/aquamarine-contract.py
++++ b/guest/scripts/aquamarine-contract.py
+@@ -19,6 +19,11 @@ def validate(spec_path):
+         raise ValueError('aquamarine source pin differs from package lock')
+     if component['packageVersion'] != arch_version + '.1':
+         raise ValueError('aquamarine rebuild must use the Arch release plus .1')
++    minimum = component.get('runtimeMinimum', arch_version)
++    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)*-[0-9]+(?:\.[0-9]+)*', minimum) or not minimum.startswith(version + '-'):
++        raise ValueError('aquamarine runtime minimum must be a release of the pinned source')
++    if [int(part) for part in minimum.split('-')[1].split('.')] > [int(part) for part in arch_version.split('-')[1].split('.')]:
++        raise ValueError('aquamarine runtime minimum is newer than the pinned release')
+     if component['url'] != f'https://github.com/hyprwm/aquamarine/archive/v{version}/aquamarine-{version}.tar.gz':
+         raise ValueError('aquamarine source URL differs from pin')
+     for key in ('sha256', 'patchSha256', 'builderSha256'):
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index dab5bf6..6782322 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -319,7 +319,10 @@ tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
+ # Revision 85 moves disks still on the image's Arch mirrors to Omarchy's stable
+ # snapshot, downloads its package databases once the network is up, and keeps
+ # Omarchy's channel mirrorlist through omarchy refresh pacman.
+-compat_revision=85
++# Revision 86 offers aquamarine 0.16.0-1.4.1 and runtime 4.6.0-6, and keeps a
++# disk's earlier aquamarine build of the same source until Update > Omarchy
++# installs the rebuild from the local repository.
++compat_revision=86
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ 
+ # Fail the build if DKMS or networking modules were not packaged for this kernel.
+diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
+index 79f9b9b..baa666d 100755
+--- a/guest/scripts/materialize-omarchy.sh
++++ b/guest/scripts/materialize-omarchy.sh
+@@ -399,7 +399,7 @@ update_packages="$root/usr/bin/omarchy-update-system-pkgs"
+ [[ $(grep -c 'omarchy-update-pacman -Syu ' "$update_packages") == 2 ]] ||
+   fail "Omarchy's package updater changed: $update_packages"
+ sed -i -e '/^set -e$/r '"$guest_dir/fragments/hold-aquamarine-update.sh" \
+-  -e 's/omarchy-update-pacman -Syu /omarchy-update-pacman -Su "${guest_ignore[@]}" /' "$update_packages"
++  -e 's/omarchy-update-pacman -Syu /omarchy-update-pacman -Su "${guest_upgrade[@]}" /' "$update_packages"
+ 
+ # The normal Files shortcut still opens a file manager on the Nautilus path.
+ files_launcher="$root/usr/bin/omarchy-launch-files"
+diff --git a/guest/scripts/register-omarchy-runtime.sh b/guest/scripts/register-omarchy-runtime.sh
+index 329fce7..52835b7 100755
+--- a/guest/scripts/register-omarchy-runtime.sh
++++ b/guest/scripts/register-omarchy-runtime.sh
+@@ -189,7 +189,11 @@ if component:
+     # first repository that has the package, so once Arch moves past a disk's
+     # rebuild, a rebuild-only minimum can never be met and every update fails.
+     # New images ship the rebuild, and an unchanged Arch release keeps it.
+-    version = component["archVersion"]
++    # runtimeMinimum keeps an earlier release acceptable after a re-pin to a
++    # later pkgrel of the same source: pacman-layer holds a disk's earlier
++    # rebuild through the update that brings this runtime, and that rebuild
++    # must still meet the minimum or the update is refused.
++    version = component.get("runtimeMinimum", component["archVersion"])
+     if not re.fullmatch(r"[0-9]+(?:[.][0-9]+)*-[0-9]+(?:[.][0-9]+)*", version):
+         raise SystemExit("unsafe aquamarine minimum version")
+     print(f"depend = aquamarine>={version}")
+diff --git a/guest/spec.json b/guest/spec.json
+index 7307ad9..c8af3b0 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -96,6 +96,7 @@
+       "version": "0.16.0",
+       "archVersion": "0.16.0-1.4",
+       "packageVersion": "0.16.0-1.4.1",
++      "runtimeMinimum": "0.16.0-1.3",
+       "url": "https://github.com/hyprwm/aquamarine/archive/v0.16.0/aquamarine-0.16.0.tar.gz",
+       "sha256": "42339c3096c9de6582c0d71bc86b7e63334a3faf6a2b917d385ad093caf66c3c",
+       "patch": "patches/aquamarine/cursor-hotspot.patch",
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index eb268c7..497be59 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -52,6 +52,14 @@ class AquamarineContractTests(unittest.TestCase):
+                 with self.assertRaisesRegex(ValueError, 'mismatch'): contract.validate(self.spec)
+                 path.write_bytes(original)
+ 
++    def test_runtime_minimum_is_an_earlier_release_of_the_same_source(self):
++        pin = contract.validate(self.spec)
++        self.assertEqual(pin['runtimeMinimum'], '0.16.0-1.3')
++        for value in ('0.16.0-1.5', '0.16.0-2', '0.15.1-1', '0.16.0', '0.16.0-1.3;x'):
++            with self.subTest(value=value):
++                self.change('runtimeMinimum', value)
++                with self.assertRaisesRegex(ValueError, 'runtime minimum'): contract.validate(self.spec)
++
+     def test_soname_and_unlocked_build_tools_are_rejected(self):
+         self.change('provide', 'libaquamarine.so=16-64')
+         with self.assertRaisesRegex(ValueError, 'SONAME'): contract.validate(self.spec)
+@@ -78,7 +86,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+         self.assertIn('cp /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index 7a6b81e..99dd66c 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=85", finalize)
++        self.assertIn("compat_revision=86", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index 975a63c..dfc6653 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index 09bfb82..60743a3 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index 8f37d14..f1355b8 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index bc31942..1a39b8e 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index 125804a..38c54db 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=85", finalize)
++        self.assertIn("compat_revision=86", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index 07b4ff9..983711c 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=85', finalize)
++        self.assertIn('compat_revision=86', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index 1a47744..5049df7 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -359,7 +359,7 @@ watch(99, 'start', state)
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index c823fc4..6ff7c7f 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index 799457d..84114e3 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,7 +116,7 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index 7c7585b..c44f102 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,7 +170,7 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+         self.assertEqual(self.build_spec['upstream']['packageRelease'], 6)
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index dfe8308..4984e61 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -174,7 +174,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+         self.assertIn('etc/systemd/system/try-omarchy-snapshot-sync.service', paths)
+         self.assertIn('etc/systemd/system/multi-user.target.wants/try-omarchy-snapshot-sync.service', paths)
+-        self.assertIn('compat_revision=85', finalize)
++        self.assertIn('compat_revision=86', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -m 0644 "$guest_dir/$mirrorlist_input" "$root/etc/pacman.d/mirrorlist"', configure)
+@@ -837,7 +837,7 @@ Include = {self.mirrorlist}
+ 
+     def package(self, repository, name, version, depends=None, provides=None):
+         stage = self.base / 'stage' / repository / f'{name}-{version}'
+-        stage.mkdir(parents=True)
++        stage.mkdir(parents=True, exist_ok=True)
+         info = [f'pkgname = {name}', f'pkgver = {version}', 'pkgdesc = fixture', 'arch = x86_64', 'size = 1']
+         info += [f'depend = {depends}'] if depends else []
+         info += [f'provides = {provides}'] if provides else []
+@@ -990,6 +990,101 @@ Include = {self.mirrorlist}
+         self.assertEqual((after['aquamarine'], after['hyprland']), ('0.17.0-1', '3-1'))
+         self.pacman('-Dk')
+ 
++    def repin(self, installed):
++        """A disk with an aquamarine build of 0.16.0, offered a later rebuild.
++
++        The new image's local repository carries the 0.16.0-1.4.1 rebuild and
++        a runtime that requires 0.16.0-1.3 or later; Omarchy's repository
++        carries its own 0.16.0-1.4 build ahead of it.
++        """
++        for path in self.repos['local'].glob('*'):
++            path.unlink()
++        disk = [self.package('local', 'aquamarine', installed, provides='libaquamarine.so=15-64'),
++                self.package('local', 'try-omarchy-runtime', '4.6.0-5', depends='aquamarine>=0.16.0-1')]
++        self.pacman('-U', '--noscriptlet', *map(str, disk))
++        for path in self.repos['local'].glob('*'):
++            path.unlink()
++        self.package('local', 'aquamarine', '0.16.0-1.4.1', provides='libaquamarine.so=15-64')
++        self.package('local', 'try-omarchy-runtime', '4.6.0-6', depends='aquamarine>=0.16.0-1.3')
++        self.package('omarchy', 'aquamarine', '0.16.0-1.4', provides='libaquamarine.so=15-64')
++        self.publish()
++        self.pacman('-Sy')
++
++    def update(self, arguments):
++        """Update > Omarchy's -Su with the guest's arguments."""
++        self.pacman('-Su', *arguments)
++        self.pacman('-Dk')
++        return self.installed()
++
++    def earlier_update(self):
++        """The update command of an earlier image, which only passes the hold."""
++        held = self.run_layer('ignore').strip()
++        return self.update(['--ignore', held] if held else [])
++
++    def upgrade_arguments(self):
++        return self.run_layer('upgrade').splitlines()
++
++    def test_an_earlier_update_keeps_an_earlier_rebuild_and_the_next_installs_the_new_one(self):
++        self.repin('0.16.0-1.3.1')
++        after = self.earlier_update()
++        self.assertEqual((after['aquamarine'], after['try-omarchy-runtime']), ('0.16.0-1.3.1', '4.6.0-6'))
++        self.assertEqual(self.upgrade_arguments(), ['try-omarchy/aquamarine'])
++        after = self.update(self.upgrade_arguments())
++        self.assertEqual(after['aquamarine'], '0.16.0-1.4.1')
++        # Then it is held, and another update changes nothing.
++        self.assertEqual(self.upgrade_arguments(), ['--ignore', 'aquamarine'])
++        self.assertEqual(self.run_layer('ignore'), 'aquamarine\n')
++        self.assertEqual(self.update(self.upgrade_arguments()), after)
++        self.assertEqual(self.earlier_update(), after)
++
++    def test_a_build_below_the_runtime_minimum_is_not_held_but_replaced_next(self):
++        self.repin('0.16.0-1.1')
++        self.assertEqual(self.run_layer('ignore'), '')
++        after = self.earlier_update()
++        # What earlier images did: the signed build, which meets the minimum.
++        self.assertEqual((after['aquamarine'], after['try-omarchy-runtime']), ('0.16.0-1.4', '4.6.0-6'))
++        self.assertEqual(self.update(self.upgrade_arguments())['aquamarine'], '0.16.0-1.4.1')
++
++    def test_omarchys_build_of_the_same_source_gives_way_to_the_rebuild(self):
++        for installed in ('0.16.0-1.4', '0.16.0-1.5'):
++            with self.subTest(installed=installed):
++                self.setUp()
++                self.repin(installed)
++                self.assertEqual(self.earlier_update()['aquamarine'], installed)
++                self.assertEqual(self.upgrade_arguments(), ['try-omarchy/aquamarine'])
++                self.assertEqual(self.update(self.upgrade_arguments())['aquamarine'], '0.16.0-1.4.1')
++
++    def test_no_rebuild_target_when_pacman_conf_lacks_the_local_repository(self):
++        # The user replaced pacman.conf, so the boot repair left it alone, but
++        # the local repository files are still on disk. The update keeps the
++        # earlier rebuild rather than naming a repository pacman lacks.
++        self.repin('0.16.0-1.3.1')
++        self.config.write_text(self.guest_conf.split('\n[try-omarchy]\n')[0] + '\n')
++        self.pacman('-Sy')
++        self.assertEqual(self.upgrade_arguments(), ['--ignore', 'aquamarine'])
++        self.assertEqual(self.update(self.upgrade_arguments())['aquamarine'], '0.16.0-1.3.1')
++
++    def test_no_rebuild_target_when_the_sync_database_offers_another_build(self):
++        # The local repository moved on, but pacman's try-omarchy database
++        # still offers the build it had at the last sync.
++        self.repin('0.16.0-1.3.1')
++        (self.repos['local'] / 'aquamarine-0.16.0-1.4.1-x86_64.pkg.tar.gz').unlink()
++        self.package('local', 'aquamarine', '0.16.0-1.5.1', provides='libaquamarine.so=15-64')
++        self.publish()
++        self.assertEqual(self.upgrade_arguments(), ['--ignore', 'aquamarine'])
++        self.assertEqual(self.update(self.upgrade_arguments())['aquamarine'], '0.16.0-1.3.1')
++
++    def test_a_newer_source_still_replaces_an_earlier_rebuild_with_its_hyprland(self):
++        self.repin('0.16.0-1.3.1')
++        self.package('omarchy', 'aquamarine', '0.17.0-1', provides='libaquamarine.so=16-64')
++        self.package('rolling/extra', 'hyprland', '3-1', depends='libaquamarine.so=16-64')
++        self.publish()
++        self.pacman('-Sy')
++        self.assertEqual(self.run_layer('ignore'), '')
++        self.assertEqual(self.upgrade_arguments(), [])
++        after = self.update(self.upgrade_arguments())
++        self.assertEqual((after['aquamarine'], after['hyprland']), ('0.17.0-1', '3-1'))
++
+     def test_user_hook_runs_before_the_databases_sync(self):
+         # The template's [omarchy] server is unreachable here; the user's hook
+         # points it at an internal mirror, as the hook sample suggests.
+diff --git a/guest/tests/test_runtime_package.py b/guest/tests/test_runtime_package.py
+index 9bf2fa5..20adf6d 100644
+--- a/guest/tests/test_runtime_package.py
++++ b/guest/tests/test_runtime_package.py
+@@ -126,12 +126,15 @@ exit 0''')
+         self.assertFalse((self.root / 'usr/share/try-omarchy/repo').exists())
+ 
+     def test_aquamarine_dependency_has_a_minimum_and_no_version_hold(self):
+-        spec = json.loads(self.spec.read_text())
+-        spec['supplyChain'] = {'aquamarine': {'archVersion': '0.16.0-1.4', 'packageVersion': '0.16.0-1.4.1'}}
+-        self.spec.write_text(json.dumps(spec))
+-        result = self.run_builder()
+-        self.assertEqual(result.returncode, 0, result.stderr)
+-        with tarfile.open(self.capture) as archive:
+-            metadata = archive.extractfile('.PKGINFO').read().decode()
+-        self.assertIn('depend = aquamarine>=0.16.0-1.4\n', metadata)
+-        self.assertNotIn('conflict = aquamarine', metadata)
++        for extra, minimum in (({}, '0.16.0-1.4'), ({'runtimeMinimum': '0.16.0-1.3'}, '0.16.0-1.3')):
++            with self.subTest(minimum=minimum):
++                spec = json.loads(self.spec.read_text())
++                spec['supplyChain'] = {'aquamarine': {'archVersion': '0.16.0-1.4', 'packageVersion': '0.16.0-1.4.1', **extra}}
++                self.spec.write_text(json.dumps(spec))
++                result = self.run_builder()
++                self.assertEqual(result.returncode, 0, result.stderr)
++                with tarfile.open(self.capture) as archive:
++                    metadata = archive.extractfile('.PKGINFO').read().decode()
++                self.assertIn(f'depend = aquamarine>={minimum}\n', metadata)
++                self.assertNotIn('conflict = aquamarine', metadata)
++                self.capture.unlink()
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index 31f1842..e64ed96 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=85', finalizer)
++        self.assertIn('compat_revision=86', finalizer)
+         self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 6)
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index ce1064e..516352f 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=85", finalizer)
++        self.assertIn("compat_revision=86", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index 395ec76..f990cbb 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=85", finalize)
++        self.assertIn("compat_revision=86", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify-materialized-upgrade.py b/guest/tests/verify-materialized-upgrade.py
+index 65d6c0c..dc774ac 100644
+--- a/guest/tests/verify-materialized-upgrade.py
++++ b/guest/tests/verify-materialized-upgrade.py
+@@ -9,8 +9,8 @@ root = Path(sys.argv[1])
+ transaction = RefreshTransactionTests()
+ try:
+     transaction.setUp()
+-    rebuild = transaction.package("local", "aquamarine", "0.16.0-1.4.1", provides="libaquamarine.so=15-64")
+-    transaction.pacman("-U", "--noscriptlet", str(rebuild))
++    # The disk has an earlier build of the source; the image offers the rebuild.
++    transaction.package("local", "aquamarine", "0.16.0-1.4.1", provides="libaquamarine.so=15-64")
+     command = (root / "usr/bin/omarchy-update-system-pkgs").read_text()
+     under_test = transaction.base / "omarchy-update-system-pkgs"
+     under_test.write_text(command.replace("/usr/local/lib/try-omarchy/pacman-layer", str(LAYER)))
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 10015d1..5d0c7a5 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -459,7 +459,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=85" in finalize_rootfs
++        "compat_revision=86" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
+-- 
+2.53.0
+
