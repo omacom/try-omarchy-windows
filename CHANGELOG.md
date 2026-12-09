@@ -8,6 +8,15 @@
   screen. Omarchy is now drawn at its own size. With CPU rendering the
   picture was sharp but sat one line too high in full screen, and is back in
   place (#450, #451).
+- **Update > Omarchy** keeps Try Omarchy's own build of aquamarine, the
+  library Hyprland draws through. v0.17.1 let Omarchy's stock build replace
+  it on installs that came from v0.16.0 or older, and the pointer was then
+  drawn inside the desktop picture again. Every install now ends up on the
+  guest's build: installs from v0.17.0 or v0.17.1 keep it throughout, and
+  the others get it back the second time they run **Update > Omarchy** with
+  this version. A `pacman.conf` you replaced yourself is left alone (#454).
+- The guest's packages are current again: Chrome 159 and Omarchy's
+  aquamarine 0.16.0-1.4, rebuilt for the guest as 0.16.0-1.4.1 (#454).
 
 ## v0.17.1 - 2026-12-07
 
