@@ -19,6 +19,8 @@ REQUIRED = {
     "bin/SDL2.dll",
     "bin/libusb-1.0.dll",
     "bin/share/bios-256k.bin",
+    "bin/share/linuxboot_dma.bin",
+    "bin/share/vgabios-virtio.bin",
     "provenance/sources.lock.json",
     "provenance/runtime-manifest.json",
     "provenance/msys2-packages.txt",

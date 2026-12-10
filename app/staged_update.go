@@ -85,7 +85,7 @@ func stageSignedUpdate(ctx context.Context, client *http.Client, feed, dir, payl
 	if err := os.MkdirAll(stage, 0700); err != nil {
 		return nil, err
 	}
-	if err := stageUpdatePayload(ctx, payloadRoot, manifest.Release, manifest.ManifestSHA256, client, nil); err != nil {
+	if err := stageUpdatePayloadForInstall(ctx, dir, payloadRoot, manifest.Release, manifest.ManifestSHA256, client, nil); err != nil {
 		return nil, err
 	}
 	launcher := stagedLauncherPath(dir, manifest.Version)

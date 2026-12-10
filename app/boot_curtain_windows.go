@@ -216,6 +216,8 @@ func desktopSessionStarted() {
 	wakeTitleEnforcer()
 }
 
+func curtainActive() bool { return curtainUp.Load() }
+
 func wakeTitleEnforcer() {
 	select {
 	case qemuWindowChanged <- struct{}{}:

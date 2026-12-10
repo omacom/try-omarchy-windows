@@ -1,0 +1,175 @@
+From 5ca3aa11845c9390a4e66210af48f5b4ffa2e501 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 21:05:28 -0500
+Subject: [PATCH] Guard external compat readiness and update-repository stamp
+
+---
+ .../etc/initcpio/hooks/tryomarchy_compat      | 34 +++++++++++++++----
+ .../usr/local/lib/try-omarchy/guest-ready     |  6 +++-
+ .../lib/try-omarchy/run-update-repository     | 12 ++++++-
+ guest/tests/test_kernel_module_delivery.py    | 27 +++++++++++++++
+ 4 files changed, 71 insertions(+), 8 deletions(-)
+
+diff --git a/guest/factory-overlay/etc/initcpio/hooks/tryomarchy_compat b/guest/factory-overlay/etc/initcpio/hooks/tryomarchy_compat
+index f9f9a6a..1cf9e7a 100755
+--- a/guest/factory-overlay/etc/initcpio/hooks/tryomarchy_compat
++++ b/guest/factory-overlay/etc/initcpio/hooks/tryomarchy_compat
+@@ -13,6 +13,12 @@ find_tryomarchy_media() {
+     return 1
+ }
+ 
++mark_tryomarchy_compat_failed() {
++    run_dir=${TRYOMARCHY_RUN_DIR:-/run}
++    mkdir -p "$run_dir" 2>/dev/null || true
++    printf '%s\n' "$1" >"$run_dir/tryomarchy-compat-failed" 2>/dev/null || true
++}
++
+ run_latehook() {
+     root=/new_root
+     marker="$root/usr/share/try-omarchy/compat-version"
+@@ -20,8 +26,13 @@ run_latehook() {
+     kernel=$(uname -r)
+     modules_marker="$root/usr/lib/modules/$kernel/.tryomarchy-complete"
+     [ -d "$root" ] || return 0
++    run_dir=${TRYOMARCHY_RUN_DIR:-/run}
++    mkdir -p "$run_dir" 2>/dev/null || true
++    printf '%s\n' "$version" >"$run_dir/tryomarchy-compat-expected" 2>/dev/null || true
++    rm -f "$run_dir/tryomarchy-compat-failed" 2>/dev/null || true
+     if [ "$(cat "$marker" 2>/dev/null)" = "$version" ] &&
+-       [ "$(cat "$modules_marker" 2>/dev/null)" = "$version" ]; then
++       [ "$(cat "$modules_marker" 2>/dev/null)" = "$version" ] &&
++       [ -f "$root/usr/lib/modules/$kernel/modules.dep.bin" ]; then
+         return 0
+     fi
+ 
+@@ -34,6 +45,7 @@ run_latehook() {
+     fi
+     if [ -z "$overlay_src" ] || ! tar -xf "$overlay_src" -C "$root"; then
+         echo "ERROR: Try Omarchy launcher integration update failed" >&2
++        mark_tryomarchy_compat_failed "$version"
+         return 1
+     fi
+     # Revision 3 moved the share helper to the graphical session. Tar overlays
+@@ -59,10 +71,14 @@ run_latehook() {
+             if ! mkdir -p "$root/usr/lib/modules" ||
+                ! tar -xf "$modules_src" -C "$root/usr/lib/modules"; then
+                 echo "ERROR: Try Omarchy could not install modules for $kernel" >&2
++                mark_tryomarchy_compat_failed "$version"
++                return 1
++            fi
++            if [ ! -f "$root/usr/lib/modules/$kernel/modules.dep.bin" ] ||
++               ! printf '%s\n' "$version" >"$modules_marker"; then
++                mark_tryomarchy_compat_failed "$version"
+                 return 1
+             fi
+-            [ -f "$root/usr/lib/modules/$kernel/modules.dep.bin" ] || return 1
+-            printf '%s\n' "$version" >"$modules_marker" || return 1
+         else
+             # Same kernel already installed cleanly after the revision-70 headers hold:
+             # no module archive was needed for this update.
+@@ -71,15 +87,21 @@ run_latehook() {
+             if [ "$prev_kernel" = "$kernel" ] &&
+                [ -n "$prev_rev" ] && [ "$prev_rev" -ge 70 ] 2>/dev/null &&
+                [ -f "$root/usr/lib/modules/$kernel/modules.dep.bin" ]; then
+-                printf '%s\n' "$version" >"$modules_marker" || return 1
++                if ! printf '%s\n' "$version" >"$modules_marker"; then
++                    mark_tryomarchy_compat_failed "$version"
++                    return 1
++                fi
+             else
+                 echo "ERROR: Try Omarchy kernel modules archive missing for $kernel" >&2
++                mark_tryomarchy_compat_failed "$version"
+                 return 1
+             fi
+         fi
+     fi
+-    mkdir -p "$(dirname "$marker")"
+-    printf '%s\n' "$version" >"$marker"
++    if ! mkdir -p "$(dirname "$marker")" || ! printf '%s\n' "$version" >"$marker"; then
++        mark_tryomarchy_compat_failed "$version"
++        return 1
++    fi
+     mkdir -p "$root/var/lib/try-omarchy"
+     printf '1\n' >"$root/var/lib/try-omarchy/factory-update-available"
+ }
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/guest-ready b/guest/factory-overlay/usr/local/lib/try-omarchy/guest-ready
+index 590e3a3..b43d7d0 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/guest-ready
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/guest-ready
+@@ -2,10 +2,14 @@
+ # Payload updates are kept rollback-capable until the guest reaches userspace
+ # with networking. The launcher listens on the existing lifecycle channel.
+ # A persistent disk upgraded across kernel releases is not ready until the
+-# initramfs compatibility hook installed the matching module tree and marker.
++# initramfs compatibility hook installed the matching overlay and module tree.
++run_dir=${TRYOMARCHY_RUN_DIR:-/run}
++[[ ! -e $run_dir/tryomarchy-compat-failed ]] || exit 0
+ kernel=$(uname -r)
+ marker=$(cat /usr/share/try-omarchy/compat-version 2>/dev/null || true)
+ [[ $marker == *:"$kernel" ]] || exit 0
++expected=$(cat "$run_dir/tryomarchy-compat-expected" 2>/dev/null || true)
++[[ -z $expected || $marker == "$expected" ]] || exit 0
+ [[ -f /usr/lib/modules/$kernel/modules.dep.bin ]] || exit 0
+ complete=$(cat /usr/lib/modules/$kernel/.tryomarchy-complete 2>/dev/null || true)
+ [[ $complete == "$marker" ]] || exit 0
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/run-update-repository b/guest/factory-overlay/usr/local/lib/try-omarchy/run-update-repository
+index 8dcb6bc..a82ee8b 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/run-update-repository
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/run-update-repository
+@@ -6,7 +6,17 @@ stamp=/var/lib/try-omarchy/update-repo-version
+ if [[ -f $stamp && -f $src/manifest.json && -L $dst/try-omarchy.db && -f $dst/try-omarchy.db.tar.gz ]]; then
+   want=$(sha256sum "$src/manifest.json" "$dst/try-omarchy.db.tar.gz" 2>/dev/null || true)
+   if [[ -n $want && "$(<"$stamp")" == "$want" ]]; then
+-    exit 0
++    ok=1
++    for pkg in "$src"/*.pkg.tar.zst; do
++      [[ -f $pkg ]] || continue
++      if [[ ! -f $dst/${pkg##*/} ]]; then
++        ok=0
++        break
++      fi
++    done
++    if ((ok)); then
++      exit 0
++    fi
+   fi
+ fi
+ /usr/local/lib/try-omarchy/publish-update-repository
+diff --git a/guest/tests/test_kernel_module_delivery.py b/guest/tests/test_kernel_module_delivery.py
+index cb88438..89e65a7 100644
+--- a/guest/tests/test_kernel_module_delivery.py
++++ b/guest/tests/test_kernel_module_delivery.py
+@@ -105,3 +105,30 @@ command tar "$@"
+             result = subprocess.run(['bash', '-c', prefix + ready], capture_output=True)
+             self.assertEqual(result.returncode, 0)
+             self.assertEqual(notified.exists(), value == self.version)
++
++    def test_failed_same_kernel_overlay_blocks_readiness(self):
++        run_dir = self.root / 'run'
++        # Disk already has rev 86 on the same kernel, but initramfs expects rev 87
++        # and the overlay archive is absent (e.g. offline launch without staging).
++        old_version = '86:' + self.kernel
++        new_version = '87:' + self.kernel
++        compat_file = self.guest / 'usr/share/try-omarchy/compat-version'
++        compat_file.parent.mkdir(parents=True, exist_ok=True)
++        compat_file.write_text(old_version + '\n')
++        (self.modules / '.tryomarchy-complete').write_text(old_version + '\n')
++        (self.root / 'version').write_text(new_version + '\n')
++        (self.root / 'overlay.tar').unlink()
++        result = self.run_hook(f'export TRYOMARCHY_RUN_DIR="{run_dir}"\n')
++        self.assertNotEqual(result.returncode, 0)
++        self.assertTrue((run_dir / 'tryomarchy-compat-failed').exists())
++        self.assertEqual((run_dir / 'tryomarchy-compat-expected').read_text().strip(), new_version)
++
++        ready = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/guest-ready').read_text()
++        ready = ready.replace('kernel=$(uname -r)', 'kernel=' + self.kernel)
++        ready = ready.replace('/usr/lib/modules', str(self.guest / 'usr/lib/modules'))
++        ready = ready.replace('/usr/share/try-omarchy/compat-version', str(compat_file))
++        notified = self.root / 'notified-failed'
++        prefix = f'export TRYOMARCHY_RUN_DIR="{run_dir}"\nsocat() {{ cat > "{notified}"; }}\n'
++        res = subprocess.run(['bash', '-c', prefix + ready], capture_output=True)
++        self.assertEqual(res.returncode, 0)
++        self.assertFalse(notified.exists())
+-- 
+2.53.0
+

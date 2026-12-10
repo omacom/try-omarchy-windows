@@ -83,15 +83,33 @@ func buildQemuArgs(cfg *config, cmdline string) []string {
 	if !cfg.useGpu {
 		render = "cpu"
 	}
+	appendLine := cmdline + " tryomarchy.render=" + render
+	if curtainActive() {
+		appendLine += " tryomarchy.curtain=1"
+	}
 	args = append(args,
 		// werror=stop: a failed write (in practice a full Windows drive)
 		// pauses the guest and is retried on resume. QEMU's default only
 		// pauses for ENOSPC, which its Windows file backend never reports,
 		// so the guest would get I/O errors on its root filesystem instead.
 		"-drive", "file="+qemuOptionValue(cfg.disk)+",format="+cfg.diskFormat+",if=virtio,werror=stop",
+	)
+	if cfg.compatOverlayPath != "" {
+		args = append(args,
+			"-drive", "id=compat0,file="+qemuOptionValue(cfg.compatOverlayPath)+",format=raw,readonly=on,if=none",
+			"-device", "virtio-blk-pci,drive=compat0,serial=tryomarchy-compat,addr=0x1c",
+		)
+	}
+	if cfg.kernelModulesPath != "" {
+		args = append(args,
+			"-drive", "id=kmods0,file="+qemuOptionValue(cfg.kernelModulesPath)+",format=raw,readonly=on,if=none",
+			"-device", "virtio-blk-pci,drive=kmods0,serial=tryomarchy-kmods,addr=0x1d",
+		)
+	}
+	args = append(args,
 		"-kernel", filepath.Join(cfg.guestDir, "vmlinuz-linux"),
 		"-initrd", filepath.Join(cfg.guestDir, "initramfs-linux.img"),
-		"-append", cmdline+" tryomarchy.render="+render,
+		"-append", appendLine,
 		"-device", "virtio-keyboard-pci",
 	)
 	args = append(args, tabletDevices(cfg)...)
@@ -355,6 +373,7 @@ func prepareDisk(cfg *config, expandedMiB int64) error {
 		return err
 	}
 	complete = true
+	recordDiskCompatApplied(cfg)
 	return nil
 }
 
@@ -438,6 +457,7 @@ func preparePortableDisk(cfg *config, expandedBytes int64) error {
 		return err
 	}
 	published = true
+	recordDiskCompatApplied(cfg)
 	return nil
 }
 

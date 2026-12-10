@@ -50,6 +50,9 @@ type config struct {
 	localPayloadSHA256          string
 	localRuntimePayloadSHA256   string
 	guestDir, vmDir, disk       string
+	compatOverlayPath           string
+	kernelModulesPath           string
+	compatArchiveMissing        bool
 	qmpDir                      string
 	followHostTimeZone          bool
 	diskFormat                  string
@@ -990,6 +993,15 @@ func main() {
 	if finishSetupCancellation(cfg, checkSetupCancelled()) {
 		return
 	}
+	if err := ensureGuestCompat(cfg, *release, *sumsSHA256, payloadsRolledBack); err != nil {
+		if finishSetupCancellation(cfg, err) {
+			return
+		}
+		if cfg.portable {
+			fatal(uiTextWith("fatal.image.portable", map[string]string{"error": err.Error()}))
+		}
+		fatal(uiTextWith("fatal.image.setup", map[string]string{"error": err.Error(), "help": setupFailureHelp(err)}))
+	}
 	// A shortcut to a copied portable executable would lose its sibling
 	// payload and defeat portability. The USB launcher remains the entrypoint.
 	var taskbarTarget string
@@ -1078,6 +1090,7 @@ func main() {
 		bootLine = bootCmdline(cfg, plan)
 	}
 	stopDiskMonitor()
+	cleanupGuestCompatArchives(cfg)
 	if (setupCancelled() || intentionalUpdateQuit.Load()) && !bootAnnouncedReady.Load() {
 		if err := interruptPendingUpdates(cfg.dir); err != nil {
 			logf("recording interrupted update: %v", err)
@@ -1524,12 +1537,17 @@ func watch(cfg *config, qmp *qmpConn, exited <-chan error, runID string) bool {
 			if cfg.useGpu {
 				recordGPURuntimeReport(cfg.dir, cfg.vmDir)
 			}
-			pendingPayload, _ := readPayloadUpdateState(cfg.dir)
-			commitLauncherUpdate(cfg.dir)
-			commitPayloadUpdates(cfg.dir)
-			commitCheckpointBoot(cfg.dir)
-			if pendingPayload != nil {
-				pruneCommittedUpdatePayloads(cfg)
+			if cfg.compatArchiveMissing {
+				logf("guest compatibility: deferring update confirmation until missing upgrade archive is applied")
+			} else {
+				pendingPayload, _ := readPayloadUpdateState(cfg.dir)
+				commitLauncherUpdate(cfg.dir)
+				commitPayloadUpdates(cfg.dir)
+				recordDiskCompatApplied(cfg)
+				commitCheckpointBoot(cfg.dir)
+				if pendingPayload != nil {
+					pruneCommittedUpdatePayloads(cfg)
+				}
 			}
 			startReadyUpdateCheck()
 			gpuRecordPending, blankOffered = cfg.useGpu, false

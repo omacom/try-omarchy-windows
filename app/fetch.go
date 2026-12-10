@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -166,21 +167,81 @@ func ensureGuestFiles(cfg *config, release, sumsSHA256 string) error {
 	}
 	ui := getUI()
 	phase := startSetupPhase("boot files")
-	for index, name := range downloadedGuestArtifacts {
+	for _, name := range downloadedGuestArtifacts {
 		if !validSHA256(sums[name]) {
+			phase.end(fmt.Errorf("release manifest has no valid SHA256 for %s", name))
 			return fmt.Errorf("release manifest has no valid SHA256 for %s", name)
 		}
-		dest := filepath.Join(cfg.guestDir, name)
-		status := uiTextWith("status.checking_cached_file", map[string]string{"file": name})
-		if payloadIsLocal(cfg, sumsSHA256) {
-			err = ensureVerifiedPortableCopy(filepath.Join(portablePayloadDirectory(cfg.payloadDir, sumsSHA256), name), dest, sums[name], status, ui)
-		} else {
-			status = uiTextWith("status.downloading_omarchy", map[string]string{"part": fmt.Sprint(index + 1), "total": fmt.Sprint(len(downloadedGuestArtifacts))})
-			err = ensureVerifiedDownload(client, normalizedRelease(release)+"/"+name, dest, sums[name], status, ui)
+	}
+	if payloadIsLocal(cfg, sumsSHA256) {
+		for _, name := range downloadedGuestArtifacts {
+			dest := filepath.Join(cfg.guestDir, name)
+			status := uiTextWith("status.checking_cached_file", map[string]string{"file": name})
+			if err := ensureVerifiedPortableCopy(filepath.Join(portablePayloadDirectory(cfg.payloadDir, sumsSHA256), name), dest, sums[name], status, ui); err != nil {
+				phase.end(err)
+				return fmt.Errorf("preparing %s: %w", name, err)
+			}
 		}
-		if err != nil {
-			phase.end(err)
-			return fmt.Errorf("preparing %s: %w", name, err)
+	} else {
+		// Download the boot files concurrently so small metadata, kernel, and
+		// initramfs transfers overlap their round trips.
+		ui.setStatus("%s", uiTextWith("status.downloading_omarchy", map[string]string{"part": "1", "total": fmt.Sprint(len(downloadedGuestArtifacts))}))
+		dlCtx, cancel := context.WithCancel(setupContext())
+		defer cancel()
+		var (
+			wg        sync.WaitGroup
+			mu        sync.Mutex
+			firstErr  error
+			doneBytes = make([]int64, len(downloadedGuestArtifacts))
+			totBytes  = make([]int64, len(downloadedGuestArtifacts))
+		)
+		reportAggregate := func(idx int, done, total int64) {
+			mu.Lock()
+			if done > doneBytes[idx] {
+				doneBytes[idx] = done
+			}
+			if total > totBytes[idx] {
+				totBytes[idx] = total
+			}
+			var sumDone, sumTotal int64
+			for i := range doneBytes {
+				sumDone += doneBytes[i]
+				sumTotal += totBytes[i]
+			}
+			mu.Unlock()
+			if sumTotal > 0 {
+				ui.setProgress(sumDone, sumTotal)
+			}
+		}
+		for index, name := range downloadedGuestArtifacts {
+			wg.Add(1)
+			go func(idx int, artifact string) {
+				defer wg.Done()
+				dest := filepath.Join(cfg.guestDir, artifact)
+				ok, err := verifyFileSHA256Context(dlCtx, dest, sums[artifact], nil)
+				if err == nil && !ok {
+					if err = removeCachedFile(dest); err == nil {
+						opts := defaultDownloadOptions()
+						opts.ctx = dlCtx
+						err = downloadVerifiedWithOptions(client, normalizedRelease(release)+"/"+artifact, dest, sums[artifact], func(_ string, done, total int64) {
+							reportAggregate(idx, done, total)
+						}, opts)
+					}
+				}
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("preparing %s: %w", artifact, err)
+						cancel()
+					}
+					mu.Unlock()
+				}
+			}(index, name)
+		}
+		wg.Wait()
+		if firstErr != nil {
+			phase.end(firstErr)
+			return firstErr
 		}
 	}
 	phase.end(nil)
@@ -548,6 +609,10 @@ func download(client *http.Client, url, dest, wantSum string, ui *progressUI) er
 }
 
 func decompress(src, dest, wantSum string, ui *progressUI) error {
+	wantSum = normalizedSHA256(wantSum)
+	if !validSHA256(wantSum) {
+		return fmt.Errorf("expected digest is not a valid SHA256")
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -580,12 +645,12 @@ func decompress(src, dest, wantSum string, ui *progressUI) error {
 			os.Remove(tmp)
 		}
 	}()
-	// The rootfs is mostly zeros. NTFS stores the skipped blocks sparsely;
-	// exFAT allocates them when the file is truncated but uses the same copy
-	// loop so progress continues to update during the full-size fallback.
+	// The rootfs is mostly zeros. NTFS stores the skipped 64 KiB blocks
+	// sparsely while hashing the uncompressed stream inline so we avoid a
+	// second multi-gigabyte disk read after unpacking.
 	_ = setSparse(out)
 	phase := startSetupPhase("system image unpack")
-	err = sparseCopyStream(out, dec, st.Size(), counted, ui)
+	gotSum, err := sparseDecompressAndHash(out, dec, st.Size(), counted, ui)
 	if err == nil {
 		err = out.Sync()
 	}
@@ -596,14 +661,7 @@ func decompress(src, dest, wantSum string, ui *progressUI) error {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	ui.setStatus("%s", uiText("status.checking_unpacked_system"))
-	phase = startSetupPhase("unpacked system image check")
-	ok, err := verifyFileSHA256(tmp, wantSum, ui.setProgress)
-	phase.end(err)
-	if err != nil {
-		return err
-	}
-	if !ok {
+	if gotSum != wantSum {
 		return fmt.Errorf("checksum mismatch - the unpacked image is corrupt, try again")
 	}
 	if err := os.Rename(tmp, dest); err != nil {
@@ -615,38 +673,11 @@ func decompress(src, dest, wantSum string, ui *progressUI) error {
 
 type countingReader struct {
 	r io.Reader
-	n int64
+	n atomic.Int64
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
-	c.n += int64(n)
+	c.n.Add(int64(n))
 	return n, err
-}
-
-func sparseCopyStream(dst *os.File, src io.Reader, srcTotal int64, counted *countingReader, ui *progressUI) error {
-	buf := make([]byte, 1<<20)
-	zero := make([]byte, 1<<20)
-	var off int64
-	for {
-		if err := checkSetupCancelled(); err != nil {
-			return err
-		}
-		n, err := io.ReadFull(src, buf)
-		if n > 0 {
-			if !bytes.Equal(buf[:n], zero[:n]) {
-				if _, werr := dst.WriteAt(buf[:n], off); werr != nil {
-					return werr
-				}
-			}
-			off += int64(n)
-			ui.setProgress(counted.n, srcTotal)
-		}
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return dst.Truncate(off)
-		}
-		if err != nil {
-			return err
-		}
-	}
 }

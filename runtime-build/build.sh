@@ -190,6 +190,7 @@ mkdir -p "$qemu_build"
         --enable-virglrenderer \
         --enable-slirp \
         --enable-libusb \
+        --disable-debug-info \
         --disable-docs \
         --disable-plugins \
         ${qemu_ccache_args[@]+"${qemu_ccache_args[@]}"}
@@ -224,13 +225,32 @@ for binary in qemu-system-x86_64.exe qemu-system-x86_64w.exe qemu-img.exe; do
         exit 1
     }
     cp "$installed_bin/$binary" "$runtime/bin/"
+    strip --strip-unneeded "$runtime/bin/$binary"
 done
 [[ -d "$installed_share" ]] || {
     echo "QEMU install did not produce its firmware directory" >&2
     exit 1
 }
-cp -R "$installed_share/." "$runtime/bin/share/"
+# Copy only the x86_64 SeaBIOS, direct-kernel, VGA, virtio, and keymap assets
+# used by Try Omarchy instead of hundreds of megabytes of non-x86/EDK2 images.
+for fw in bios-256k.bin bios.bin linuxboot_dma.bin vgabios-virtio.bin vgabios-stdvga.bin vgabios.bin; do
+    [[ -f "$installed_share/$fw" ]] || {
+        echo "QEMU install did not produce required firmware $fw" >&2
+        exit 1
+    }
+    cp "$installed_share/$fw" "$runtime/bin/share/"
+done
+for fw in bios-microvm.bin qboot.rom kvmvapic.bin multiboot_dma.bin pvh.bin \
+    vgabios-bochs-display.bin vgabios-ramfb.bin efi-virtio.rom pxe-virtio.rom; do
+    if [[ -f "$installed_share/$fw" ]]; then
+        cp "$installed_share/$fw" "$runtime/bin/share/"
+    fi
+done
+if [[ -d "$installed_share/keymaps" ]]; then
+    cp -R "$installed_share/keymaps" "$runtime/bin/share/keymaps"
+fi
 cp /ucrt64/bin/libvirglrenderer-1.dll "$runtime/bin/"
+strip --strip-debug "$runtime/bin/libvirglrenderer-1.dll"
 
 echo "Collecting runtime DLLs"
 "$recipe/collect-dlls.sh" "$runtime/bin" "$runtime/provenance/dll-sources.txt"

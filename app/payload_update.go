@@ -244,7 +244,9 @@ func commitRuntimePayloadUpdate(dir string) {
 	if state.GuestPending {
 		if err := writePayloadUpdateState(dir, state); err != nil {
 			logf("recording successful runtime update: %v", err)
+			return
 		}
+		logf("runtime update %s confirmed after guest userspace reported ready", state.Version)
 		return
 	}
 	if err := os.Remove(filepath.Join(dir, payloadUpdateStateFilename)); err != nil && !os.IsNotExist(err) {
