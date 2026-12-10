@@ -1,12 +1,12 @@
 {
   "runtime": {
-    "url": "https://github.com/omacom/try-omarchy-windows/releases/download/runtime-v1-r30/winq-emu-alpha10-portable.zip",
+    "url": "https://github.com/omacom/try-omarchy-windows/releases/download/runtime-v1-r31/winq-emu-alpha10-portable.zip",
     "filename": "winq-emu-alpha10-portable.zip",
-    "sha256": "834ec8e5a0f582cbd8437c7aa96cc04d03923fa77e4b07519d69319cd15af8f8"
+    "sha256": "c8207fc496b50cfeebd8eaa242d09672fe4e0436f7a5af9f619443eb1d5710cc"
   },
   "source": {
-    "url": "https://github.com/omacom/try-omarchy-windows/releases/download/runtime-v1-r30/winq-emu-alpha10-source.zip",
+    "url": "https://github.com/omacom/try-omarchy-windows/releases/download/runtime-v1-r31/winq-emu-alpha10-source.zip",
     "filename": "winq-emu-alpha10-source.zip",
-    "sha256": "15196c32ac1eda4d0fc3f0667c6b6a80d10dcf6a71ebec55309b9417c3e1ac2b"
+    "sha256": "4991ab864011b982963634101d586c7e71d8dccfc9cdf7a5c9afc326a82ec8e1"
   }
 }

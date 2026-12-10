@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.18.0 - 2026-12-09
+
+- First-run downloads are 366 MB smaller: the guest boot image (`initramfs-linux.img`)
+  dropped from 259 MB to 5.9 MB by trimming bare-metal drivers and moving
+  upgrade-only compatibility archives out of every boot, the Windows QEMU
+  runtime (`r31`) dropped from 83.3 MB (528 MB unpacked) to 16.5 MB (72 MB
+  unpacked), and `rootfs.ext4.zst` dropped by 46 MB by switching to Omarchy's
+  snapshot `extra/mise` and removing duplicate archive copies before packing
+  (#456).
+- First-run setup is about 40% faster: fresh downloads and zstd decompression
+  verify SHA-256 hashes inline during write instead of re-reading the 8 GB disk
+  image afterward, boot files transfer in parallel, and writable disk copies
+  skip sparse holes via `FSCTL_QUERY_ALLOCATED_RANGES` (#456).
+- Every launch reaches the desktop faster (15% to 30% faster warm launches):
+  Omarchy skips starting a duplicate invisible boot cover behind the Windows
+  startup curtain, fast-paths unchanged boot checks, drops the `network-online`
+  wait on the guest agent, and wakes the window handoff as soon as the desktop
+  reports drawn (#456).
+- Existing installs upgrade seamlessly via read-only virtio-blk compatibility
+  drives when needed, with offline folder update, offline rollback, and
+  readiness-guard support, and standard installs reclaim committed update
+  payload caches after confirmation (#456).
+
 ## v0.17.2 - 2026-12-08
 
 - Full screen is sharp again with GPU rendering. Since v0.17.0 the whole
