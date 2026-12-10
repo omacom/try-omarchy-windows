@@ -22,7 +22,7 @@ OMITTED_PACKAGES = ('monologue', 'hype', 'gliff', 'signed', 'fcitx5-mozc', 'fcit
                     'fcitx5-table-extra', 'superwhisper-bin', 'omarchy-power-profiles-daemon')
 
 
-def boot(artifacts, disk, phase, log, environment, timeout):
+def boot(artifacts, disk, phase, log, environment, timeout, attach_compat=False):
     spec = json.loads((artifacts / 'build-spec.json').read_text())
     cmdline = spec['runtime']['kernelCommandLine'].replace('console=tty0 ', '').replace('console=hvc0', 'console=ttyS0')
     cmdline += ' tryomarchy.instant=1 systemd.unit=multi-user.target'
@@ -31,6 +31,19 @@ def boot(artifacts, disk, phase, log, environment, timeout):
         '-machine', 'q35', '-cpu', 'host', '-smp', '4', '-m', '4096',
         '-display', 'none', '-monitor', 'none', '-serial', 'stdio',
         '-drive', f'file={disk},format=raw,if=virtio',
+    ]
+    if attach_compat:
+        for drv_id, filename, serial, addr in (
+            ('compat0', 'compat-overlay.tar', 'tryomarchy-compat', '0x1c'),
+            ('kmods0', 'kernel-modules.tar', 'tryomarchy-kmods', '0x1d'),
+        ):
+            archive = artifacts / filename
+            if archive.is_file():
+                command += [
+                    '-drive', f'id={drv_id},file={archive},format=raw,readonly=on,if=none',
+                    '-device', f'virtio-blk-pci,drive={drv_id},serial={serial},addr={addr}',
+                ]
+    command += [
         '-kernel', str(artifacts / 'vmlinuz-linux'),
         '-initrd', str(artifacts / 'initramfs-linux.img'), '-append', cmdline,
         '-device', 'virtio-rng-pci', '-netdev', 'user,id=net0',
@@ -155,12 +168,14 @@ def main():
     subprocess.run(['cp', '--reflink=auto', '--sparse=always', str(baseline / 'rootfs.ext4'), str(disk)], check=True)
     with disk.open('r+b') as stream:
         stream.truncate(max(disk.stat().st_size, 24 * 1024**3))
-    for artifacts, phase, name in (
-        (baseline, 'seed', '01-seed'), (candidate, 'upgrade', '02-upgrade'),
-        (candidate, 'reboot', '03-reboot'), (baseline, 'reboot', '04-old-image'),
-        (candidate, 'reboot', '05-return-to-candidate'),
+    for artifacts, phase, name, attach_compat in (
+        (baseline, 'seed', '01-seed', False),
+        (candidate, 'upgrade', '02-upgrade', True),
+        (candidate, 'reboot', '03-reboot', False),
+        (baseline, 'reboot', '04-old-image', True),
+        (candidate, 'reboot', '05-return-to-candidate', True),
     ):
-        boot(artifacts, disk, phase, work / f'{name}.log', environment, args.timeout)
+        boot(artifacts, disk, phase, work / f'{name}.log', environment, args.timeout, attach_compat=attach_compat)
     print(f'Upgrade and preservation checks passed. Evidence: {work}')
 
 

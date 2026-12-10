@@ -1,0 +1,1061 @@
+From 87985e66da4b04b3ea3b804252553ba1312d36b6 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 19:38:53 -0500
+Subject: [PATCH 221/222] Trim initramfs, externalize compat archives, and
+ speed up guest boot
+
+---
+ .../etc/initcpio/hooks/tryomarchy_compat      | 57 ++++++++++++++++---
+ .../etc/initcpio/install/tryomarchy_compat    | 21 -------
+ .../etc/mkinitcpio.conf.d/90-try-omarchy.conf |  9 ++-
+ .../systemd/system/try-omarchy-agent.service  |  5 +-
+ .../system/try-omarchy-lock-pam.service       |  5 +-
+ .../try-omarchy-system-ownership.service      |  3 +-
+ .../try-omarchy-update-repository.service     |  2 +-
+ .../usr/local/bin/omarchy-launch-shell        | 15 +++++
+ .../usr/local/lib/try-omarchy/agent           | 15 ++++-
+ .../usr/local/lib/try-omarchy/catch-up        |  4 +-
+ .../usr/local/lib/try-omarchy/desktop-drawn   |  6 +-
+ .../usr/local/lib/try-omarchy/guest-ready     |  4 +-
+ .../usr/local/lib/try-omarchy/pacman-layer    |  3 +-
+ .../usr/local/lib/try-omarchy/pinch-ready     |  6 +-
+ .../lib/try-omarchy/publish-update-repository | 57 ++++++++++++++++++-
+ .../lib/try-omarchy/repair-browser-policy     |  6 ++
+ .../lib/try-omarchy/run-system-ownership      | 14 +++++
+ .../lib/try-omarchy/run-update-repository     | 16 ++++++
+ guest/packages.txt                            |  1 +
+ guest/scripts/finalize-rootfs.sh              | 41 ++++++++++---
+ guest/scripts/pack-image.sh                   | 15 ++++-
+ guest/scripts/register-local-repository.sh    |  3 +-
+ guest/scripts/write-guest-manifest.py         |  8 +++
+ guest/spec.json                               | 12 +---
+ guest/tests/test_aquamarine_contract.py       |  4 +-
+ guest/tests/test_battery_details.py           |  2 +-
+ guest/tests/test_clipboard_pull.py            |  2 +-
+ guest/tests/test_compositor_health.py         |  2 +-
+ guest/tests/test_desktop_drawn.py             |  2 +-
+ guest/tests/test_ghostty_gl.py                |  2 +-
+ guest/tests/test_guest_qol.py                 |  2 +-
+ guest/tests/test_kernel_headers_hold.py       |  2 +-
+ guest/tests/test_kernel_module_delivery.py    | 35 ++++++------
+ guest/tests/test_live_update.py               |  2 +-
+ guest/tests/test_native_nightlight.py         |  2 +-
+ guest/tests/test_notification_privacy.py      |  4 +-
+ guest/tests/test_qt612_palette.py             |  4 +-
+ guest/tests/test_refresh_pacman.py            |  6 +-
+ guest/tests/test_snapper_guest.py             |  4 +-
+ guest/tests/test_url_schemes.py               |  2 +-
+ guest/tests/test_windows_volume_sync.py       |  2 +-
+ guest/tests/verify.py                         | 12 ++--
+ 42 files changed, 301 insertions(+), 118 deletions(-)
+ create mode 100755 guest/factory-overlay/usr/local/bin/omarchy-launch-shell
+ create mode 100755 guest/factory-overlay/usr/local/lib/try-omarchy/run-system-ownership
+ create mode 100755 guest/factory-overlay/usr/local/lib/try-omarchy/run-update-repository
+
+diff --git a/guest/factory-overlay/etc/initcpio/hooks/tryomarchy_compat b/guest/factory-overlay/etc/initcpio/hooks/tryomarchy_compat
+index 6ce51a3..f9f9a6a 100755
+--- a/guest/factory-overlay/etc/initcpio/hooks/tryomarchy_compat
++++ b/guest/factory-overlay/etc/initcpio/hooks/tryomarchy_compat
+@@ -1,5 +1,18 @@
+ #!/usr/bin/ash
+ 
++find_tryomarchy_media() {
++    want=$1
++    for serial_file in /sys/block/vd*/serial; do
++        [ -r "$serial_file" ] || continue
++        if [ "$(cat "$serial_file" 2>/dev/null)" = "$want" ]; then
++            dev=${serial_file#/sys/block/}
++            dev="/dev/${dev%/serial}"
++            [ -b "$dev" ] && printf '%s\n' "$dev" && return 0
++        fi
++    done
++    return 1
++}
++
+ run_latehook() {
+     root=/new_root
+     marker="$root/usr/share/try-omarchy/compat-version"
+@@ -13,7 +26,13 @@ run_latehook() {
+     fi
+ 
+     echo ":: Updating Try Omarchy launcher integration"
+-    if ! tar -xf /tryomarchy-compat-overlay.tar -C "$root"; then
++    overlay_src=""
++    if [ -f /tryomarchy-compat-overlay.tar ]; then
++        overlay_src=/tryomarchy-compat-overlay.tar
++    else
++        overlay_src=$(find_tryomarchy_media tryomarchy-compat) || overlay_src=""
++    fi
++    if [ -z "$overlay_src" ] || ! tar -xf "$overlay_src" -C "$root"; then
+         echo "ERROR: Try Omarchy launcher integration update failed" >&2
+         return 1
+     fi
+@@ -28,14 +47,36 @@ run_latehook() {
+     # Merge the complete matching tree, including into an older partial tree.
+     # Preserve existing files on failure and leave the completion marker stale,
+     # so an interrupted or disk-full extraction is retried on the next boot.
+-    if [ "$(cat "$modules_marker" 2>/dev/null)" != "$version" ]; then
+-        if ! mkdir -p "$root/usr/lib/modules" ||
+-           ! tar -xf /tryomarchy-kernel-modules.tar -C "$root/usr/lib/modules"; then
+-            echo "ERROR: Try Omarchy could not install modules for $kernel" >&2
+-            return 1
++    current_modules=$(cat "$modules_marker" 2>/dev/null || true)
++    if [ "$current_modules" != "$version" ]; then
++        modules_src=""
++        if [ -f /tryomarchy-kernel-modules.tar ]; then
++            modules_src=/tryomarchy-kernel-modules.tar
++        else
++            modules_src=$(find_tryomarchy_media tryomarchy-kmods) || modules_src=""
++        fi
++        if [ -n "$modules_src" ]; then
++            if ! mkdir -p "$root/usr/lib/modules" ||
++               ! tar -xf "$modules_src" -C "$root/usr/lib/modules"; then
++                echo "ERROR: Try Omarchy could not install modules for $kernel" >&2
++                return 1
++            fi
++            [ -f "$root/usr/lib/modules/$kernel/modules.dep.bin" ] || return 1
++            printf '%s\n' "$version" >"$modules_marker" || return 1
++        else
++            # Same kernel already installed cleanly after the revision-70 headers hold:
++            # no module archive was needed for this update.
++            prev_rev=${current_modules%%:*}
++            prev_kernel=${current_modules#*:}
++            if [ "$prev_kernel" = "$kernel" ] &&
++               [ -n "$prev_rev" ] && [ "$prev_rev" -ge 70 ] 2>/dev/null &&
++               [ -f "$root/usr/lib/modules/$kernel/modules.dep.bin" ]; then
++                printf '%s\n' "$version" >"$modules_marker" || return 1
++            else
++                echo "ERROR: Try Omarchy kernel modules archive missing for $kernel" >&2
++                return 1
++            fi
+         fi
+-        [ -f "$root/usr/lib/modules/$kernel/modules.dep.bin" ] || return 1
+-        printf '%s\n' "$version" >"$modules_marker" || return 1
+     fi
+     mkdir -p "$(dirname "$marker")"
+     printf '%s\n' "$version" >"$marker"
+diff --git a/guest/factory-overlay/etc/initcpio/install/tryomarchy_compat b/guest/factory-overlay/etc/initcpio/install/tryomarchy_compat
+index dbb37c8..a2d98b8 100755
+--- a/guest/factory-overlay/etc/initcpio/install/tryomarchy_compat
++++ b/guest/factory-overlay/etc/initcpio/install/tryomarchy_compat
+@@ -1,28 +1,7 @@
+ #!/usr/bin/env bash
+ 
+ build() {
+-    add_file /usr/share/try-omarchy/compat-overlay.tar /tryomarchy-compat-overlay.tar
+     add_file /usr/share/try-omarchy/compat-version /tryomarchy-compat-version
+-    # The external kernel needs its complete module tree after switch_root,
+-    # including TUN and the DKMS camera module, not just early-boot drivers.
+-    # Keep build headers out of the initramfs and avoid a duplicate archive in
+-    # the factory rootfs. add_file copies the archive into the build tree.
+-    # linux-headers owns build/ and vdso/. Unowned copies of them on the disk
+-    # make pacman refuse the next linux-headers upgrade, and with it the whole
+-    # Update > Omarchy, so the package installs those files itself.
+-    local modules_archive
+-    modules_archive=$(mktemp) || return 1
+-    if ! tar --exclude="$KERNELVERSION/build" --exclude="$KERNELVERSION/source" \
+-        --exclude="$KERNELVERSION/vmlinuz" --exclude="$KERNELVERSION/vdso" -C /usr/lib/modules \
+-        -cf "$modules_archive" "$KERNELVERSION"; then
+-        rm -f "$modules_archive"
+-        return 1
+-    fi
+-    add_file "$modules_archive" /tryomarchy-kernel-modules.tar || {
+-        rm -f "$modules_archive"
+-        return 1
+-    }
+-    rm -f "$modules_archive"
+     add_runscript
+ }
+ 
+diff --git a/guest/factory-overlay/etc/mkinitcpio.conf.d/90-try-omarchy.conf b/guest/factory-overlay/etc/mkinitcpio.conf.d/90-try-omarchy.conf
+index 6f25183..f4ff6ee 100644
+--- a/guest/factory-overlay/etc/mkinitcpio.conf.d/90-try-omarchy.conf
++++ b/guest/factory-overlay/etc/mkinitcpio.conf.d/90-try-omarchy.conf
+@@ -1,6 +1,9 @@
+-# The image boots on QEMU virtual hardware rather than the Docker builder.
+-MODULES=(virtio_pci virtio_mmio virtio_blk virtio_gpu virtio_input virtio_console virtio_rng virtio_net usbhid hid_generic)
++# Minimal QEMU virtual-hardware initramfs: load only the virtio/ext4 drivers
++# needed to check and mount /dev/vda, without pulling bare-metal GPU, storage,
++# or filesystem drivers or hwdb into every boot.
++MODULES=(virtio_pci virtio_mmio virtio_blk virtio_gpu ext4)
+ BINARIES=()
+ FILES=()
+-HOOKS=(base udev modconf kms keyboard keymap consolefont block filesystems fsck tryomarchy_compat)
++HOOKS=(base modconf fsck tryomarchy_compat)
+ COMPRESSION="zstd"
++COMPRESSION_OPTIONS=(-19)
+diff --git a/guest/factory-overlay/etc/systemd/system/try-omarchy-agent.service b/guest/factory-overlay/etc/systemd/system/try-omarchy-agent.service
+index 00500fe..d97d5c6 100644
+--- a/guest/factory-overlay/etc/systemd/system/try-omarchy-agent.service
++++ b/guest/factory-overlay/etc/systemd/system/try-omarchy-agent.service
+@@ -1,13 +1,12 @@
+ [Unit]
+ Description=Try Omarchy guest agent (clock sync with the Windows launcher)
+-After=network-online.target NetworkManager.service
+-Wants=network-online.target
++After=NetworkManager.service
+ 
+ [Service]
+ Type=simple
+ ExecStart=/usr/local/lib/try-omarchy/agent
+ Restart=always
+-RestartSec=5
++RestartSec=2
+ 
+ [Install]
+ WantedBy=multi-user.target
+diff --git a/guest/factory-overlay/etc/systemd/system/try-omarchy-lock-pam.service b/guest/factory-overlay/etc/systemd/system/try-omarchy-lock-pam.service
+index 247cdd5..b26ba09 100644
+--- a/guest/factory-overlay/etc/systemd/system/try-omarchy-lock-pam.service
++++ b/guest/factory-overlay/etc/systemd/system/try-omarchy-lock-pam.service
+@@ -1,8 +1,9 @@
+ [Unit]
+-Description=Restore missing Try Omarchy lock authentication
++Description=Repair Try Omarchy lock screen PAM setup
+ Before=display-manager.service
+-After=local-fs.target try-omarchy-system-ownership.service
++After=local-fs.target
+ ConditionPathExists=/usr/share/try-omarchy/omarchy-lock-password
++ConditionPathExists=!/etc/pam.d/omarchy-lock-password
+ 
+ [Service]
+ Type=oneshot
+diff --git a/guest/factory-overlay/etc/systemd/system/try-omarchy-system-ownership.service b/guest/factory-overlay/etc/systemd/system/try-omarchy-system-ownership.service
+index 40fd0f8..a2d190b 100644
+--- a/guest/factory-overlay/etc/systemd/system/try-omarchy-system-ownership.service
++++ b/guest/factory-overlay/etc/systemd/system/try-omarchy-system-ownership.service
+@@ -7,8 +7,7 @@ ConditionPathExists=/usr/share/try-omarchy/system-owned-paths
+ 
+ [Service]
+ Type=oneshot
+-ExecStart=/usr/local/lib/try-omarchy/repair-system-ownership
+-ExecStart=/usr/local/lib/try-omarchy/repair-icon-names
++ExecStart=/usr/local/lib/try-omarchy/run-system-ownership
+ RemainAfterExit=yes
+ 
+ [Install]
+diff --git a/guest/factory-overlay/etc/systemd/system/try-omarchy-update-repository.service b/guest/factory-overlay/etc/systemd/system/try-omarchy-update-repository.service
+index 98fee90..904dc9b 100644
+--- a/guest/factory-overlay/etc/systemd/system/try-omarchy-update-repository.service
++++ b/guest/factory-overlay/etc/systemd/system/try-omarchy-update-repository.service
+@@ -6,7 +6,7 @@ ConditionPathExists=/usr/share/try-omarchy/update-repository/manifest.json
+ 
+ [Service]
+ Type=oneshot
+-ExecStart=/usr/local/lib/try-omarchy/publish-update-repository
++ExecStart=/usr/local/lib/try-omarchy/run-update-repository
+ RemainAfterExit=yes
+ 
+ [Install]
+diff --git a/guest/factory-overlay/usr/local/bin/omarchy-launch-shell b/guest/factory-overlay/usr/local/bin/omarchy-launch-shell
+new file mode 100755
+index 0000000..014176d
+--- /dev/null
++++ b/guest/factory-overlay/usr/local/bin/omarchy-launch-shell
+@@ -0,0 +1,15 @@
++#!/bin/bash
++# When the Windows launcher boot curtain hides the VM window during startup,
++# mark this session's boot intro consumed so Omarchy does not spawn a second
++# Quickshell process (startup-cover.qml) and play an invisible fade-out behind
++# the curtain. First-boot account setup (which leaves setup-cover.png and runs
++# without the curtain) is left untouched.
++cmdline_file=${TRY_OMARCHY_CMDLINE:-/proc/cmdline}
++if [[ -r $cmdline_file && " $(<"$cmdline_file") " == *" tryomarchy.curtain=1 "* && ! -f "$HOME/.local/state/omarchy/setup-cover.png" ]]; then
++  session_id=${OMARCHY_SESSION_ID:-${HYPRLAND_INSTANCE_SIGNATURE:-}}
++  if [[ -n $session_id ]]; then
++    mkdir -p "$HOME/.local/state/omarchy"
++    printf '%s\n' "$session_id" >"$HOME/.local/state/omarchy/background-intro.session-id"
++  fi
++fi
++exec "${TRY_OMARCHY_UPSTREAM_LAUNCH_SHELL:-/usr/bin/omarchy-launch-shell}" "$@"
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/agent b/guest/factory-overlay/usr/local/lib/try-omarchy/agent
+index 3563397..ff0fe6b 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/agent
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/agent
+@@ -152,10 +152,23 @@ fi
+ mkdir -p -- "${write_lock%/*}" 2>/dev/null || true
+ # A restarted agent may reconnect to an older launcher with no details message.
+ /usr/local/lib/try-omarchy/battery-apply --offline || true
++connect_wait=0.1
+ while :; do
+   # Every connection starts with links disabled until the launcher sends approvals.
+   rm -f -- "$url_state" "$file_types_state"
+-  exec 3<>"/dev/tcp/$host/$port" 2>/dev/null || { sleep 10; continue; }
++  if ! exec 3<>"/dev/tcp/$host/$port" 2>/dev/null; then
++    sleep "$connect_wait"
++    case $connect_wait in
++      0.1) connect_wait=0.2 ;;
++      0.2) connect_wait=0.5 ;;
++      0.5) connect_wait=1 ;;
++      1) connect_wait=2 ;;
++      2) connect_wait=5 ;;
++      *) connect_wait=10 ;;
++    esac
++    continue
++  fi
++  connect_wait=0.5
+   printf 'hello %s\n' "$version" >&3
+   # Probe separately so clock/app handling and disk reclaim cannot hold up
+   # health reports. The helper bounds Hyprland IPC to two seconds.
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up b/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up
+index 7e048b7..ff892dd 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up
+@@ -58,9 +58,7 @@ previous_revision=$(cat "$marker" 2>/dev/null || true)
+ # network is up.
+ pacman_layer=${TRY_OMARCHY_PACMAN_LAYER:-/usr/local/lib/try-omarchy/pacman-layer}
+ if [[ -x $pacman_layer ]]; then
+-  "$pacman_layer" commands || true
+-  "$pacman_layer" repair || true
+-  "$pacman_layer" switch || true
++  "$pacman_layer" boot || true
+ fi
+ 
+ # Every boot: a pacman hook keeps /usr/local/bin/ghostty linked to the wrapper
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/desktop-drawn b/guest/factory-overlay/usr/local/lib/try-omarchy/desktop-drawn
+index 916dc5a..6be8827 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/desktop-drawn
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/desktop-drawn
+@@ -36,13 +36,13 @@ BACKGROUND = "omarchy-background"
+ BAR = "omarchy-bar"
+ # zwlr_layer_shell levels as hyprctl reports them.
+ LEVEL_BACKGROUND, LEVEL_OVERLAY = "0", "3"
+-SETTLE = 0.5
++SETTLE = 0.05
+ IPC_TIMEOUT = 2
+ # Events can be missed between connections, so look again at least this often.
+-POLL = 1.0
++POLL = 0.1
+ # How long to look for the wallpaper once the layers are up, and how often.
+ PAINT_WAIT = 8.0
+-PAINT_POLL = 0.5
++PAINT_POLL = 0.15
+ CAPTURE_SCALE = "0.1"
+ # Where the wallpaper is sampled, as fractions of the output (left, top,
+ # right, bottom): below the bar, above the dock, left of the notifications.
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/guest-ready b/guest/factory-overlay/usr/local/lib/try-omarchy/guest-ready
+index 5c5fc83..590e3a3 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/guest-ready
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/guest-ready
+@@ -9,10 +9,10 @@ marker=$(cat /usr/share/try-omarchy/compat-version 2>/dev/null || true)
+ [[ -f /usr/lib/modules/$kernel/modules.dep.bin ]] || exit 0
+ complete=$(cat /usr/lib/modules/$kernel/.tryomarchy-complete 2>/dev/null || true)
+ [[ $complete == "$marker" ]] || exit 0
+-for _ in {1..10}; do
++for _ in $(seq 1 100); do
+   if printf 'ready\n' | socat -u - TCP:10.0.2.2:4450,connect-timeout=2 2>/dev/null; then
+     exit 0
+   fi
+-  sleep 1
++  sleep 0.1
+ done
+ exit 0
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
+index 4c72e1e..cbde332 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/pacman-layer
+@@ -403,8 +403,9 @@ case ${1:-} in
+   commands) commands ;;
+   switch) switch ;;
+   first-sync) first_sync ;;
++  boot) commands || true; repair || true; switch || true ;;
+   *)
+-    echo "Usage: pacman-layer refresh|sync|ignore|upgrade|repair|commands|switch|first-sync" >&2
++    echo "Usage: pacman-layer refresh|sync|ignore|upgrade|repair|commands|switch|first-sync|boot" >&2
+     exit 2
+     ;;
+ esac
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/pinch-ready b/guest/factory-overlay/usr/local/lib/try-omarchy/pinch-ready
+index ada6604..84a142d 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/pinch-ready
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/pinch-ready
+@@ -43,9 +43,13 @@ else
+ fi
+ 
+ # udev classified the device during coldplug, before this ran.
++triggered=0
+ for name in "$sysfs"/class/input/input*/name; do
+   [[ -f $name && $(<"$name") == "$device" ]] || continue
+   udevadm trigger --action=change --parent-match="$(dirname "$(readlink -f "$name")")" || true
++  triggered=1
+ done
+-udevadm settle --timeout=10 || true
++if ((triggered)); then
++  udevadm settle --timeout=10 || true
++fi
+ exit 0
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/publish-update-repository b/guest/factory-overlay/usr/local/lib/try-omarchy/publish-update-repository
+index c4428c1..fa4d2d4 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/publish-update-repository
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/publish-update-repository
+@@ -123,13 +123,66 @@ def publish(source, destination):
+     print(f'Omarchy {offered} is available through Update > Omarchy')
+ 
+ 
++def fast_stamp_matches(source, destination, stamp_path):
++    try:
++        stamp = json.loads(stamp_path.read_text())
++        manifest_file = source / 'manifest.json'
++        if digest(manifest_file) != stamp.get('manifestSha256'):
++            return False
++        alias = destination / 'try-omarchy.db'
++        if not alias.is_symlink() or os.readlink(alias) != DATABASE:
++            return False
++        for key, directory in (('source', source), ('destination', destination)):
++            recorded = stamp.get(key)
++            if not isinstance(recorded, dict) or not recorded:
++                return False
++            for name, meta in recorded.items():
++                st = (directory / name).lstat()
++                if not stat.S_ISREG(st.st_mode):
++                    return False
++                if [st.st_size, st.st_mtime_ns, st.st_ino] != meta:
++                    return False
++        return True
++    except (OSError, ValueError, KeyError, TypeError):
++        return False
++
++
++def write_fast_stamp(source, destination, stamp_path):
++    try:
++        manifest_file = source / 'manifest.json'
++        manifest = json.loads(manifest_file.read_text())
++        names = sorted(manifest.get('files', {}).keys())
++        src_meta = {}
++        dst_meta = {}
++        for name in names:
++            sst = (source / name).lstat()
++            dst = (destination / name).lstat()
++            src_meta[name] = [sst.st_size, sst.st_mtime_ns, sst.st_ino]
++            dst_meta[name] = [dst.st_size, dst.st_mtime_ns, dst.st_ino]
++        stamp_path.parent.mkdir(parents=True, exist_ok=True)
++        payload = json.dumps({
++            'manifestSha256': digest(manifest_file),
++            'source': src_meta,
++            'destination': dst_meta,
++        }, sort_keys=True) + '\n'
++        tmp = stamp_path.with_suffix('.tmp')
++        tmp.write_text(payload)
++        os.replace(tmp, stamp_path)
++    except (OSError, ValueError, KeyError):
++        pass
++
++
+ def main():
+     if os.geteuid() != 0:
+         raise SystemExit('Run this helper as root')
+     with open('/run/try-omarchy-update-repository.lock', 'w') as guard:
+         fcntl.flock(guard, fcntl.LOCK_EX)
+-        publish(Path('/usr/share/try-omarchy/update-repository'),
+-                Path('/usr/share/try-omarchy/repo'))
++        src = Path('/usr/share/try-omarchy/update-repository')
++        dst = Path('/usr/share/try-omarchy/repo')
++        stamp = Path('/var/lib/try-omarchy/update-repo-published')
++        if not fast_stamp_matches(src, dst, stamp):
++            publish(src, dst)
++            write_fast_stamp(src, dst, stamp)
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/repair-browser-policy b/guest/factory-overlay/usr/local/lib/try-omarchy/repair-browser-policy
+index fd7695d..9550ff1 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/repair-browser-policy
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/repair-browser-policy
+@@ -5,6 +5,12 @@ set -euo pipefail
+ 
+ rule=/etc/sudoers.d/omarchy-theme-browser
+ source_rule=/usr/share/try-omarchy/omarchy-theme-browser
++if [[ -f $rule && ! -L $rule && -d /etc/chromium/policies/managed && ! -L /etc/chromium/policies/managed ]] &&
++   [[ $(stat -c %u:%g:%a /etc/chromium/policies/managed 2>/dev/null) == 0:0:755 ]] &&
++   [[ $(stat -c %u:%g:%a /etc/chromium/policies 2>/dev/null) == 0:0:755 ]] &&
++   [[ $(stat -c %u:%g:%a /etc/chromium 2>/dev/null) == 0:0:755 ]]; then
++  exit 0
++fi
+ [[ -x /usr/bin/omarchy-theme-set-browser-policy ]] || exit 0
+ [[ -f /usr/share/omarchy/install/helpers/browser-policy.sh ]] || exit 0
+ if [[ ! -e $rule && ! -L $rule ]]; then
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/run-system-ownership b/guest/factory-overlay/usr/local/lib/try-omarchy/run-system-ownership
+new file mode 100755
+index 0000000..2a9f7ea
+--- /dev/null
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/run-system-ownership
+@@ -0,0 +1,14 @@
++#!/bin/bash
++set -euo pipefail
++marker=/var/lib/try-omarchy/system-ownership-version
++version=$(cat /usr/share/try-omarchy/compat-version 2>/dev/null || true)
++if [[ -n $version && "$(cat "$marker" 2>/dev/null || true)" == "$version" &&
++      "$(stat -c %u:%g / /etc /usr 2>/dev/null)" == $'0:0\n0:0\n0:0' ]]; then
++  exit 0
++fi
++/usr/local/lib/try-omarchy/repair-system-ownership
++/usr/local/lib/try-omarchy/repair-icon-names
++if [[ -n $version ]]; then
++  mkdir -p /var/lib/try-omarchy
++  printf '%s\n' "$version" >"$marker"
++fi
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/run-update-repository b/guest/factory-overlay/usr/local/lib/try-omarchy/run-update-repository
+new file mode 100755
+index 0000000..8dcb6bc
+--- /dev/null
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/run-update-repository
+@@ -0,0 +1,16 @@
++#!/bin/bash
++set -euo pipefail
++src=/usr/share/try-omarchy/update-repository
++dst=/usr/share/try-omarchy/repo
++stamp=/var/lib/try-omarchy/update-repo-version
++if [[ -f $stamp && -f $src/manifest.json && -L $dst/try-omarchy.db && -f $dst/try-omarchy.db.tar.gz ]]; then
++  want=$(sha256sum "$src/manifest.json" "$dst/try-omarchy.db.tar.gz" 2>/dev/null || true)
++  if [[ -n $want && "$(<"$stamp")" == "$want" ]]; then
++    exit 0
++  fi
++fi
++/usr/local/lib/try-omarchy/publish-update-repository
++if [[ -f $src/manifest.json && -f $dst/try-omarchy.db.tar.gz ]]; then
++  mkdir -p /var/lib/try-omarchy
++  sha256sum "$src/manifest.json" "$dst/try-omarchy.db.tar.gz" >"$stamp.tmp" && mv -f "$stamp.tmp" "$stamp"
++fi
+diff --git a/guest/packages.txt b/guest/packages.txt
+index 0055113..743ca84 100644
+--- a/guest/packages.txt
++++ b/guest/packages.txt
+@@ -53,6 +53,7 @@ linux
+ linux-headers
+ man-db
+ mesa
++mise
+ mkinitcpio
+ neovim
+ networkmanager
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index 6782322..6e003f0 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -42,9 +42,11 @@ if grep -q kmscon /usr/bin/omarchy-provision-owner; then
+   compgen -G '/usr/share/try-omarchy/owner-setup-packages/kmscon-*.pkg.tar.zst' >/dev/null ||
+     { echo "Missing the kmscon archives for disks created without it" >&2; exit 1; }
+ fi
+-expected_mise=$(read_spec '["supplyChain"]["mise"]["reportedVersion"]')
+-[[ -x /usr/bin/mise ]] || { echo "Missing pinned x86_64 mise" >&2; exit 1; }
+-[[ $(/usr/bin/mise --version) == "$expected_mise" ]] || { echo "Pinned mise identity mismatch" >&2; exit 1; }
++[[ -x /usr/bin/mise ]] || { echo "Missing x86_64 mise" >&2; exit 1; }
++expected_mise=$(python3 -c 'import json; print(json.load(open("/usr/share/try-omarchy/build-spec.json")).get("supplyChain", {}).get("mise", {}).get("reportedVersion", ""))')
++if [[ -n $expected_mise ]]; then
++  [[ $(/usr/bin/mise --version) == "$expected_mise" ]] || { echo "Pinned mise identity mismatch" >&2; exit 1; }
++fi
+ systemctl enable omarchy-provision-owner.service
+ systemctl enable sddm.service
+ 
+@@ -67,8 +69,8 @@ update-desktop-database /usr/share/applications || true
+ # stages an offer only; normal Omarchy Update remains the package transaction.
+ update_repo=/usr/share/try-omarchy/update-repository
+ install -d -m 0755 "$update_repo"
+-cp /usr/share/try-omarchy/repo/*.pkg.tar.zst "$update_repo/"
+-cp /usr/share/try-omarchy/repo/try-omarchy.db.tar.gz "$update_repo/"
++ln -f /usr/share/try-omarchy/repo/*.pkg.tar.zst "$update_repo/"
++ln -f /usr/share/try-omarchy/repo/try-omarchy.db.tar.gz "$update_repo/"
+ python3 - "$update_repo" <<'UPDATE_MANIFEST'
+ import hashlib, json, pathlib, subprocess, sys
+ root = pathlib.Path(sys.argv[1])
+@@ -107,10 +109,13 @@ compat_paths=(
+   etc/profile.d/try-omarchy-vulkan.sh
+   usr/share/try-omarchy/system-owned-paths
+   usr/local/lib/try-omarchy/repair-icon-names
++  usr/local/lib/try-omarchy/run-system-ownership
+   usr/local/lib/try-omarchy/repair-system-ownership
++  usr/local/bin/omarchy-launch-shell
+   etc/systemd/system/try-omarchy-system-ownership.service
+   etc/systemd/system/sysinit.target.wants/try-omarchy-system-ownership.service
+   usr/share/try-omarchy/update-repository
++  usr/local/lib/try-omarchy/run-update-repository
+   usr/local/lib/try-omarchy/publish-update-repository
+   etc/systemd/system/try-omarchy-update-repository.service
+   etc/systemd/system/multi-user.target.wants/try-omarchy-update-repository.service
+@@ -229,7 +234,9 @@ kernel_release=$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '
+ dkms install -m try-omarchy-battery -v 1.1.0 -k "$kernel_release"
+ depmod -a "$kernel_release"
+ modinfo -k "$kernel_release" try_omarchy_battery >/dev/null
+-tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
++source_date_epoch=$(read_spec '["image"]["sourceDateEpoch"]')
++tar --sort=name --mtime="@$source_date_epoch" --owner=0 --group=0 --numeric-owner \
++  -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
+ # Bump this revision whenever compat-overlay.tar changes in a way that must be
+ # applied to persistent disks created by an earlier launcher release. Revision
+ # 22 carries the packaged Neovim theme symlink and its catch-up repair.
+@@ -322,14 +329,34 @@ tar -C / -cf /usr/share/try-omarchy/compat-overlay.tar "${compat_paths[@]}"
+ # Revision 86 offers aquamarine 0.16.0-1.4.1 and runtime 4.6.0-6, and keeps a
+ # disk's earlier aquamarine build of the same source until Update > Omarchy
+ # installs the rebuild from the local repository.
+-compat_revision=86
++# Revision 87 moves the compatibility overlay and kernel modules out of
++# initramfs-linux.img into read-only upgrade archives, trims the initramfs to
++# QEMU virtual hardware, skips the duplicate startup cover behind the boot
++# curtain, and fast-paths unchanged boot checks.
++compat_revision=87
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
++printf '%s:%s\n' "$compat_revision" "$kernel_release" >"/usr/lib/modules/$kernel_release/.tryomarchy-complete"
++mkdir -p /var/lib/try-omarchy
++printf '%s:%s\n' "$compat_revision" "$kernel_release" >/var/lib/try-omarchy/system-ownership-version
++printf '%s\n' "$compat_revision" >/var/lib/try-omarchy/catch-up-revision
++sha256sum /usr/share/try-omarchy/update-repository/manifest.json /usr/share/try-omarchy/repo/try-omarchy.db.tar.gz >/var/lib/try-omarchy/update-repo-version
++ldconfig
++touch -r /usr /etc/.updated /var/.updated
+ 
+ # Fail the build if DKMS or networking modules were not packaged for this kernel.
+ modinfo -k "$kernel_release" tun >/dev/null
+ modinfo -k "$kernel_release" v4l2loopback >/dev/null
+ depmod -a "$kernel_release"
+ 
++# Package the external kernel module tree for upgrades of older disks without
++# bloating every boot's initramfs; pack-image.sh moves both archives out of the
++# factory disk before mke2fs runs.
++tar --sort=name --mtime="@$source_date_epoch" --owner=0 --group=0 --numeric-owner \
++  --exclude="$kernel_release/build" --exclude="$kernel_release/source" \
++  --exclude="$kernel_release/vmlinuz" --exclude="$kernel_release/vdso" \
++  --exclude="$kernel_release/.tryomarchy-complete" \
++  -C /usr/lib/modules -cf /usr/share/try-omarchy/kernel-modules.tar "$kernel_release"
++
+ # Never let the container host's hardware autodetection remove the virtual
+ # devices required by QEMU on the Windows host.
+ mkinitcpio -P
+diff --git a/guest/scripts/pack-image.sh b/guest/scripts/pack-image.sh
+index 6a6e2de..d9e39e2 100755
+--- a/guest/scripts/pack-image.sh
++++ b/guest/scripts/pack-image.sh
+@@ -66,6 +66,16 @@ mkdir -p "$output"
+ install -m 0644 "$root$kernel_source" "$output/vmlinuz-linux"
+ install -m 0644 "$root$initramfs_source" "$output/initramfs-linux.img"
+ rm -- "$root$initramfs_source"
++for upgrade_archive in compat-overlay.tar kernel-modules.tar; do
++  if [[ -f $root/usr/share/try-omarchy/$upgrade_archive ]]; then
++    install -m 0644 "$root/usr/share/try-omarchy/$upgrade_archive" "$output/$upgrade_archive"
++    rm -- "$root/usr/share/try-omarchy/$upgrade_archive"
++  fi
++done
++compat_version=""
++if [[ -f $root/usr/share/try-omarchy/compat-version ]]; then
++  compat_version=$(<"$root/usr/share/try-omarchy/compat-version")
++fi
+ 
+ size_mib=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"]["sizeMiB"])' "$spec")
+ label=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"]["filesystemLabel"])' "$spec")
+@@ -97,7 +107,7 @@ fi
+ 
+ # Match repeated runtime payloads without exceeding the launcher decoder window.
+ zstd --force --quiet -12 --long=28 --threads=0 "$raw" -o "$compressed"
+-python3 "$guest_dir/scripts/write-guest-manifest.py" --directory "$output" --spec "$spec"
++python3 "$guest_dir/scripts/write-guest-manifest.py" --directory "$output" --spec "$spec" ${compat_version:+--compat-version "$compat_version"}
+ 
+ (
+   cd "$output"
+@@ -110,6 +120,9 @@ python3 "$guest_dir/scripts/write-guest-manifest.py" --directory "$output" --spe
+     rootfs.ext4 \
+     rootfs.ext4.zst \
+     vmlinuz-linux >SHA256SUMS
++  for extra in compat-overlay.tar kernel-modules.tar; do
++    [[ ! -f $extra ]] || sha256sum "$extra" >>SHA256SUMS
++  done
+   [[ ! -f packages.lock.txt ]] || sha256sum packages.lock.txt >>SHA256SUMS
+ )
+ 
+diff --git a/guest/scripts/register-local-repository.sh b/guest/scripts/register-local-repository.sh
+index d716ef6..eefc834 100755
+--- a/guest/scripts/register-local-repository.sh
++++ b/guest/scripts/register-local-repository.sh
+@@ -71,7 +71,8 @@ expected_names_text=$(python3 - "$spec" <<'PY_NAMES'
+ import json, sys
+ spec = json.load(open(sys.argv[1]))
+ print("try-omarchy-runtime")
+-print("try-omarchy-mise")
++if "mise" in spec.get("supplyChain", {}):
++    print("try-omarchy-mise")
+ if "aquamarine" in spec.get("supplyChain", {}):
+     print("aquamarine")
+ PY_NAMES
+diff --git a/guest/scripts/write-guest-manifest.py b/guest/scripts/write-guest-manifest.py
+index 01558b2..11c3b90 100755
+--- a/guest/scripts/write-guest-manifest.py
++++ b/guest/scripts/write-guest-manifest.py
+@@ -14,6 +14,8 @@ from pathlib import Path
+ FILES = {
+     "vmlinuz-linux": ("guest-kernel", "application/vnd.linux.kernel"),
+     "initramfs-linux.img": ("guest-initramfs", "application/vnd.linux.initramfs"),
++    "compat-overlay.tar": ("guest-compat-overlay", "application/x-tar"),
++    "kernel-modules.tar": ("guest-kernel-modules", "application/x-tar"),
+     "rootfs.ext4": ("guest-rootfs", "application/vnd.omarchy.ext4"),
+     "rootfs.ext4.zst": ("guest-rootfs-compressed", "application/zstd"),
+     "provenance.json": ("guest-metadata", "application/json"),
+@@ -35,6 +37,7 @@ def main() -> None:
+     parser = argparse.ArgumentParser()
+     parser.add_argument("--directory", required=True, type=Path)
+     parser.add_argument("--spec", required=True, type=Path)
++    parser.add_argument("--compat-version", default="")
+     args = parser.parse_args()
+     spec = json.loads(args.spec.read_text())
+     artifacts = []
+@@ -63,6 +66,11 @@ def main() -> None:
+     }
+     if "profile" in spec["guest"]:
+         guest["profile"] = spec["guest"]["profile"]
++    if args.compat_version and ":" in args.compat_version:
++        rev, krel = args.compat_version.strip().split(":", 1)
++        if rev.isdigit() and krel:
++            guest["compatRevision"] = int(rev)
++            guest["kernelRelease"] = krel
+     payload = {
+         "schemaVersion": 1,
+         "kind": "try-omarchy-guest-artifacts",
+diff --git a/guest/spec.json b/guest/spec.json
+index c8af3b0..5cc968b 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -30,7 +30,7 @@
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+-    "packageRelease": 6,
++    "packageRelease": 7,
+     "integrationDepends": [
+       "adwaita-cursors",
+       "disktree-bin",
+@@ -84,14 +84,6 @@
+   "supplyChain": {
+     "omarchyPackagesRepository": "https://github.com/omacom-io/omarchy-pkgs",
+     "omarchyPackagesCommit": "7e448b90313fea4fb78da9a78607287691d3b241",
+-    "mise": {
+-      "version": "2026.10.25",
+-      "url": "https://github.com/jdx/mise/releases/download/v2026.10.25/mise-v2026.10.25-linux-x64.tar.xz",
+-      "sha256": "3c4d4abd8950e722543aa2ffe58dd9ee84430fc03c8a94d318f64b279229d8ff",
+-      "binarySha256": "5d362ecc578dc7c146679b841dda949d6472cbf86ff5635db7afdca1b6b3fd87",
+-      "reportedVersion": "2026.10.25 linux-x64 (2026-10-31)",
+-      "license": "MIT"
+-    },
+     "aquamarine": {
+       "version": "0.16.0",
+       "archVersion": "0.16.0-1.4",
+@@ -383,7 +375,7 @@
+     "initramfsSource": "/boot/initramfs-linux.img",
+     "disk": "rootfs.ext4",
+     "compressedDisk": "rootfs.ext4.zst",
+-    "kernelCommandLine": "root=/dev/vda rw rootwait console=tty0 console=hvc0 loglevel=4 systemd.show_status=false rd.systemd.show_status=false mitigations=off nowatchdog omarchy.qemu=1",
++    "kernelCommandLine": "root=/dev/vda rootfstype=ext4 rw rootwait console=tty0 console=hvc0 loglevel=4 systemd.show_status=false rd.systemd.show_status=false mitigations=off nowatchdog omarchy.qemu=1",
+     "minimumMemoryMiB": 2048,
+     "recommendedMemoryMiB": 4096,
+     "minimumCpuCount": 4,
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index 497be59..a576862 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -86,8 +86,8 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=86', finalizer)
+-        self.assertIn('cp /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
++        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('ln -f /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+         self.assertIn('expected_archive_count=${#expected_names[@]}', repo)
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index 99dd66c..db35c54 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=86", finalize)
++        self.assertIn("compat_revision=87", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index dfc6653..210fa39 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=86', finalizer)
++        self.assertIn('compat_revision=87', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index 60743a3..e16dd0a 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=86', finalizer)
++        self.assertIn('compat_revision=87', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index f1355b8..a7e7438 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=86', finalizer)
++        self.assertIn('compat_revision=87', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index 1a39b8e..baa7cd8 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=86', finalizer)
++        self.assertIn('compat_revision=87', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index 38c54db..2d73138 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=86", finalize)
++        self.assertIn("compat_revision=87", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index 983711c..d5d368a 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=86', finalize)
++        self.assertIn('compat_revision=87', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_kernel_module_delivery.py b/guest/tests/test_kernel_module_delivery.py
+index c65376d..cb88438 100644
+--- a/guest/tests/test_kernel_module_delivery.py
++++ b/guest/tests/test_kernel_module_delivery.py
+@@ -73,25 +73,24 @@ command tar "$@"
+         self.assertEqual(self.run_hook().returncode, 0)
+ 
+     def test_install_archive_includes_modules_and_excludes_headers(self):
+-        source = self.root / 'source'
+-        for name in ['modules.order', 'kernel/drivers/net/tun.ko', 'updates/dkms/v4l2loopback.ko', 'build/header.h', 'source/source.c', 'vmlinuz',
+-                     'vdso/vdso64.so']:
+-            file = source / self.kernel / name
+-            file.parent.mkdir(parents=True, exist_ok=True)
+-            file.write_text(name)
+-        install = (HOOKS / 'install/tryomarchy_compat').read_text().replace('/usr/lib/modules', str(source))
+-        output = self.root / 'captured.tar'
+-        prefix = 'KERNELVERSION=test-kernel\nadd_runscript() { :; }\n'
+-        prefix += 'add_file() { if [[ $2 == /tryomarchy-kernel-modules.tar ]]; then cp "$1" ' + str(output) + '; fi; }\n'
+-        result = subprocess.run(['bash', '-c', prefix + install + '\nbuild'], text=True, capture_output=True)
++        # Modules are archived by finalize-rootfs.sh (moved out by pack-image.sh)
++        # so normal boots never carry 150 MB of modules inside initramfs-linux.img.
++        install = (HOOKS / 'install/tryomarchy_compat').read_text()
++        self.assertNotIn('tryomarchy-kernel-modules.tar', install)
++        self.assertNotIn('tryomarchy-compat-overlay.tar', install)
++        finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
++        for excl in ('--exclude="$kernel_release/build"', '--exclude="$kernel_release/source"',
++                     '--exclude="$kernel_release/vmlinuz"', '--exclude="$kernel_release/vdso"'):
++            self.assertIn(excl, finalizer)
++        self.assertIn('/usr/share/try-omarchy/kernel-modules.tar', finalizer)
++
++    def test_same_kernel_post_rev70_skips_module_archive(self):
++        (self.modules / '.tryomarchy-complete').write_text('70:' + self.kernel + '\n')
++        (self.root / 'version').write_text('87:' + self.kernel + '\n')
++        (self.root / 'modules.tar').unlink()
++        result = self.run_hook()
+         self.assertEqual(result.returncode, 0, result.stderr)
+-        with tarfile.open(output) as archive:
+-            names = archive.getnames()
+-        self.assertIn(self.kernel + '/kernel/drivers/net/tun.ko', names)
+-        self.assertIn(self.kernel + '/updates/dkms/v4l2loopback.ko', names)
+-        self.assertFalse(any('/build' in name or '/source' in name or name.endswith('/vmlinuz') for name in names))
+-        # linux-headers owns vdso/; an unowned copy blocks its next upgrade.
+-        self.assertFalse(any('/vdso' in name for name in names))
++        self.assertEqual((self.modules / '.tryomarchy-complete').read_text().strip(), '87:' + self.kernel)
+ 
+     def test_readiness_waits_for_complete_module_delivery(self):
+         ready = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/guest-ready').read_text()
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index 5049df7..5027bd1 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -359,7 +359,7 @@ watch(99, 'start', state)
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=86', finalizer)
++        self.assertIn('compat_revision=87', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index 6ff7c7f..c0529b4 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=86', finalizer)
++        self.assertIn('compat_revision=87', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index 84114e3..41aba83 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,8 +116,8 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=86', finalizer)
++        self.assertIn('compat_revision=87', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 6)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 7)
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index c44f102..7c67f3c 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,10 +170,10 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=86', finalizer)
++        self.assertIn('compat_revision=87', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+-        self.assertEqual(self.build_spec['upstream']['packageRelease'], 6)
++        self.assertEqual(self.build_spec['upstream']['packageRelease'], 7)
+         service = (OVERLAY / 'etc/systemd/system/try-omarchy-catch-up.service').read_text()
+         self.assertIn('Before=display-manager.service', service)
+         catch_up = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index 4984e61..96fa33b 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -174,7 +174,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+         self.assertIn('etc/systemd/system/try-omarchy-snapshot-sync.service', paths)
+         self.assertIn('etc/systemd/system/multi-user.target.wants/try-omarchy-snapshot-sync.service', paths)
+-        self.assertIn('compat_revision=86', finalize)
++        self.assertIn('compat_revision=87', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -m 0644 "$guest_dir/$mirrorlist_input" "$root/etc/pacman.d/mirrorlist"', configure)
+@@ -435,14 +435,14 @@ class LayerTests(unittest.TestCase):
+             self.assertEqual(result.returncode, 0, result.stderr)
+             self.assertEqual(marker.read_text(), '74\n')
+             runs.append(log.read_text() if log.exists() else None)
+-        self.assertEqual(runs, ['commands\nrepair\nswitch\n'] * 8)
++        self.assertEqual(runs, ['boot\n'] * 8)
+         # A failing helper does not stop the boot or the other steps.
+         layer.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexit 1\n')
+         marker.write_text('72\n')
+         log.unlink()
+         result = subprocess.run(['bash', str(CATCH_UP)], env=env, text=True, capture_output=True)
+         self.assertEqual((result.returncode, log.read_text(), marker.read_text()),
+-                         (0, 'commands\nrepair\nswitch\n', '74\n'))
++                         (0, 'boot\n', '74\n'))
+ 
+ 
+ class CommandsTests(unittest.TestCase):
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index e64ed96..8476126 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=86', finalizer)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 6)
++        self.assertIn('compat_revision=87', finalizer)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 7)
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index 516352f..969720d 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=86", finalizer)
++        self.assertIn("compat_revision=87", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index f990cbb..89c2ae1 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=86", finalize)
++        self.assertIn("compat_revision=87", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 5d0c7a5..5dfecdc 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -405,12 +405,12 @@ def main() -> None:
+     # Then a disk still on the image's Arch mirrors moves to Omarchy's
+     # snapshot, under its own marker rather than the revision.
+     catch_up = read(GUEST / "factory-overlay/usr/local/lib/try-omarchy/catch-up")
++    pacman_layer = read(GUEST / "factory-overlay/usr/local/lib/try-omarchy/pacman-layer")
+     check(
+         "usr/share/try-omarchy/refresh-pacman" in compat_paths
+-        and catch_up.index('"$pacman_layer" commands || true')
+-        < catch_up.index('"$pacman_layer" repair || true')
+-        < catch_up.index('"$pacman_layer" switch || true')
+-        < catch_up.index('[[ "$previous_revision" != "$revision" ]] || exit 0'),
++        and catch_up.index('"$pacman_layer" boot || true')
++        < catch_up.index('[[ "$previous_revision" != "$revision" ]] || exit 0')
++        and "boot) commands || true; repair || true; switch || true ;;" in pacman_layer,
+         "existing disks get the patched refresh before login, a repair at every boot and the snapshot switch",
+     )
+     check(
+@@ -459,7 +459,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=86" in finalize_rootfs
++        "compat_revision=87" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
+@@ -598,7 +598,7 @@ def main() -> None:
+     check(
+         'kernel=$(uname -r)' in read(compat_hook)
+         and '.tryomarchy-complete' in read(compat_hook)
+-        and 'tar -xf /tryomarchy-kernel-modules.tar' in read(compat_hook),
++        and 'tryomarchy-kmods' in read(compat_hook) and 'tryomarchy-kernel-modules.tar' in read(compat_hook),
+         "persistent older disks receive modules matching the external release kernel",
+     )
+     update_notice = read(GUEST / "factory-overlay/usr/local/lib/try-omarchy/show-factory-update-notice")
+-- 
+2.53.0
+

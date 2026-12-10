@@ -126,8 +126,10 @@ jobs:
           gh release upload "$RELEASE_TAG" \
             "$ARTIFACT_DIR/SHA256SUMS" \
             "$ARTIFACT_DIR/build-spec.json" \
+            "$ARTIFACT_DIR/compat-overlay.tar" \
             "$ARTIFACT_DIR/guest-manifest.json" \
             "$ARTIFACT_DIR/initramfs-linux.img" \
+            "$ARTIFACT_DIR/kernel-modules.tar" \
             "$ARTIFACT_DIR/LICENSE.omarchy" \
             "$ARTIFACT_DIR/packages.lock.txt" \
             "$ARTIFACT_DIR/provenance.json" \
@@ -330,8 +332,10 @@ jobs:
           if ($draft -ne 'true') { throw "Release $env:RELEASE_TAG is not a draft" }
           $assets = @(
             'build-spec.json',
+            'compat-overlay.tar',
             'guest-manifest.json',
             'initramfs-linux.img',
+            'kernel-modules.tar',
             'LICENSE.omarchy',
             'packages.lock.txt',
             'provenance.json',
