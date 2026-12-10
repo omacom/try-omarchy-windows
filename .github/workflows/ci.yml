@@ -212,6 +212,8 @@ jobs:
             guest-candidate/build-spec.json
             guest-candidate/initramfs-linux.img
             guest-candidate/vmlinuz-linux
+            guest-candidate/compat-overlay.tar
+            guest-candidate/kernel-modules.tar
           compression-level: 0
           retention-days: 1
           if-no-files-found: error

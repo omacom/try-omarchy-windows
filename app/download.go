@@ -300,7 +300,7 @@ func downloadAttemptContext(ctx context.Context, client *http.Client, url, dest,
 		return true, false, fmt.Errorf("partial download is %d bytes; expected %d", info.Size(), total)
 	}
 	if inlineHash != nil && info.Size() == written {
-		if hex.EncodeToString(inlineHash.Sum(nil)) != wantSum {
+		if hex.EncodeToString(inlineHash.Sum(nil)) != normalizedSHA256(wantSum) {
 			os.Remove(tmp)
 			return false, false, fmt.Errorf("checksum mismatch - the download is corrupt, try again")
 		}

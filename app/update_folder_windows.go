@@ -28,7 +28,7 @@ func installUpdateFromFolder(cfg trayLaunchConfig, owner uintptr) {
 			return
 		}
 		if msgBox(uiTextWith("update.folder.instructions", map[string]string{
-			"version": currentVersion, "files": strings.Join(append([]string{"SHA256SUMS"}, updatePayloadNames()...), "\n"),
+			"version": currentVersion, "files": strings.Join(append([]string{"SHA256SUMS"}, folderUpdateDisplayNames()...), "\n"),
 			"url": strings.Replace(pins.Release, "/releases/download/", "/releases/tag/", 1),
 		}), 1|mbIconInformation) != 1 {
 			return

@@ -65,6 +65,7 @@ func stageUpdatePayload(ctx context.Context, root, release, digest string, clien
 }
 
 func stageUpdatePayloadForInstall(ctx context.Context, dir, root, release, digest string, client *http.Client, report downloadProgress) error {
+	ensureRollbackCompatOverlay(ctx, dir, client)
 	return stagePayloadArtifactsWithKernel(ctx, root, release, digest, client, report, updatePayloadNames(), installedGuestKernelRelease(dir))
 }
 

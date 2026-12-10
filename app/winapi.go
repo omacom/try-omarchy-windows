@@ -157,12 +157,18 @@ func queryAllocatedRanges(f *os.File, total int64) ([]sparseRange, bool) {
 				ranges = append(ranges, sparseRange{offset: out[i].fileOffset, length: out[i].length})
 			}
 		}
-		if !more || count == 0 {
+		if !more {
 			break
+		}
+		if count == 0 {
+			return nil, false
 		}
 		last := out[count-1]
 		next := last.fileOffset + last.length
-		if next <= query.fileOffset || next >= total {
+		if next <= query.fileOffset {
+			return nil, false
+		}
+		if next >= total {
 			break
 		}
 		query.fileOffset = next

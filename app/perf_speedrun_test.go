@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -219,13 +220,15 @@ func TestExternalCompatDeliveryLifecycle(t *testing.T) {
 		t.Fatalf("missing kmods drive in QEMU args: %v", args)
 	}
 
-	// 2. Guest reports ready -> record receipt and clean up archives.
+	// 2. Guest reports ready -> record receipt and clean up kernel-modules.tar
+	// while retaining compat-overlay.tar (~16 MB) for offline rollbacks.
 	recordDiskCompatApplied(cfg)
 	cleanupGuestCompatArchives(cfg)
-	for _, name := range []string{compatOverlayArtifact, kernelModulesArtifact} {
-		if _, err := os.Stat(filepath.Join(guestDir, name)); !os.IsNotExist(err) {
-			t.Fatalf("expected %s cleaned up after ready", name)
-		}
+	if _, err := os.Stat(filepath.Join(guestDir, kernelModulesArtifact)); !os.IsNotExist(err) {
+		t.Fatalf("expected %s cleaned up after ready", kernelModulesArtifact)
+	}
+	if _, err := os.Stat(filepath.Join(guestDir, compatOverlayArtifact)); err != nil {
+		t.Fatalf("expected %s retained for offline rollback: %v", compatOverlayArtifact, err)
 	}
 
 	// 3. Warm boot on same rev + kernel attaches neither and makes no requests.
@@ -237,7 +240,21 @@ func TestExternalCompatDeliveryLifecycle(t *testing.T) {
 		t.Fatalf("warm boot should not fetch/attach compat: compat=%q kmods=%q req=%v", cfg.compatOverlayPath, cfg.kernelModulesPath, requested)
 	}
 
-	// 4. Same-kernel update (rev 87 -> 88, kernel unchanged) fetches ONLY compat-overlay.tar!
+	// 4. Offline rollback uses retained compat-overlay.tar with zero network calls.
+	requested = nil
+	if err := ensureGuestCompat(cfg, "http://127.0.0.1:1", sumsDigest, true); err != nil {
+		t.Fatalf("offline rollback ensureGuestCompat: %v", err)
+	}
+	if cfg.compatOverlayPath != filepath.Join(guestDir, compatOverlayArtifact) || cfg.kernelModulesPath != "" || len(requested) != 0 {
+		t.Fatalf("offline rollback = compat:%q kmods:%q req:%v", cfg.compatOverlayPath, cfg.kernelModulesPath, requested)
+	}
+
+	// Re-confirm applied state before testing same-kernel update.
+	recordDiskCompatApplied(cfg)
+
+	// 5. Same-kernel update (rev 87 -> 88, kernel unchanged) fetches ONLY compat-overlay.tar!
+	// Remove retained rev-87 compat-overlay.tar first so we assert the network fetch.
+	_ = os.Remove(filepath.Join(guestDir, compatOverlayArtifact))
 	sumsDigest = writeManifest(88, "7.3.6-arch1-2")
 	requested = nil
 	if err := ensureGuestCompat(cfg, server.URL, sumsDigest, false); err != nil {
@@ -250,11 +267,40 @@ func TestExternalCompatDeliveryLifecycle(t *testing.T) {
 		t.Fatalf("same-kernel update requested unexpected files: %v", requested)
 	}
 
-	// 5. optionalUpgradeArtifacts skips kernel-modules.tar when kernel matches.
+	// 6. Offline fallback (moved folder / snapshot restore with unreachable server)
+	// does not hard-fail before QEMU; it lets the guest verify on-disk state.
+	_ = os.Remove(filepath.Join(guestDir, compatOverlayArtifact))
+	_ = os.Remove(filepath.Join(guestDir, kernelModulesArtifact))
+	clearCompatApplied(vmDir)
+	if err := ensureGuestCompat(cfg, "http://127.0.0.1:1", sumsDigest, false); err != nil {
+		t.Fatalf("offline fallback ensureGuestCompat should not hard-fail: %v", err)
+	}
+	if cfg.compatOverlayPath != "" || cfg.kernelModulesPath != "" {
+		t.Fatalf("offline fallback attached unexpected archives: compat=%q kmods=%q", cfg.compatOverlayPath, cfg.kernelModulesPath)
+	}
+
+	// 7. Pre-0.18 guest manifest (no compatRevision) clears stale compat-applied.json.
+	recordDiskCompatApplied(cfg)
+	if _, err := os.Stat(filepath.Join(vmDir, compatAppliedFilename)); err != nil {
+		t.Fatalf("expected compat-applied.json before pre-0.18 switch: %v", err)
+	}
+	oldManifest := `{"schemaVersion":1,"guest":{"architecture":"x86_64"},"artifacts":[]}`
+	if err := os.WriteFile(filepath.Join(guestDir, "guest-manifest.json"), []byte(oldManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureGuestCompat(cfg, server.URL, sumsDigest, false); err != nil {
+		t.Fatalf("pre-0.18 ensureGuestCompat: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(vmDir, compatAppliedFilename)); !os.IsNotExist(err) {
+		t.Fatalf("expected stale compat-applied.json cleared on pre-0.18 manifest")
+	}
+
+	// 8. optionalUpgradeArtifacts skips kernel-modules.tar when kernel matches.
 	sums := map[string]string{
 		compatOverlayArtifact: compatSum,
 		kernelModulesArtifact: kmodsSum,
 	}
+	writeManifest(88, "7.3.6-arch1-2")
 	gotSame := optionalUpgradeArtifacts(sums, filepath.Join(guestDir, "guest-manifest.json"), "7.3.6-arch1-2")
 	if !slices.Equal(gotSame, []string{compatOverlayArtifact}) {
 		t.Fatalf("same kernel optional artifacts = %v, want [%s]", gotSame, compatOverlayArtifact)
@@ -262,5 +308,70 @@ func TestExternalCompatDeliveryLifecycle(t *testing.T) {
 	gotDiff := optionalUpgradeArtifacts(sums, filepath.Join(guestDir, "guest-manifest.json"), "7.2.15-arch1-1")
 	if !slices.Equal(gotDiff, []string{compatOverlayArtifact, kernelModulesArtifact}) {
 		t.Fatalf("different kernel optional artifacts = %v, want both", gotDiff)
+	}
+}
+
+func TestFolderUpdateRequiresCompatArchivesWhenListed(t *testing.T) {
+	configureSetupCancellation(false)
+	files := updatePayloadFixture()
+	compatData := []byte("folder-compat-overlay")
+	kmodsData := []byte("folder-kernel-modules")
+	files[compatOverlayArtifact] = compatData
+	files[kernelModulesArtifact] = kmodsData
+	files["SHA256SUMS"] = append(
+		append([]byte(nil), files["SHA256SUMS"]...),
+		[]byte(testSHA256(compatData)+"  "+compatOverlayArtifact+"\n"+testSHA256(kmodsData)+"  "+kernelModulesArtifact+"\n")...,
+	)
+	digest := testSHA256(files["SHA256SUMS"])
+	pins := pinnedPayloadUpdate{"https://example.test/release", digest, "https://example.test/release", digest}
+
+	// Missing compat-overlay.tar must be rejected before staging.
+	missingFolder, dir1 := t.TempDir(), t.TempDir()
+	for name, data := range files {
+		if name == compatOverlayArtifact {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(missingFolder, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stagePinnedPayloadFolder(context.Background(), missingFolder, dir1, updatePayloadRoot(dir1, "", false), pins); err == nil {
+		t.Fatal("expected folder missing compat-overlay.tar to be rejected")
+	}
+
+	// Complete folder copies and verifies both compat archives into payload cache.
+	fullFolder, dir2 := t.TempDir(), t.TempDir()
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(fullFolder, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root2 := updatePayloadRoot(dir2, "", false)
+	if err := stagePinnedPayloadFolder(context.Background(), fullFolder, dir2, root2, pins); err != nil {
+		t.Fatalf("complete folder import failed: %v", err)
+	}
+	for _, extra := range []string{compatOverlayArtifact, kernelModulesArtifact} {
+		if _, err := os.Stat(filepath.Join(root2, digest, extra)); err != nil {
+			t.Fatalf("expected %s staged in payload cache: %v", extra, err)
+		}
+	}
+}
+
+func TestInlineDownloadAcceptsUppercaseSHA256(t *testing.T) {
+	configureSetupCancellation(false)
+	payload := []byte("uppercase-sha256-test-payload")
+	upperSum := strings.ToUpper(testSHA256(payload))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+	dest := filepath.Join(t.TempDir(), "artifact.bin")
+	_, _, err := downloadAttemptContext(context.Background(), server.Client(), server.URL, dest, upperSum, nil, defaultDownloadOptions().idleTimeout)
+	if err != nil {
+		t.Fatalf("downloadAttemptContext with uppercase SHA256 failed: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("unexpected downloaded content: err=%v len=%d", err, len(got))
 	}
 }
