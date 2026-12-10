@@ -267,16 +267,33 @@ func TestExternalCompatDeliveryLifecycle(t *testing.T) {
 		t.Fatalf("same-kernel update requested unexpected files: %v", requested)
 	}
 
+	// 5b. Explicit older-revision pin on same kernel (rev 88 -> 87) still attaches compat-overlay.tar!
+	recordDiskCompatApplied(cfg)
+	_ = os.Remove(filepath.Join(guestDir, compatOverlayArtifact))
+	sumsDigest = writeManifest(87, "7.3.6-arch1-2")
+	requested = nil
+	if err := ensureGuestCompat(cfg, server.URL, sumsDigest, false); err != nil {
+		t.Fatalf("explicit downgrade ensureGuestCompat: %v", err)
+	}
+	if cfg.compatOverlayPath == "" || cfg.kernelModulesPath != "" || cfg.compatArchiveMissing {
+		t.Fatalf("explicit downgrade should attach compat only: compat=%q kmods=%q missing=%v", cfg.compatOverlayPath, cfg.kernelModulesPath, cfg.compatArchiveMissing)
+	}
+	if !slices.Equal(requested, []string{compatOverlayArtifact}) {
+		t.Fatalf("explicit downgrade requested unexpected files: %v", requested)
+	}
+	sumsDigest = writeManifest(88, "7.3.6-arch1-2")
+
 	// 6. Offline fallback (moved folder / snapshot restore with unreachable server)
-	// does not hard-fail before QEMU; it lets the guest verify on-disk state.
+	// does not hard-fail before QEMU, and flags compatArchiveMissing so confirmation
+	// is deferred until the missing archive is actually applied.
 	_ = os.Remove(filepath.Join(guestDir, compatOverlayArtifact))
 	_ = os.Remove(filepath.Join(guestDir, kernelModulesArtifact))
 	clearCompatApplied(vmDir)
 	if err := ensureGuestCompat(cfg, "http://127.0.0.1:1", sumsDigest, false); err != nil {
 		t.Fatalf("offline fallback ensureGuestCompat should not hard-fail: %v", err)
 	}
-	if cfg.compatOverlayPath != "" || cfg.kernelModulesPath != "" {
-		t.Fatalf("offline fallback attached unexpected archives: compat=%q kmods=%q", cfg.compatOverlayPath, cfg.kernelModulesPath)
+	if cfg.compatOverlayPath != "" || cfg.kernelModulesPath != "" || !cfg.compatArchiveMissing {
+		t.Fatalf("offline fallback = compat:%q kmods:%q missing:%v", cfg.compatOverlayPath, cfg.kernelModulesPath, cfg.compatArchiveMissing)
 	}
 
 	// 7. Pre-0.18 guest manifest (no compatRevision) clears stale compat-applied.json.

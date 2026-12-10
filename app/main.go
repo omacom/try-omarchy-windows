@@ -52,6 +52,7 @@ type config struct {
 	guestDir, vmDir, disk       string
 	compatOverlayPath           string
 	kernelModulesPath           string
+	compatArchiveMissing        bool
 	qmpDir                      string
 	followHostTimeZone          bool
 	diskFormat                  string
@@ -1536,13 +1537,17 @@ func watch(cfg *config, qmp *qmpConn, exited <-chan error, runID string) bool {
 			if cfg.useGpu {
 				recordGPURuntimeReport(cfg.dir, cfg.vmDir)
 			}
-			pendingPayload, _ := readPayloadUpdateState(cfg.dir)
-			commitLauncherUpdate(cfg.dir)
-			commitPayloadUpdates(cfg.dir)
-			recordDiskCompatApplied(cfg)
-			commitCheckpointBoot(cfg.dir)
-			if pendingPayload != nil {
-				pruneCommittedUpdatePayloads(cfg)
+			if cfg.compatArchiveMissing {
+				logf("guest compatibility: deferring update confirmation until missing upgrade archive is applied")
+			} else {
+				pendingPayload, _ := readPayloadUpdateState(cfg.dir)
+				commitLauncherUpdate(cfg.dir)
+				commitPayloadUpdates(cfg.dir)
+				recordDiskCompatApplied(cfg)
+				commitCheckpointBoot(cfg.dir)
+				if pendingPayload != nil {
+					pruneCommittedUpdatePayloads(cfg)
+				}
 			}
 			startReadyUpdateCheck()
 			gpuRecordPending, blankOffered = cfg.useGpu, false

@@ -119,7 +119,7 @@ func cleanupGuestCompatArchives(cfg *config) {
 		return
 	}
 	applied := readCompatApplied(cfg.vmDir, id)
-	if applied.CompatRevision >= info.CompatRevision && applied.KernelRelease == info.KernelRelease {
+	if applied.CompatRevision == info.CompatRevision && applied.KernelRelease == info.KernelRelease {
 		// Keep compat-overlay.tar (~16 MB) in guest/ so guest.previous/ retains
 		// it for offline rollbacks; remove the large kernel-modules.tar (~155 MB)
 		// once applied because older kernel module trees remain on disk.
@@ -169,6 +169,7 @@ func ensureRollbackCompatOverlay(ctx context.Context, dir string, client *http.C
 func ensureGuestCompat(cfg *config, release, sumsSHA256 string, rolledBack bool) error {
 	cfg.compatOverlayPath = ""
 	cfg.kernelModulesPath = ""
+	cfg.compatArchiveMissing = false
 	info, err := readGuestCompatInfo(filepath.Join(cfg.guestDir, "guest-manifest.json"))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -189,7 +190,7 @@ func ensureGuestCompat(cfg *config, release, sumsSHA256 string, rolledBack bool)
 	if !rolledBack {
 		applied = readCompatApplied(cfg.vmDir, id)
 	}
-	needCompat := rolledBack || applied.CompatRevision < info.CompatRevision || applied.KernelRelease != info.KernelRelease
+	needCompat := rolledBack || applied.CompatRevision != info.CompatRevision || applied.KernelRelease != info.KernelRelease
 	needKmods := rolledBack || applied.KernelRelease != info.KernelRelease
 	if !needCompat && !needKmods {
 		_ = removeCachedFile(filepath.Join(cfg.guestDir, kernelModulesArtifact))
@@ -199,6 +200,7 @@ func ensureGuestCompat(cfg *config, release, sumsSHA256 string, rolledBack bool)
 	_, sums, err := resolveGuestManifest(cfg, client, release, sumsSHA256, !rolledBack)
 	if err != nil {
 		if rolledBack || factoryUnavailable(err) {
+			cfg.compatArchiveMissing = true
 			logf("guest compatibility: manifest unavailable offline (%v); booting to verify on-disk state", err)
 			return nil
 		}
@@ -232,12 +234,14 @@ func ensureGuestCompat(cfg *config, release, sumsSHA256 string, rolledBack bool)
 			}
 		}
 		if rolledBack {
+			cfg.compatArchiveMissing = true
 			logf("guest compatibility: rollback has no local %s; booting with on-disk state", name)
 			return "", nil
 		}
 		status := uiText("status.preparing_image_update")
 		if err := ensureVerifiedDownload(client, normalizedRelease(release)+"/"+name, dest, sum, status, ui); err != nil {
 			if factoryUnavailable(err) {
+				cfg.compatArchiveMissing = true
 				logf("guest compatibility: %s unavailable offline (%v); booting to verify on-disk state", name, err)
 				return "", nil
 			}

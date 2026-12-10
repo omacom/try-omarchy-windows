@@ -36,6 +36,7 @@ type config struct {
 	guestDir, vmDir, disk       string
 	compatOverlayPath           string
 	kernelModulesPath           string
+	compatArchiveMissing        bool
 	qmpDir                      string
 	followHostTimeZone          bool
 	diskFormat                  string

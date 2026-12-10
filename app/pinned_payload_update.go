@@ -54,8 +54,10 @@ func stagePinnedPayloadUpdate(ctx context.Context, client *http.Client, dir, roo
 	if failedUpdateVersion(dir) == currentVersion {
 		return nil
 	}
+	ensureRollbackCompatOverlay(ctx, dir, client)
+	installedKernel := installedGuestKernelRelease(dir)
 	for _, pin := range pins.artifacts() {
-		if err := stagePayloadArtifacts(ctx, root, pin.release, pin.digest, client, nil, pin.names); err != nil {
+		if err := stagePayloadArtifactsWithKernel(ctx, root, pin.release, pin.digest, client, nil, pin.names, installedKernel); err != nil {
 			return err
 		}
 	}
