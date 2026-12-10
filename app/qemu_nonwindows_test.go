@@ -34,6 +34,8 @@ type config struct {
 	localPayloadSHA256          string
 	localRuntimePayloadSHA256   string
 	guestDir, vmDir, disk       string
+	compatOverlayPath           string
+	kernelModulesPath           string
 	qmpDir                      string
 	followHostTimeZone          bool
 	diskFormat                  string
@@ -72,6 +74,15 @@ func logf(string, ...any)                            {}
 func setSparse(*os.File) error                       { return nil }
 func displayDriverIdentity() string                  { return "" }
 func punchHole(*os.File, int64, int64) error         { return nil }
+func curtainActive() bool                            { return false }
+func wakeTitleEnforcer()                             {}
+func diskIdentity(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s:%d:%d", filepath.Clean(path), info.Size(), info.ModTime().UnixNano()), nil
+}
 func sparseCopy(dst, src *os.File, total int64, ui *progressUI) error {
 	_, err := io.Copy(dst, src)
 	return err

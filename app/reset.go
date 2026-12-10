@@ -59,6 +59,7 @@ func resetStandardDisk(cfg *config, expandedMiB int64) (string, error) {
 		_ = os.Remove(retained)
 		return "", err
 	}
+	recordDiskCompatApplied(cfg)
 	return old, nil
 }
 

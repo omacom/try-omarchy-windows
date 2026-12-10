@@ -61,10 +61,18 @@ func stagePortablePayload(root, release, digest string, client *http.Client, rep
 }
 
 func stageUpdatePayload(ctx context.Context, root, release, digest string, client *http.Client, report downloadProgress) error {
-	return stagePayloadArtifacts(ctx, root, release, digest, client, report, updatePayloadNames())
+	return stagePayloadArtifactsWithKernel(ctx, root, release, digest, client, report, updatePayloadNames(), "")
+}
+
+func stageUpdatePayloadForInstall(ctx context.Context, dir, root, release, digest string, client *http.Client, report downloadProgress) error {
+	return stagePayloadArtifactsWithKernel(ctx, root, release, digest, client, report, updatePayloadNames(), installedGuestKernelRelease(dir))
 }
 
 func stagePayloadArtifacts(ctx context.Context, root, release, digest string, client *http.Client, report downloadProgress, names []string) error {
+	return stagePayloadArtifactsWithKernel(ctx, root, release, digest, client, report, names, "")
+}
+
+func stagePayloadArtifactsWithKernel(ctx context.Context, root, release, digest string, client *http.Client, report downloadProgress, names []string, installedKernel string) error {
 	digest = normalizedSHA256(digest)
 	if !validSHA256(digest) {
 		return fmt.Errorf("invalid update payload identity")
@@ -126,20 +134,25 @@ func stagePayloadArtifacts(ctx context.Context, root, release, digest string, cl
 	}
 	// This small authenticated file gives the rootfs sizes before the large transfer.
 	sizes := map[string]int64{}
+	effectiveNames := append([]string(nil), names...)
 	for _, name := range names {
 		if name == "guest-manifest.json" {
 			if err := ensure(name, sums[name]); err != nil {
 				return err
 			}
-			sizes, err = readGuestArtifactSizes(filepath.Join(stage, name), sums)
+			manifestPath := filepath.Join(stage, name)
+			sizes, err = readGuestArtifactSizes(manifestPath, sums)
 			if err != nil {
 				_ = os.RemoveAll(stage)
 				return err
 			}
+			for _, extra := range optionalUpgradeArtifacts(sums, manifestPath, installedKernel) {
+				effectiveNames = append(effectiveNames, extra)
+			}
 		}
 	}
 	required := diskSpaceReserve
-	for _, name := range names {
+	for _, name := range effectiveNames {
 		if name == "guest-manifest.json" {
 			continue
 		}
@@ -155,7 +168,7 @@ func stagePayloadArtifacts(ctx context.Context, root, release, digest string, cl
 	if err := requireDiskSpace(stage, required); err != nil {
 		return err
 	}
-	for _, name := range names {
+	for _, name := range effectiveNames {
 		if err := ctx.Err(); err != nil {
 			return err
 		}

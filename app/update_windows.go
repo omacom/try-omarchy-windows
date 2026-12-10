@@ -342,11 +342,21 @@ func pruneCommittedUpdatePayloads(cfg *config) {
 	if !ok {
 		return
 	}
-	_, previous, _ := installReceiptIdentity(filepath.Join(cfg.dir, "guest.previous"))
-	_, runtimeActive, _ := runtimeReceiptIdentity(filepath.Join(cfg.dir, "runtime"))
-	_, runtimePrevious, _ := runtimeReceiptIdentity(filepath.Join(cfg.dir, "runtime.previous"))
-	if err := pruneUpdatePayloads(updatePayloadRoot(cfg.dir, cfg.payloadDir, cfg.portable), active, previous, runtimeActive, runtimePrevious); err != nil {
-		logf("pruning superseded update payloads: %v", err)
+	root := updatePayloadRoot(cfg.dir, cfg.payloadDir, cfg.portable)
+	if cfg.portable {
+		_, previous, _ := installReceiptIdentity(filepath.Join(cfg.dir, "guest.previous"))
+		_, runtimeActive, _ := runtimeReceiptIdentity(filepath.Join(cfg.dir, "runtime"))
+		_, runtimePrevious, _ := runtimeReceiptIdentity(filepath.Join(cfg.dir, "runtime.previous"))
+		if err := pruneUpdatePayloads(root, active, previous, runtimeActive, runtimePrevious); err != nil {
+			logf("pruning superseded update payloads: %v", err)
+		}
+	} else {
+		// Standard installs keep their active files in guest/ and runtime/ and
+		// rollback copies in guest.previous/ and runtime.previous/, so the
+		// staging cache under updates/payloads can be reclaimed once committed.
+		if err := pruneUpdatePayloads(root, "", ""); err != nil {
+			logf("pruning committed update payloads: %v", err)
+		}
 	}
 	// Payload-only updates use the same ready marker but need no launcher helper.
 	if data, err := os.ReadFile(filepath.Join(launcherUpdateDir(cfg.dir), stagedUpdateFilename)); err == nil && string(data) == currentVersion {

@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"os"
@@ -260,7 +263,13 @@ func downloadAttemptContext(ctx context.Context, client *http.Client, url, dest,
 	if progress != nil {
 		progress(downloadPhaseTransfer, offset, total)
 	}
-	written, retry, copyErr := copyDownloadBodyContext(ctx, resp.Body, f, offset, total, progress, idleTimeout)
+	var inlineHash hash.Hash
+	dst := io.Writer(f)
+	if !appendPart {
+		inlineHash = sha256.New()
+		dst = io.MultiWriter(f, inlineHash)
+	}
+	written, retry, copyErr := copyDownloadBodyContext(ctx, resp.Body, dst, offset, total, progress, idleTimeout)
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if syncErr != nil {
@@ -289,6 +298,16 @@ func downloadAttemptContext(ctx context.Context, client *http.Client, url, dest,
 			}
 		}
 		return true, false, fmt.Errorf("partial download is %d bytes; expected %d", info.Size(), total)
+	}
+	if inlineHash != nil && info.Size() == written {
+		if hex.EncodeToString(inlineHash.Sum(nil)) != wantSum {
+			os.Remove(tmp)
+			return false, false, fmt.Errorf("checksum mismatch - the download is corrupt, try again")
+		}
+		if err := renameDownloadedPart(tmp, dest, os.Rename, retryableRenameError, func(d time.Duration) error { return sleepWithContext(ctx, d) }); err != nil {
+			return false, false, err
+		}
+		return false, false, nil
 	}
 	ok, err := verifyAndCommitPartContext(ctx, tmp, dest, wantSum, progress)
 	if err != nil {

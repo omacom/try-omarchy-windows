@@ -82,6 +82,7 @@ func resetPortableDisk(cfg *config, expandedBytes int64) error {
 		_ = os.Remove(retained) // Only remove an empty folder after successful rollback.
 		return fmt.Errorf("portable reset failed; retained files, if any, are in %s: %w", retained, err)
 	}
+	recordDiskCompatApplied(cfg)
 	logf("previous portable disk retained in %s", retained)
 	return nil
 }

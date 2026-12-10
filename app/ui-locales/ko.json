@@ -328,7 +328,6 @@
   "status.checking_cached_system": "캐시된 Omarchy 시스템을 확인하는 중...",
   "status.checking_portable_system": "휴대용 Omarchy 시스템을 확인하는 중...",
   "status.unpacking_system": "Omarchy 시스템 압축을 푸는 중...",
-  "status.checking_unpacked_system": "압축을 푼 Omarchy 시스템을 확인하는 중...",
   "status.ready_starting": "준비 완료 - Omarchy를 시작하는 중...",
   "status.checking_cached_file": "캐시된 {file} 확인 중...",
   "status.checking_downloaded_file": "다운로드한 {file} 확인 중...",

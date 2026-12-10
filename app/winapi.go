@@ -3,8 +3,6 @@
 package main
 
 import (
-	"bytes"
-	"io"
 	"os"
 	"runtime"
 	"slices"
@@ -71,10 +69,12 @@ const (
 	cfUnicodetext    = 13
 	cfDib            = 8
 	cfDibV5          = 17
-	gmemMoveable     = 2
-	fsctlSetSparse   = 0x900C4
-	fsctlSetZeroData = 0x980C8
-	maxTitle         = 256
+	gmemMoveable              = 2
+	fsctlSetSparse            = 0x900C4
+	fsctlSetZeroData          = 0x980C8
+	fsctlQueryAllocatedRanges = 0x940CF
+	errorMoreData             = syscall.Errno(234)
+	maxTitle                  = 256
 )
 
 type msgStruct struct {
@@ -123,38 +123,63 @@ func setSparse(f *os.File) error {
 	return nil
 }
 
-// sparseCopy skips all-zero 1 MiB blocks (the file is already marked sparse,
-// so seeking past them leaves holes and the factory image lands at its real
-// data size instead of a full 6 GiB).
-func sparseCopy(dst *os.File, src *os.File, total int64, ui *progressUI) error {
-	buf := make([]byte, 1<<20)
-	zero := make([]byte, 1<<20)
-	var off int64
-	for {
-		if err := checkSetupCancelled(); err != nil {
-			return err
-		}
-		n, err := io.ReadFull(src, buf)
-		if n > 0 {
-			if bytes.Equal(buf[:n], zero[:n]) {
-				off += int64(n)
-			} else {
-				if _, werr := dst.WriteAt(buf[:n], off); werr != nil {
-					return werr
-				}
-				off += int64(n)
-			}
-			if ui != nil {
-				ui.setProgress(off, total)
-			}
-		}
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return dst.Truncate(off)
-		}
-		if err != nil {
-			return err
-		}
+func queryAllocatedRanges(f *os.File, total int64) ([]sparseRange, bool) {
+	if total <= 0 {
+		return nil, true
 	}
+	type fileAllocatedRangeBuffer struct {
+		fileOffset int64
+		length     int64
+	}
+	const entrySize = int(unsafe.Sizeof(fileAllocatedRangeBuffer{}))
+	var out [256]fileAllocatedRangeBuffer
+	var ranges []sparseRange
+	query := fileAllocatedRangeBuffer{fileOffset: 0, length: total}
+	for query.length > 0 {
+		var returned uint32
+		r, _, err := procDeviceIoControl.Call(
+			f.Fd(),
+			fsctlQueryAllocatedRanges,
+			uintptr(unsafe.Pointer(&query)),
+			uintptr(unsafe.Sizeof(query)),
+			uintptr(unsafe.Pointer(&out[0])),
+			uintptr(len(out)*entrySize),
+			uintptr(unsafe.Pointer(&returned)),
+			0,
+		)
+		more := r == 0 && err == errorMoreData
+		if r == 0 && !more {
+			return nil, false
+		}
+		count := int(returned) / entrySize
+		for i := range count {
+			if out[i].length > 0 {
+				ranges = append(ranges, sparseRange{offset: out[i].fileOffset, length: out[i].length})
+			}
+		}
+		if !more || count == 0 {
+			break
+		}
+		last := out[count-1]
+		next := last.fileOffset + last.length
+		if next <= query.fileOffset || next >= total {
+			break
+		}
+		query.fileOffset = next
+		query.length = total - next
+	}
+	return ranges, true
+}
+
+// sparseCopy copies src to dst while skipping sparse holes via
+// FSCTL_QUERY_ALLOCATED_RANGES and coalesced 64 KiB zero-skipping with
+// overlapped read/write I/O.
+func sparseCopy(dst *os.File, src *os.File, total int64, ui *progressUI) error {
+	ranges, ok := queryAllocatedRanges(src, total)
+	if !ok {
+		ranges = []sparseRange{{offset: 0, length: total}}
+	}
+	return sparseCopyRanges(dst, src, total, ranges, ui)
 }
 
 // screenSize returns the primary screen bounds (fullscreen) or the desktop

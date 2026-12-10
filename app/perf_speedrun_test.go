@@ -1,0 +1,266 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+func TestDecompressInlineSHA256AndSparseBlocks(t *testing.T) {
+	configureSetupCancellation(false)
+	dir := t.TempDir()
+	// Build a 3 MiB payload with non-zero and all-zero 64 KiB regions.
+	raw := make([]byte, 3<<20)
+	for i := range 64 << 10 {
+		raw[i] = byte(i%251 + 1)
+	}
+	// Leave [64 KiB, 1 MiB) zero, put data at [1 MiB + 128 KiB, 1 MiB + 192 KiB),
+	// and put a tail block at the very end.
+	for i := (1 << 20) + (128 << 10); i < (1<<20)+(192<<10); i++ {
+		raw[i] = byte((i * 7) % 253)
+	}
+	for i := len(raw) - 4096; i < len(raw); i++ {
+		raw[i] = 0x5a
+	}
+	sumBytes := sha256.Sum256(raw)
+	wantSum := hex.EncodeToString(sumBytes[:])
+
+	zstPath := filepath.Join(dir, "rootfs.ext4.zst")
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed := enc.EncodeAll(raw, nil)
+	enc.Close()
+	if err := os.WriteFile(zstPath, compressed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(dir, "rootfs.ext4")
+	if err := decompress(zstPath, dest, wantSum, getUI()); err != nil {
+		t.Fatalf("decompress valid image: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("decompressed bytes differ (got %d bytes, want %d)", len(got), len(raw))
+	}
+
+	// Bad checksum must fail and leave neither dest nor .part behind.
+	badDest := filepath.Join(dir, "bad.ext4")
+	badSum := strings.Repeat("0", 64)
+	if err := decompress(zstPath, badDest, badSum, getUI()); err == nil {
+		t.Fatal("expected checksum mismatch error")
+	}
+	for _, p := range []string{badDest, badDest + ".part"} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed on mismatch", p)
+		}
+	}
+}
+
+func TestSparseCopyRangesPreservesExactBytes(t *testing.T) {
+	configureSetupCancellation(false)
+	dir := t.TempDir()
+	raw := make([]byte, (2<<20)+(32<<10))
+	for i := 0; i < 96<<10; i++ {
+		raw[i] = byte(i%199 + 1)
+	}
+	for i := 1 << 20; i < (1<<20)+(128<<10); i++ {
+		raw[i] = byte((i * 13) % 251)
+	}
+	raw[len(raw)-1] = 0xab
+
+	srcPath := filepath.Join(dir, "src.raw")
+	dstPath := filepath.Join(dir, "dst.raw")
+	if err := os.WriteFile(srcPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.Open(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := os.Create(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranges := []sparseRange{
+		{offset: 0, length: 128 << 10},
+		{offset: 1 << 20, length: 128 << 10},
+		{offset: int64(len(raw)) - 4096, length: 4096},
+	}
+	if err := sparseCopyRanges(dst, src, int64(len(raw)), ranges, getUI()); err != nil {
+		dst.Close()
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("copied bytes differ (got %d bytes, want %d)", len(got), len(raw))
+	}
+}
+
+func TestExternalCompatDeliveryLifecycle(t *testing.T) {
+	configureSetupCancellation(false)
+	dir := t.TempDir()
+	guestDir := filepath.Join(dir, "guest")
+	vmDir := filepath.Join(dir, "vm")
+	if err := os.MkdirAll(guestDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(vmDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	diskPath := filepath.Join(vmDir, "disk.raw")
+	if err := os.WriteFile(diskPath, []byte("existing-disk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	compatBytes := []byte("compat-overlay-tar-bytes")
+	kmodsBytes := []byte("kernel-modules-tar-bytes")
+	compatSum := testSHA256(compatBytes)
+	kmodsSum := testSHA256(kmodsBytes)
+
+	writeManifest := func(rev int, kernel string) string {
+		manifest := map[string]any{
+			"schemaVersion": 1,
+			"guest": map[string]any{
+				"architecture":   "x86_64",
+				"profile":        "factory",
+				"compatRevision": rev,
+				"kernelRelease":  kernel,
+			},
+			"artifacts": []map[string]any{
+				{"path": "rootfs.ext4", "bytes": 100, "sha256": testSHA256([]byte("rootfs"))},
+				{"path": "rootfs.ext4.zst", "bytes": 50, "sha256": testSHA256([]byte("zst"))},
+				{"path": compatOverlayArtifact, "bytes": len(compatBytes), "sha256": compatSum},
+				{"path": kernelModulesArtifact, "bytes": len(kmodsBytes), "sha256": kmodsSum},
+			},
+		}
+		data, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(guestDir, "guest-manifest.json"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sumsText := strings.Join([]string{
+			testSHA256([]byte("rootfs")) + "  rootfs.ext4",
+			testSHA256([]byte("zst")) + "  rootfs.ext4.zst",
+			compatSum + "  " + compatOverlayArtifact,
+			kmodsSum + "  " + kernelModulesArtifact,
+			testSHA256(data) + "  guest-manifest.json",
+		}, "\n") + "\n"
+		if err := os.WriteFile(filepath.Join(guestDir, "SHA256SUMS"), []byte(sumsText), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return testSHA256([]byte(sumsText))
+	}
+
+	requested := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		requested = append(requested, name)
+		switch name {
+		case compatOverlayArtifact:
+			_, _ = w.Write(compatBytes)
+		case kernelModulesArtifact:
+			_, _ = w.Write(kmodsBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	sumsDigest := writeManifest(87, "7.3.6-arch1-2")
+	cfg := &config{
+		dir:        dir,
+		guestDir:   guestDir,
+		vmDir:      vmDir,
+		disk:       diskPath,
+		diskFormat: "raw",
+		memMiB:     4096,
+		cpus:       4,
+		audio:      "none",
+	}
+
+	// 1. Existing disk with no compat receipt needs both compat and kmods.
+	if err := ensureGuestCompat(cfg, server.URL, sumsDigest, false); err != nil {
+		t.Fatalf("upgrade ensureGuestCompat: %v", err)
+	}
+	if cfg.compatOverlayPath == "" || cfg.kernelModulesPath == "" {
+		t.Fatalf("expected both archives attached, got compat=%q kmods=%q", cfg.compatOverlayPath, cfg.kernelModulesPath)
+	}
+	args := buildQemuArgs(cfg, "root=/dev/vda")
+	if !slices.Contains(args, "id=compat0,file="+cfg.compatOverlayPath+",format=raw,readonly=on,if=none") ||
+		!slices.Contains(args, "virtio-blk-pci,drive=compat0,serial=tryomarchy-compat,addr=0x1c") {
+		t.Fatalf("missing compat drive in QEMU args: %v", args)
+	}
+	if !slices.Contains(args, "id=kmods0,file="+cfg.kernelModulesPath+",format=raw,readonly=on,if=none") ||
+		!slices.Contains(args, "virtio-blk-pci,drive=kmods0,serial=tryomarchy-kmods,addr=0x1d") {
+		t.Fatalf("missing kmods drive in QEMU args: %v", args)
+	}
+
+	// 2. Guest reports ready -> record receipt and clean up archives.
+	recordDiskCompatApplied(cfg)
+	cleanupGuestCompatArchives(cfg)
+	for _, name := range []string{compatOverlayArtifact, kernelModulesArtifact} {
+		if _, err := os.Stat(filepath.Join(guestDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s cleaned up after ready", name)
+		}
+	}
+
+	// 3. Warm boot on same rev + kernel attaches neither and makes no requests.
+	requested = nil
+	if err := ensureGuestCompat(cfg, server.URL, sumsDigest, false); err != nil {
+		t.Fatalf("warm ensureGuestCompat: %v", err)
+	}
+	if cfg.compatOverlayPath != "" || cfg.kernelModulesPath != "" || len(requested) != 0 {
+		t.Fatalf("warm boot should not fetch/attach compat: compat=%q kmods=%q req=%v", cfg.compatOverlayPath, cfg.kernelModulesPath, requested)
+	}
+
+	// 4. Same-kernel update (rev 87 -> 88, kernel unchanged) fetches ONLY compat-overlay.tar!
+	sumsDigest = writeManifest(88, "7.3.6-arch1-2")
+	requested = nil
+	if err := ensureGuestCompat(cfg, server.URL, sumsDigest, false); err != nil {
+		t.Fatalf("same-kernel update ensureGuestCompat: %v", err)
+	}
+	if cfg.compatOverlayPath == "" || cfg.kernelModulesPath != "" {
+		t.Fatalf("same-kernel update should attach only compat, got compat=%q kmods=%q", cfg.compatOverlayPath, cfg.kernelModulesPath)
+	}
+	if !slices.Equal(requested, []string{compatOverlayArtifact}) {
+		t.Fatalf("same-kernel update requested unexpected files: %v", requested)
+	}
+
+	// 5. optionalUpgradeArtifacts skips kernel-modules.tar when kernel matches.
+	sums := map[string]string{
+		compatOverlayArtifact: compatSum,
+		kernelModulesArtifact: kmodsSum,
+	}
+	gotSame := optionalUpgradeArtifacts(sums, filepath.Join(guestDir, "guest-manifest.json"), "7.3.6-arch1-2")
+	if !slices.Equal(gotSame, []string{compatOverlayArtifact}) {
+		t.Fatalf("same kernel optional artifacts = %v, want [%s]", gotSame, compatOverlayArtifact)
+	}
+	gotDiff := optionalUpgradeArtifacts(sums, filepath.Join(guestDir, "guest-manifest.json"), "7.2.15-arch1-1")
+	if !slices.Equal(gotDiff, []string{compatOverlayArtifact, kernelModulesArtifact}) {
+		t.Fatalf("different kernel optional artifacts = %v, want both", gotDiff)
+	}
+}

@@ -28,6 +28,15 @@ func stagePinnedPayloadFolder(ctx context.Context, folder, dir, root string, pin
 		return err
 	}
 	names := append([]string{"SHA256SUMS"}, updatePayloadNames()...)
+	if sums, err := readPortableManifest(filepath.Join(folder, "SHA256SUMS"), pins.Digest); err == nil {
+		for _, extra := range []string{compatOverlayArtifact, kernelModulesArtifact} {
+			if validSHA256(sums[extra]) {
+				if info, statErr := os.Lstat(filepath.Join(folder, extra)); statErr == nil && info.Mode().IsRegular() {
+					names = append(names, extra)
+				}
+			}
+		}
+	}
 	var required int64 = diskSpaceReserve
 	for _, name := range names {
 		info, err := os.Lstat(filepath.Join(folder, name))

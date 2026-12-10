@@ -44,11 +44,16 @@ func guestSessionStarted() {
 // guestDesktopDrawn runs when the guest's agent says the desktop is drawn.
 // The first report in a boot counts.
 func guestDesktopDrawn() {
+	first := false
 	updateCurtainTimes(func(t *bootCurtainTimes) {
 		if t.drawn.IsZero() {
 			t.drawn = time.Now()
+			first = true
 		}
 	})
+	if first {
+		wakeTitleEnforcer()
+	}
 }
 
 func guestAgentConnected() {

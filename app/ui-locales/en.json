@@ -339,7 +339,6 @@
   "status.checking_cached_system": "Checking the cached Omarchy system...",
   "status.checking_portable_system": "Checking the portable Omarchy system...",
   "status.unpacking_system": "Unpacking the Omarchy system...",
-  "status.checking_unpacked_system": "Checking the unpacked Omarchy system...",
   "status.ready_starting": "Ready - starting Omarchy...",
   "status.checking_cached_file": "Checking cached {file}...",
   "status.checking_downloaded_file": "Checking downloaded {file}...",

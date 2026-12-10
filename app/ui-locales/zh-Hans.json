@@ -314,7 +314,6 @@
   "status.checking_cached_system": "正在检查缓存的 Omarchy 系统...",
   "status.checking_portable_system": "正在检查便携版 Omarchy 系统...",
   "status.unpacking_system": "正在解压 Omarchy 系统...",
-  "status.checking_unpacked_system": "正在检查解压后的 Omarchy 系统...",
   "status.ready_starting": "就绪 - 正在启动 Omarchy...",
   "status.checking_cached_file": "正在检查缓存的 {file}...",
   "status.checking_downloaded_file": "正在检查下载的 {file}...",
