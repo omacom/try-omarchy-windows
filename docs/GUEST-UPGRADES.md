@@ -303,6 +303,21 @@ over `/etc/pacman.d/mirrorlist` and run `sudo pacman -Syy`.
 Omarchy's stable snapshot is a single host with no fallback, as on a stable
 Omarchy install; while it is down, updates fail.
 
+Compatibility revision 88 repairs the Omarchy 4.6 privilege policies omitted
+from earlier 4.6 images (`try-omarchy-runtime` `4.6.0-1` through `4.6.0-7`).
+Before login, catch-up installs any missing `omarchy-theme-splash`,
+`omarchy-chromium-claude`, and `omarchy-sudo-no-lecture` drop-ins under
+`/etc/sudoers.d/` (validating each with `visudo` and gating the command rules on
+their installed binaries) and any missing `/usr/share/omarchy/default/polkit/*.policy`
+actions under `/usr/share/polkit-1/actions/`, leaving existing files, symlinks,
+and package-owned policies alone. That stops theme changes, Claude browser
+extension setup, and curated package installs from asking for a password before
+**Update > Omarchy** runs. Runtime `4.6.0-8` packages the same sudoers drop-ins
+(with pacman `backup` handling so identical repaired files are adopted without a
+`.pacnew` and customized local edits are preserved alongside a `.pacnew`), adds
+`/etc/tmpfiles.d/omarchy-chromium.conf`, and keeps `/usr/share/polkit-1/actions/`
+in sync through `sync-omarchy-system-files`.
+
 New users get Chrome. Existing users keep their current browser and editor.
 Chrome and Chromium both get native Wayland IME flags through **Install >
 Browser**, and the update adds the flag to existing profiles.

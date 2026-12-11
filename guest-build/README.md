@@ -69,6 +69,19 @@ minimum, `aquamarine>=0.16.0-1.3`, through the first update, which still runs
 the update command of the earlier image. See
 [GUEST-UPGRADES.md](../docs/GUEST-UPGRADES.md).
 
+Patch 0224 (compatibility revision 88, runtime `4.6.0-8`) ships the Omarchy 4.6
+sudoers drop-ins (`omarchy-theme-splash`, `omarchy-chromium-claude`,
+`omarchy-sudo-no-lecture`), `etc/tmpfiles.d/omarchy-chromium.conf`, and
+`default/polkit/*.policy` (installed to `/usr/share/polkit-1/actions/` by
+`sync-omarchy-system-files`), so theme changes, Claude browser extension setup,
+and curated package installs no longer prompt for a password (#457).
+`materialize-omarchy.sh` now fails the build if upstream `etc/sudoers.d/` adds
+a drop-in not listed in `managed_configs`. For existing Omarchy 4.6 disks,
+catch-up runs `repair-privilege-policies` once before login to install any
+missing 4.6 sudoers drop-ins and polkit actions without overwriting local edits;
+the next **Update > Omarchy** adopts the packaged sudoers rules through pacman's
+backup handling.
+
 `guest/migrations.review` records the decisions and digests for the pinned
 migration inventory. The build stops if an upstream migration has no matching
 review. The review distinguishes physical hardware and firmware, persistent

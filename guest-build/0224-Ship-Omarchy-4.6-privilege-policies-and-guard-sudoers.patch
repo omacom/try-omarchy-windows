@@ -1,0 +1,714 @@
+From 8d48c8b97d0bb4962baf7b3eb178bc55282a6cd4 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 08:09:48 -0500
+Subject: [PATCH] Ship Omarchy 4.6 privilege policies and guard sudoers
+
+---
+ .../usr/local/lib/try-omarchy/catch-up        |   7 +
+ .../lib/try-omarchy/repair-privilege-policies |  55 ++++++
+ guest/scripts/finalize-rootfs.sh              |   7 +-
+ guest/scripts/materialize-omarchy.sh          |  22 ++-
+ guest/scripts/sync-omarchy-system-files       |   1 +
+ guest/spec.json                               |   2 +-
+ guest/tests/test_aquamarine_contract.py       |   2 +-
+ guest/tests/test_battery_details.py           |   2 +-
+ guest/tests/test_clipboard_pull.py            |   2 +-
+ guest/tests/test_compositor_health.py         |   2 +-
+ guest/tests/test_desktop_drawn.py             |   2 +-
+ guest/tests/test_ghostty_gl.py                |   2 +-
+ guest/tests/test_guest_qol.py                 |   2 +-
+ guest/tests/test_kernel_headers_hold.py       |   2 +-
+ guest/tests/test_live_update.py               |   2 +-
+ guest/tests/test_native_nightlight.py         |   2 +-
+ guest/tests/test_notification_privacy.py      |   4 +-
+ guest/tests/test_privilege_policies.py        | 178 ++++++++++++++++++
+ guest/tests/test_qt612_palette.py             |   4 +-
+ guest/tests/test_refresh_pacman.py            |   2 +-
+ guest/tests/test_snapper_guest.py             |   4 +-
+ guest/tests/test_sync_omarchy_system_files.py |   9 +-
+ guest/tests/test_url_schemes.py               |   2 +-
+ guest/tests/test_windows_volume_sync.py       |   2 +-
+ guest/tests/verify-materialized.py            |  36 ++++
+ guest/tests/verify.py                         |   2 +-
+ 26 files changed, 332 insertions(+), 25 deletions(-)
+ create mode 100755 guest/factory-overlay/usr/local/lib/try-omarchy/repair-privilege-policies
+ create mode 100644 guest/tests/test_privilege_policies.py
+
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up b/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up
+index ff892dd..6b4810d 100755
+--- a/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/catch-up
+@@ -119,6 +119,13 @@ if [[ -x $palette_installer ]] && { [[ ! $previous_revision =~ ^[0-9]+$ ]] || ((
+   "$palette_installer"
+ fi
+ 
++# Install the Omarchy 4.6 sudoers drop-ins and polkit actions omitted from
++# earlier 4.6 images so existing disks stop prompting before Update > Omarchy.
++privilege_repair=${TRY_OMARCHY_PRIVILEGE_REPAIR:-/usr/local/lib/try-omarchy/repair-privilege-policies}
++if [[ -x $privilege_repair ]] && { [[ ! $previous_revision =~ ^[0-9]+$ ]] || (( previous_revision < 88 )); }; then
++  "$privilege_repair"
++fi
++
+ strip_profile_block() {
+   # Drop our appended block so the remainder can be compared with Omarchy's own file.
+   sed '/^-- BEGIN OMARCHY QEMU PROFILE$/,/^-- END OMARCHY QEMU PROFILE$/d' "$1" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
+diff --git a/guest/factory-overlay/usr/local/lib/try-omarchy/repair-privilege-policies b/guest/factory-overlay/usr/local/lib/try-omarchy/repair-privilege-policies
+new file mode 100755
+index 0000000..18c7278
+--- /dev/null
++++ b/guest/factory-overlay/usr/local/lib/try-omarchy/repair-privilege-policies
+@@ -0,0 +1,55 @@
++#!/bin/bash
++# Repair the Omarchy 4.6 sudoers drop-ins and polkit actions omitted on older
++# writable disks. Runs once from catch-up before SDDM, leaving existing files,
++# symlinks, and package-owned policies untouched.
++set -euo pipefail
++
++root=${TRY_OMARCHY_REPAIR_ROOT:-}
++sudoers_source=${TRY_OMARCHY_SUDOERS_46_DIR:-$root/usr/share/try-omarchy/sudoers-4.6}
++sudoers_dest=$root/etc/sudoers.d
++polkit_source=$root/usr/share/omarchy/default/polkit
++polkit_dest=$root/usr/share/polkit-1/actions
++
++install_sudoers_rule() {
++  local name=$1 required_cmd=${2:-}
++  local src=$sudoers_source/$name dest=$sudoers_dest/$name tmp
++  if [[ -n $required_cmd && ! -x $root$required_cmd ]]; then
++    return 0
++  fi
++  if [[ -e $dest || -L $dest ]]; then
++    return 0
++  fi
++  [[ -f $src && ! -L $src ]] || return 0
++  [[ ! -L $sudoers_dest ]] || return 0
++  visudo -cf "$src" >/dev/null
++  install -d -m 0750 "$sudoers_dest"
++  tmp=$(mktemp "$sudoers_dest/.$name.try-omarchy.XXXXXX")
++  if ! install -m 0440 -- "$src" "$tmp" || ! mv -fT -- "$tmp" "$dest"; then
++    rm -f -- "$tmp"
++    return 1
++  fi
++}
++
++install_sudoers_rule omarchy-theme-splash /usr/bin/omarchy-theme-set-splash-colors
++install_sudoers_rule omarchy-chromium-claude /usr/bin/omarchy-install-chromium-claude
++install_sudoers_rule omarchy-sudo-no-lecture
++
++if [[ -d $polkit_source && ! -L $polkit_source && ! -L $root/usr/share/polkit-1 && ! -L $polkit_dest ]]; then
++  shopt -s nullglob
++  for policy in "$polkit_source"/*.policy; do
++    [[ -f $policy && ! -L $policy ]] || continue
++    name=$(basename "$policy")
++    dest=$polkit_dest/$name
++    [[ ! -e $dest && ! -L $dest ]] || continue
++    if [[ -z $root || -n ${TRY_OMARCHY_REPAIR_CHECK_OWNED:-} ]] &&
++       pacman -Qqo -- "/usr/share/polkit-1/actions/$name" &>/dev/null; then
++      continue
++    fi
++    install -d -m 0755 "$polkit_dest"
++    tmp=$(mktemp "$polkit_dest/.$name.try-omarchy.XXXXXX")
++    if ! install -m 0644 -- "$policy" "$tmp" || ! mv -fT -- "$tmp" "$dest"; then
++      rm -f -- "$tmp"
++      exit 1
++    fi
++  done
++fi
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index 6e003f0..8a4f955 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -124,7 +124,9 @@ compat_paths=(
+   etc/systemd/system/try-omarchy-lock-pam.service
+   etc/systemd/system/multi-user.target.wants/try-omarchy-lock-pam.service
+   usr/share/try-omarchy/omarchy-theme-browser
++  usr/share/try-omarchy/sudoers-4.6
+   usr/local/lib/try-omarchy/repair-browser-policy
++  usr/local/lib/try-omarchy/repair-privilege-policies
+   etc/systemd/system/try-omarchy-browser-policy.service
+   etc/systemd/system/multi-user.target.wants/try-omarchy-browser-policy.service
+   usr/local/lib/try-omarchy/clear-stale-pacman-lock
+@@ -333,7 +335,10 @@ tar --sort=name --mtime="@$source_date_epoch" --owner=0 --group=0 --numeric-owne
+ # initramfs-linux.img into read-only upgrade archives, trims the initramfs to
+ # QEMU virtual hardware, skips the duplicate startup cover behind the boot
+ # curtain, and fast-paths unchanged boot checks.
+-compat_revision=87
++# Revision 88 delivers the Omarchy 4.6 sudoers drop-ins (theme splash, Claude
++# Chromium extension, no sudo lecture), polkit actions for curated installs,
++# Chromium tmpfiles protection, and runtime 4.6.0-8.
++compat_revision=88
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >"/usr/lib/modules/$kernel_release/.tryomarchy-complete"
+ mkdir -p /var/lib/try-omarchy
+diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
+index baa666d..05a06f2 100755
+--- a/guest/scripts/materialize-omarchy.sh
++++ b/guest/scripts/materialize-omarchy.sh
+@@ -497,12 +497,16 @@ TRY_OMARCHY_SYNC_ROOT="$root" TRY_OMARCHY_SYNC_FACTORY=1 "$root/usr/lib/try-omar
+ # user network has no captive portal).
+ managed_configs=(
+   sudoers.d/omarchy-theme-browser
++  sudoers.d/omarchy-theme-splash
+   sudoers.d/omarchy-dns
+   sudoers.d/omarchy-tzupdate
+   sudoers.d/omarchy-passwd-tries
+   sudoers.d/omarchy-locale-generate
+   sudoers.d/omarchy-sudo-timeout
++  sudoers.d/omarchy-sudo-no-lecture
++  sudoers.d/omarchy-chromium-claude
+   tmpfiles.d/omarchy-nopasswd-sudo.conf
++  tmpfiles.d/omarchy-chromium.conf
+   xdg/kitty/kitty.conf
+   mise/conf.d/omarchy.toml
+   mise/conf.d/omarchy-tools.toml
+@@ -515,6 +519,17 @@ managed_configs=(
+   systemd/user.conf.d/20-omarchy-nofile.conf
+   systemd/system.conf.d/20-omarchy-nofile.conf
+ )
++# Every upstream sudoers drop-in must be explicitly accounted for so an Omarchy
++# bump cannot silently drop a passwordless grant needed by desktop actions.
++[[ -d $source_dir/etc/sudoers.d ]] || fail "missing upstream etc/sudoers.d"
++while IFS= read -r sudoers_file; do
++  name=$(basename "$sudoers_file")
++  found=0
++  for relative in "${managed_configs[@]}"; do
++    [[ $relative != "sudoers.d/$name" ]] || { found=1; break; }
++  done
++  (( found )) || fail "unhandled upstream sudoers drop-in: etc/sudoers.d/$name"
++done < <(find "$source_dir/etc/sudoers.d" -mindepth 1 -maxdepth 1 \( -type f -o -type l \) | sort)
+ mkdir -p "$root/usr/share/try-omarchy"
+ : >"$root/usr/share/try-omarchy/runtime-config-files"
+ for relative in "${managed_configs[@]}"; do
+@@ -523,9 +538,12 @@ for relative in "${managed_configs[@]}"; do
+   install_file "$mode" "$source_dir/etc/$relative" "$root/etc/$relative"
+   printf 'etc/%s\n' "$relative" >>"$root/usr/share/try-omarchy/runtime-config-files"
+ done
+-# Existing guests receive the narrow browser repair through the compatibility
+-# overlay; leave any administrator-supplied sudoers file untouched.
++# Existing guests receive the narrow browser repair and the 4.6 privilege
++# drop-ins through the compatibility overlay; leave administrator-supplied files untouched.
+ install_file 0440 "$source_dir/etc/sudoers.d/omarchy-theme-browser" "$root/usr/share/try-omarchy/omarchy-theme-browser"
++for rule in omarchy-theme-splash omarchy-sudo-no-lecture omarchy-chromium-claude; do
++  install_file 0440 "$source_dir/etc/sudoers.d/$rule" "$root/usr/share/try-omarchy/sudoers-4.6/$rule"
++done
+ 
+ # These are package scriptlet sources used by Omarchy's own reset/refresh
+ # commands. They stay authentic without overwriting the factory image's /etc files.
+diff --git a/guest/scripts/sync-omarchy-system-files b/guest/scripts/sync-omarchy-system-files
+index b4af638..f1e7817 100755
+--- a/guest/scripts/sync-omarchy-system-files
++++ b/guest/scripts/sync-omarchy-system-files
+@@ -110,6 +110,7 @@ place_tree "$omarchy/systemd/user" /usr/lib/systemd/user 1
+ place_tree "$omarchy/systemd/user@.service.d" /usr/lib/systemd/system/user@.service.d 1
+ place_tree "$omarchy/environment.d" /usr/lib/environment.d
+ place_tree "$omarchy/xdg-terminal-exec" /usr/share/xdg-terminal-exec
++place_tree "$omarchy/polkit" /usr/share/polkit-1/actions
+ place_tree "$omarchy/systemd/zram-generator.conf.d" /usr/lib/systemd/zram-generator.conf.d
+ place "$omarchy/uwsm/env.d/10-omarchy" /usr/share/uwsm/env.d/10-omarchy || true
+ seed "$omarchy/systemd/faster-shutdown.conf" /etc/systemd/system.conf.d/10-faster-shutdown.conf "${shutdown_shipped[@]}"
+diff --git a/guest/spec.json b/guest/spec.json
+index 5cc968b..b81a368 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -30,7 +30,7 @@
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+-    "packageRelease": 7,
++    "packageRelease": 8,
+     "integrationDepends": [
+       "adwaita-cursors",
+       "disktree-bin",
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index a576862..c6a01f1 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -86,7 +86,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('compat_revision=88', finalizer)
+         self.assertIn('ln -f /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index db35c54..33c2b93 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=87", finalize)
++        self.assertIn("compat_revision=88", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index 210fa39..838b44c 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('compat_revision=88', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index e16dd0a..bba0e21 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('compat_revision=88', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index a7e7438..e4fa473 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('compat_revision=88', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index baa7cd8..a498f91 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('compat_revision=88', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index 2d73138..45430ff 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=87", finalize)
++        self.assertIn("compat_revision=88", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index d5d368a..4d2dea9 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=87', finalize)
++        self.assertIn('compat_revision=88', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index 5027bd1..d28677d 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -359,7 +359,7 @@ watch(99, 'start', state)
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('compat_revision=88', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index c0529b4..2dae10e 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('compat_revision=88', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index 41aba83..a78bf45 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,8 +116,8 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('compat_revision=88', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 7)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 8)
+diff --git a/guest/tests/test_privilege_policies.py b/guest/tests/test_privilege_policies.py
+new file mode 100644
+index 0000000..f012855
+--- /dev/null
++++ b/guest/tests/test_privilege_policies.py
+@@ -0,0 +1,178 @@
++"""Omarchy 4.6 sudoers drop-ins and polkit actions reach fresh and existing disks."""
++import json
++import os
++from pathlib import Path
++import stat
++import subprocess
++import tempfile
++import unittest
++
++GUEST = Path(__file__).resolve().parents[1]
++REPAIR = GUEST / 'factory-overlay/usr/local/lib/try-omarchy/repair-privilege-policies'
++CATCH_UP = GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up'
++FINALIZE = GUEST / 'scripts/finalize-rootfs.sh'
++MATERIALIZE = GUEST / 'scripts/materialize-omarchy.sh'
++SPEC = GUEST / 'spec.json'
++
++
++class PrivilegePoliciesTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.base = Path(self.temp.name)
++        self.root = self.base / 'root'
++        self.bin = self.base / 'bin'
++        self.bin.mkdir()
++        self.owned = self.base / 'owned'
++        self.owned.write_text('')
++        self.visudo_calls = self.base / 'visudo-calls'
++        self.visudo_calls.write_text('')
++        self.fake('visudo', 'printf "%s\\n" "$*" >>"$VISUDO_CALLS"\nexit 0')
++        self.fake('pacman', '[[ $1 == -Qqo && $2 == -- ]] || exit 2\ngrep -qxF -- "$3" "$OWNED"')
++
++        self.sudoers_src = self.root / 'usr/share/try-omarchy/sudoers-4.6'
++        self.write(self.sudoers_src / 'omarchy-theme-splash',
++                   '%wheel ALL=(root) NOPASSWD: /usr/bin/omarchy-theme-set-splash-colors [0-9a-f]\n')
++        self.write(self.sudoers_src / 'omarchy-chromium-claude',
++                   '%wheel ALL=(root) NOPASSWD: /usr/bin/omarchy-install-chromium-claude ""\n')
++        self.write(self.sudoers_src / 'omarchy-sudo-no-lecture', 'Defaults lecture=never\n')
++
++        self.polkit_src = self.root / 'usr/share/omarchy/default/polkit'
++        self.write(self.polkit_src / 'org.omarchy.pkg-add-curated.policy', '<policyconfig>curated</policyconfig>\n')
++        self.write(self.polkit_src / 'org.omarchy.setup-security-fingerprint-enroll.policy',
++                   '<policyconfig>fingerprint</policyconfig>\n')
++
++        for cmd in ('usr/bin/omarchy-theme-set-splash-colors', 'usr/bin/omarchy-install-chromium-claude'):
++            path = self.root / cmd
++            self.write(path, '#!/bin/bash\nexit 0\n')
++            path.chmod(0o755)
++
++    def write(self, path, text):
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(text)
++
++    def fake(self, name, body):
++        path = self.bin / name
++        path.write_text('#!/bin/bash\n' + body + '\n')
++        path.chmod(0o755)
++
++    def run_repair(self, check_owned=True):
++        env = dict(
++            os.environ,
++            PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
++            TRY_OMARCHY_REPAIR_ROOT=str(self.root),
++            OWNED=str(self.owned),
++            VISUDO_CALLS=str(self.visudo_calls),
++        )
++        if check_owned:
++            env['TRY_OMARCHY_REPAIR_CHECK_OWNED'] = '1'
++        return subprocess.run(['bash', str(REPAIR)], env=env, text=True, capture_output=True, timeout=30)
++
++    def test_installs_missing_4_6_sudoers_and_polkit_actions(self):
++        result = self.run_repair()
++        self.assertEqual(result.returncode, 0, result.stderr)
++        for name in ('omarchy-theme-splash', 'omarchy-chromium-claude', 'omarchy-sudo-no-lecture'):
++            dest = self.root / 'etc/sudoers.d' / name
++            self.assertTrue(dest.is_file(), name)
++            self.assertEqual(dest.read_text(), (self.sudoers_src / name).read_text())
++            self.assertEqual(dest.stat().st_mode & 0o777, 0o440)
++        self.assertEqual((self.root / 'etc/sudoers.d').stat().st_mode & 0o777, 0o750)
++        for name in ('org.omarchy.pkg-add-curated.policy',
++                     'org.omarchy.setup-security-fingerprint-enroll.policy'):
++            dest = self.root / 'usr/share/polkit-1/actions' / name
++            self.assertTrue(dest.is_file(), name)
++            self.assertEqual(dest.read_text(), (self.polkit_src / name).read_text())
++            self.assertEqual(dest.stat().st_mode & 0o777, 0o644)
++        self.assertEqual(len(self.visudo_calls.read_text().splitlines()), 3)
++
++    def test_preserves_existing_rules_symlinks_and_package_owned_policies(self):
++        custom_rule = self.root / 'etc/sudoers.d/omarchy-theme-splash'
++        self.write(custom_rule, '# local workaround\n')
++        custom_rule.chmod(0o440)
++        linked_rule = self.root / 'etc/sudoers.d/omarchy-sudo-no-lecture'
++        linked_rule.symlink_to('/elsewhere/no-lecture')
++        self.owned.write_text('/usr/share/polkit-1/actions/org.omarchy.pkg-add-curated.policy\n')
++
++        result = self.run_repair()
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertEqual(custom_rule.read_text(), '# local workaround\n')
++        self.assertTrue(linked_rule.is_symlink())
++        self.assertTrue((self.root / 'etc/sudoers.d/omarchy-chromium-claude').is_file())
++        self.assertFalse((self.root / 'usr/share/polkit-1/actions/org.omarchy.pkg-add-curated.policy').exists())
++        self.assertTrue((self.root / 'usr/share/polkit-1/actions/org.omarchy.setup-security-fingerprint-enroll.policy').is_file())
++
++    def test_skips_4_6_command_rules_and_polkit_on_pre_4_6_disk(self):
++        (self.root / 'usr/bin/omarchy-theme-set-splash-colors').unlink()
++        (self.root / 'usr/bin/omarchy-install-chromium-claude').unlink()
++        for policy in list(self.polkit_src.iterdir()):
++            policy.unlink()
++        self.polkit_src.rmdir()
++
++        result = self.run_repair()
++        self.assertEqual(result.returncode, 0, result.stderr)
++        self.assertFalse((self.root / 'etc/sudoers.d/omarchy-theme-splash').exists())
++        self.assertFalse((self.root / 'etc/sudoers.d/omarchy-chromium-claude').exists())
++        self.assertTrue((self.root / 'etc/sudoers.d/omarchy-sudo-no-lecture').is_file())
++        self.assertFalse((self.root / 'usr/share/polkit-1/actions').exists())
++
++    def test_refuses_sudoers_rule_rejected_by_visudo(self):
++        self.fake('visudo', 'exit 1')
++        result = self.run_repair()
++        self.assertNotEqual(result.returncode, 0)
++        self.assertFalse((self.root / 'etc/sudoers.d/omarchy-theme-splash').exists())
++
++    def test_catch_up_runs_privilege_repair_once_for_pre_88_disks(self):
++        state = self.base / 'state'
++        state.mkdir()
++        compat = self.base / 'compat-version'
++        compat.write_text('88:7.3.6-arch1-2\n')
++        homes = self.base / 'home'
++        homes.mkdir()
++        runs = self.base / 'repair-runs'
++        runs.write_text('')
++        stub_repair = self.base / 'stub-repair'
++        self.write(stub_repair, f'echo ran >>"{runs}"\n')
++        stub_repair.chmod(0o755)
++        env = dict(
++            os.environ,
++            TRY_OMARCHY_COMPAT_VERSION=str(compat),
++            TRY_OMARCHY_STATE_DIR=str(state),
++            TRY_OMARCHY_HOMES=str(homes),
++            TRY_OMARCHY_PRIVILEGE_REPAIR=str(stub_repair),
++            TRY_OMARCHY_PACMAN_LAYER='/nonexistent',
++            TRY_OMARCHY_GHOSTTY_GL='/nonexistent',
++            TRY_OMARCHY_QOL_INSTALLER='/nonexistent',
++            TRY_OMARCHY_BATTERY_INSTALLER='/nonexistent',
++            TRY_OMARCHY_HEADERS_HOLD='/nonexistent',
++            TRY_OMARCHY_NIGHTLIGHT_INSTALLER='/nonexistent',
++            TRY_OMARCHY_NOTIFICATIONS_INSTALLER='/nonexistent',
++            TRY_OMARCHY_PALETTE_INSTALLER='/nonexistent',
++        )
++        (state / 'catch-up-revision').write_text('87\n')
++        first = subprocess.run(['bash', str(CATCH_UP)], env=env, text=True, capture_output=True, timeout=30)
++        self.assertEqual(first.returncode, 0, first.stderr)
++        self.assertEqual(runs.read_text().splitlines(), ['ran'])
++        self.assertEqual((state / 'catch-up-revision').read_text().strip(), '88')
++
++        second = subprocess.run(['bash', str(CATCH_UP)], env=env, text=True, capture_output=True, timeout=30)
++        self.assertEqual(second.returncode, 0, second.stderr)
++        self.assertEqual(runs.read_text().splitlines(), ['ran'])
++
++    def test_packaging_and_compat_contract(self):
++        finalize = FINALIZE.read_text()
++        materialize = MATERIALIZE.read_text()
++        self.assertIn('compat_revision=88', finalize)
++        self.assertIn('usr/share/try-omarchy/sudoers-4.6', finalize)
++        self.assertIn('usr/local/lib/try-omarchy/repair-privilege-policies', finalize)
++        self.assertTrue(REPAIR.stat().st_mode & stat.S_IXUSR)
++        for entry in ('sudoers.d/omarchy-theme-splash',
++                      'sudoers.d/omarchy-sudo-no-lecture',
++                      'sudoers.d/omarchy-chromium-claude',
++                      'tmpfiles.d/omarchy-chromium.conf'):
++            self.assertIn(entry, materialize)
++        self.assertIn('unhandled upstream sudoers drop-in', materialize)
++        self.assertEqual(json.loads(SPEC.read_text())['upstream']['packageRelease'], 8)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index 7c67f3c..c2b736d 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,10 +170,10 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=87', finalizer)
++        self.assertIn('compat_revision=88', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+-        self.assertEqual(self.build_spec['upstream']['packageRelease'], 7)
++        self.assertEqual(self.build_spec['upstream']['packageRelease'], 8)
+         service = (OVERLAY / 'etc/systemd/system/try-omarchy-catch-up.service').read_text()
+         self.assertIn('Before=display-manager.service', service)
+         catch_up = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index 96fa33b..d238842 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -174,7 +174,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+         self.assertIn('etc/systemd/system/try-omarchy-snapshot-sync.service', paths)
+         self.assertIn('etc/systemd/system/multi-user.target.wants/try-omarchy-snapshot-sync.service', paths)
+-        self.assertIn('compat_revision=87', finalize)
++        self.assertIn('compat_revision=88', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -m 0644 "$guest_dir/$mirrorlist_input" "$root/etc/pacman.d/mirrorlist"', configure)
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index 8476126..c8eedc7 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=87', finalizer)
+-        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 7)
++        self.assertIn('compat_revision=88', finalizer)
++        self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 8)
+diff --git a/guest/tests/test_sync_omarchy_system_files.py b/guest/tests/test_sync_omarchy_system_files.py
+index f35b5bd..d3a4028 100644
+--- a/guest/tests/test_sync_omarchy_system_files.py
++++ b/guest/tests/test_sync_omarchy_system_files.py
+@@ -21,6 +21,7 @@ class SyncOmarchySystemFilesTests(unittest.TestCase):
+         self.write(self.default / 'systemd/user/omarchy-fcitx5.service', 'unit 4.5\n')
+         self.write(self.default / 'systemd/user/wireplumber.service.d/10-omarchy-camera-access.conf', 'drop-in\n')
+         self.write(self.default / 'systemd/user@.service.d/faster-shutdown.conf', 'shutdown\n')
++        self.write(self.default / 'polkit/org.omarchy.pkg-add-curated.policy', '<policyconfig>4.6</policyconfig>\n')
+         self.write(self.root / 'usr/lib/try-omarchy/omarchy-etc/fastfetch/config.jsonc', 'fastfetch 4.5\n')
+         # The previous release's unowned copies on an existing disk.
+         self.write(self.root / 'usr/share/fonts/omarchy/omarchy.ttf', 'font 4.0.4\n')
+@@ -70,6 +71,8 @@ class SyncOmarchySystemFilesTests(unittest.TestCase):
+         self.assertEqual(self.text('/usr/lib/systemd/user/omarchy-fcitx5.service'), 'unit 4.5\n')
+         self.assertEqual(self.text('/usr/lib/systemd/user/wireplumber.service.d/10-omarchy-camera-access.conf'),
+                          'drop-in\n')
++        self.assertEqual(self.text('/usr/share/polkit-1/actions/org.omarchy.pkg-add-curated.policy'),
++                         '<policyconfig>4.6</policyconfig>\n')
+         # Files Omarchy does not ship are left alone, and nothing is left behind.
+         self.assertEqual(self.text('/usr/lib/systemd/user/omarchy-windows-audio-bridge.service'), 'guest unit\n')
+         self.assertEqual([p for p in self.root.rglob('.*try-omarchy-new')], [])
+@@ -96,12 +99,16 @@ class SyncOmarchySystemFilesTests(unittest.TestCase):
+         self.assertEqual(self.queries.read_text(), '')
+ 
+     def test_never_replaces_a_file_another_package_owns(self):
++        self.write(self.root / 'usr/share/polkit-1/actions/org.omarchy.pkg-add-curated.policy', '<policyconfig>owned</policyconfig>\n')
+         self.owned.write_text('/usr/share/fonts/omarchy/omarchy.ttf\n'
+-                              '/usr/lib/systemd/user/omarchy-fcitx5.service\n')
++                              '/usr/lib/systemd/user/omarchy-fcitx5.service\n'
++                              '/usr/share/polkit-1/actions/org.omarchy.pkg-add-curated.policy\n')
+         result = self.run_sync()
+         self.assertEqual(result.returncode, 0, result.stderr)
+         self.assertEqual(self.text('/usr/share/fonts/omarchy/omarchy.ttf'), 'font 4.0.4\n')
+         self.assertEqual(self.text('/usr/lib/systemd/user/omarchy-fcitx5.service'), 'unit 4.0.4\n')
++        self.assertEqual(self.text('/usr/share/polkit-1/actions/org.omarchy.pkg-add-curated.policy'),
++                         '<policyconfig>owned</policyconfig>\n')
+         self.assertEqual(self.text('/usr/share/fontconfig/conf.avail/50-omarchy.conf'), 'rules 4.5\n')
+ 
+     def test_leaves_links_and_directories_in_place(self):
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index 969720d..be70a94 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=87", finalizer)
++        self.assertIn("compat_revision=88", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index 89c2ae1..18e4ea4 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=87", finalize)
++        self.assertIn("compat_revision=88", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify-materialized.py b/guest/tests/verify-materialized.py
+index c743ac1..133cfa9 100644
+--- a/guest/tests/verify-materialized.py
++++ b/guest/tests/verify-materialized.py
+@@ -726,6 +726,42 @@ console.log(JSON.stringify(segments.map(({name, resolutions, refreshes}) => ({
+                     self.assertEqual(updated.read_bytes(), origin.read_bytes())
+                     self.assertEqual((BUILT / relative).read_bytes(), origin.read_bytes())
+ 
++    def test_all_upstream_sudoers_polkit_and_chromium_tmpfiles_are_materialized(self):
++        packaged_configs = set((BUILT / "usr/share/try-omarchy/runtime-config-files").read_text().splitlines())
++        upstream_sudoers = sorted(p.name for p in (SOURCE / "etc/sudoers.d").iterdir() if p.is_file())
++        self.assertGreaterEqual(len(upstream_sudoers), 9)
++        for name in upstream_sudoers:
++            installed = BUILT / "etc/sudoers.d" / name
++            self.assertTrue(installed.is_file(), f"missing /etc/sudoers.d/{name}")
++            self.assertEqual(installed.read_bytes(), (SOURCE / "etc/sudoers.d" / name).read_bytes())
++            self.assertEqual(installed.stat().st_mode & 0o777, 0o440)
++            self.assertIn(f"etc/sudoers.d/{name}", packaged_configs)
++        self.assertIn("etc/tmpfiles.d/omarchy-chromium.conf", packaged_configs)
++        self.assertEqual(
++            (BUILT / "etc/tmpfiles.d/omarchy-chromium.conf").read_bytes(),
++            (SOURCE / "etc/tmpfiles.d/omarchy-chromium.conf").read_bytes(),
++        )
++        upstream_polkit = sorted(p.name for p in (SOURCE / "default/polkit").glob("*.policy") if p.is_file())
++        self.assertIn("org.omarchy.pkg-add-curated.policy", upstream_polkit)
++        for name in upstream_polkit:
++            installed = BUILT / "usr/share/polkit-1/actions" / name
++            self.assertTrue(installed.is_file(), f"missing /usr/share/polkit-1/actions/{name}")
++            self.assertEqual(installed.read_bytes(), (SOURCE / "default/polkit" / name).read_bytes())
++            self.assertEqual(installed.stat().st_mode & 0o777, 0o644)
++
++    def test_materialize_rejects_unhandled_upstream_sudoers_drop_in(self):
++        copied = self.scratch / "source-with-extra-sudoers"
++        shutil.copytree(SOURCE, copied, symlinks=True, ignore=shutil.ignore_patterns(".git"))
++        (copied / "etc/sudoers.d/omarchy-unhandled-test").write_text("Defaults lecture=never\n")
++        target = self.scratch / "rejected-root"
++        (target / "etc/skel/.config/nvim").mkdir(parents=True)
++        run = self.run_script(
++            GUEST / "scripts/materialize-omarchy.sh",
++            "--root", str(target), "--source", str(copied), "--skip-git-check",
++            status=1,
++        )
++        self.assertIn("unhandled upstream sudoers drop-in: etc/sudoers.d/omarchy-unhandled-test", run.stderr)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 5dfecdc..4c254a4 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -459,7 +459,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=87" in finalize_rootfs
++        "compat_revision=88" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
+-- 
+2.56.1
+
