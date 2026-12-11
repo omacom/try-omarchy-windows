@@ -1,0 +1,59 @@
+From 4922856b64dbf9eac0560dfb81f0523b94302f07 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 00:39:45 +0000
+Subject: [PATCH] Upgrade Omarchy to v4.6.1
+
+---
+ guest/packages.lock.json |  4 ++--
+ guest/spec.json          | 10 +++++-----
+ 2 files changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/guest/packages.lock.json b/guest/packages.lock.json
+index c2544ea..0d6f2ec 100644
+--- a/guest/packages.lock.json
++++ b/guest/packages.lock.json
+@@ -516,7 +516,7 @@
+     "perl-error": "0.17031-1",
+     "perl-mailtools": "2.22-3",
+     "perl-timedate": "2.35-1",
+-    "pi-coding-agent": "1.8.0-2",
++    "pi-coding-agent": "1.9.0-1",
+     "pinentry": "1.3.3-1",
+     "pipewire": "1:1.6.12-1",
+     "pipewire-alsa": "1:1.6.12-1",
+@@ -526,7 +526,7 @@
+     "pkgconf": "3.0.11-1",
+     "plain": "0.4.2-1",
+     "playerctl": "2.4.1-5",
+-    "playwright-cli": "0.1.25-1",
++    "playwright-cli": "0.1.26-1",
+     "plocate": "1.1.25-1",
+     "polkit": "128-1",
+     "poppler": "26.11.0-1",
+diff --git a/guest/spec.json b/guest/spec.json
+index 5cc968b..990c8d9 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -23,14 +23,14 @@
+   },
+   "upstream": {
+     "repository": "https://github.com/omacom/omarchy",
+-    "commit": "1b37ae97a9c2f52ed8ad156182f6b6505175d10e",
+-    "tree": "d13d094c3d222e1f18609446f40f5067be9b8d01",
+-    "treeSha256": "3deaa420f3c4c4be48d3d3a63c6c8ee283ae6677e2300f5c3033a327579ca20f",
+-    "version": "4.6.0",
++    "commit": "9cf54d3968224fa84cb3e8e8c326b62a0f6f4a6c",
++    "tree": "a0aaa6ea5e8ee6b6713694ea67df34e67936e171",
++    "treeSha256": "e7df7c324e74e57d039107a4bd2b199fea5c30f9718ae25dd2929a47f39b355e",
++    "version": "4.6.1",
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+-    "packageRelease": 7,
++    "packageRelease": 1,
+     "integrationDepends": [
+       "adwaita-cursors",
+       "disktree-bin",
+-- 
+2.56.1
+
