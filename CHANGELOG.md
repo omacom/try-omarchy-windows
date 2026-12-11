@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.18.1 - 2026-12-11
+
+- Theme changes no longer ask for a sudo password or pop a polkit prompt on
+  accounts created with your own username and password. The guest runtime now
+  ships Omarchy 4.6's `omarchy-theme-splash`, `omarchy-chromium-claude`, and
+  `omarchy-sudo-no-lecture` sudoers drop-ins, and existing 4.6 installs receive
+  them automatically before login (#457, #458).
+- Curated CLI tool and AI app installs (`omarchy-pkg-add-curated`) no longer
+  ask for a password in the local session: Omarchy's polkit actions now sync to
+  `/usr/share/polkit-1/actions/` on fresh and existing installs (#458).
+- The guest runtime now ships `etc/tmpfiles.d/omarchy-chromium.conf` to keep
+  `systemd-tmpfiles-clean` from removing active browser singleton files in
+  `/tmp`, refreshes `pi-coding-agent` (1.9.1-1) and `playwright-cli`
+  (0.1.26-1), and guards future Omarchy bumps against omitted `etc/sudoers.d/`
+  drop-ins (#458).
+
 ## v0.18.0 - 2026-12-09
 
 - First-run downloads are 366 MB smaller: the guest boot image (`initramfs-linux.img`)
