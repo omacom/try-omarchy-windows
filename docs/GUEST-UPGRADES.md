@@ -313,9 +313,10 @@ actions under `/usr/share/polkit-1/actions/`, leaving existing files, symlinks,
 and package-owned policies alone. That stops theme changes, Claude browser
 extension setup, and curated package installs from asking for a password before
 **Update > Omarchy** runs. Runtime `4.6.0-8` packages the same sudoers drop-ins
-(with pacman `backup` handling so local workarounds and repaired files adopt
-cleanly), adds `/etc/tmpfiles.d/omarchy-chromium.conf`, and keeps
-`/usr/share/polkit-1/actions/` in sync through `sync-omarchy-system-files`.
+(with pacman `backup` handling so identical repaired files are adopted without a
+`.pacnew` and customized local edits are preserved alongside a `.pacnew`), adds
+`/etc/tmpfiles.d/omarchy-chromium.conf`, and keeps `/usr/share/polkit-1/actions/`
+in sync through `sync-omarchy-system-files`.
 
 New users get Chrome. Existing users keep their current browser and editor.
 Chrome and Chromium both get native Wayland IME flags through **Install >

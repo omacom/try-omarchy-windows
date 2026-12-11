@@ -124,9 +124,11 @@ if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
     /usr/lib/systemd/zram-generator.conf.d/90-omarchy.conf
   cmp /usr/share/omarchy/default/uwsm/env.d/10-omarchy /usr/share/uwsm/env.d/10-omarchy
   if [[ $(vercmp "$CANDIDATE_RUNTIME" 4.6.0-8) -ge 0 ]]; then
-    sudo test -f /etc/sudoers.d/omarchy-theme-splash
-    sudo test -f /etc/sudoers.d/omarchy-chromium-claude
-    sudo test -f /etc/sudoers.d/omarchy-sudo-no-lecture
+    for rule in omarchy-theme-splash omarchy-chromium-claude omarchy-sudo-no-lecture; do
+      sudo test -f "/etc/sudoers.d/$rule"
+      [[ $(pacman -Qqo "/etc/sudoers.d/$rule") == try-omarchy-runtime ]]
+      sudo test ! -e "/etc/sudoers.d/$rule.pacnew"
+    done
     sudo visudo -c >/dev/null
     test -f /etc/tmpfiles.d/omarchy-chromium.conf
     cmp /usr/share/omarchy/default/polkit/org.omarchy.pkg-add-curated.policy \

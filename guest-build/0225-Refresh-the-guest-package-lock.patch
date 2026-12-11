@@ -1,0 +1,36 @@
+From 704c19901d49f5bb6045041782d89c39f4cc7e76 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:08:44 -0500
+Subject: [PATCH] Refresh the guest package lock
+
+pi-coding-agent 1.8.0-2 -> 1.9.1-1
+playwright-cli 0.1.25-1 -> 0.1.26-1
+---
+ guest/packages.lock.json | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/guest/packages.lock.json b/guest/packages.lock.json
+index c2544ea..6aa69b1 100644
+--- a/guest/packages.lock.json
++++ b/guest/packages.lock.json
+@@ -516,7 +516,7 @@
+     "perl-error": "0.17031-1",
+     "perl-mailtools": "2.22-3",
+     "perl-timedate": "2.35-1",
+-    "pi-coding-agent": "1.8.0-2",
++    "pi-coding-agent": "1.9.1-1",
+     "pinentry": "1.3.3-1",
+     "pipewire": "1:1.6.12-1",
+     "pipewire-alsa": "1:1.6.12-1",
+@@ -526,7 +526,7 @@
+     "pkgconf": "3.0.11-1",
+     "plain": "0.4.2-1",
+     "playerctl": "2.4.1-5",
+-    "playwright-cli": "0.1.25-1",
++    "playwright-cli": "0.1.26-1",
+     "plocate": "1.1.25-1",
+     "polkit": "128-1",
+     "poppler": "26.11.0-1",
+-- 
+2.56.1
+
