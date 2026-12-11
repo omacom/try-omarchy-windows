@@ -229,6 +229,29 @@ def main() -> None:
         )
         EXPECTED_FACTS["runtime-system-defaults"] = "yes"
 
+    if args.compat_revision >= 88:
+        FACT_CHECKS["privilege-policies"] = (
+            "sudo test -f /etc/sudoers.d/omarchy-theme-splash "
+            "&& sudo test -f /etc/sudoers.d/omarchy-chromium-claude "
+            "&& sudo test -f /etc/sudoers.d/omarchy-sudo-no-lecture "
+            "&& sudo visudo -c >/dev/null 2>&1 "
+            "&& test -f /etc/tmpfiles.d/omarchy-chromium.conf "
+            "&& cmp -s /usr/share/omarchy/default/polkit/org.omarchy.pkg-add-curated.policy "
+            "/usr/share/polkit-1/actions/org.omarchy.pkg-add-curated.policy "
+            "&& echo yes || echo no"
+        )
+        EXPECTED_FACTS["privilege-policies"] = "yes"
+        FACT_CHECKS["splash-theme-unprivileged"] = (
+            "sudo useradd -r -M -G wheel tryomarchy-splash-check "
+            "&& sudo -u tryomarchy-splash-check sudo -n -l -l /usr/bin/omarchy-theme-set-splash-colors 1a1b26 c0caf5 a8cd76 f7768e 2>/dev/null | grep -q '!authenticate' "
+            "&& sudo -u tryomarchy-splash-check sudo -n /usr/bin/omarchy-theme-set-splash-colors 1a1b26 c0caf5 a8cd76 f7768e >/dev/null "
+            "&& grep -qx 'background=#1a1b26' /var/lib/omarchy/login/colors "
+            "&& test -s /var/lib/omarchy/login/shutdown.png "
+            "&& sudo -u tryomarchy-splash-check sudo -n -l -l /usr/bin/omarchy-install-chromium-claude 2>/dev/null | grep -q '!authenticate' "
+            "&& echo yes || echo no; sudo userdel tryomarchy-splash-check >/dev/null 2>&1"
+        )
+        EXPECTED_FACTS["splash-theme-unprivileged"] = "yes"
+
     login_delay = args.login_delay if args.login_delay is not None else (60 if args.accel == "tcg" else 0)
     if login_delay < 0:
         parser.error("login delay must not be negative")

@@ -42,6 +42,14 @@ grep -q 'unable to lock database' /tmp/upgrade-lock-test.log
 grep -qx 'upgrade-test-owned-lock' /var/lib/pacman/db.lck
 sudo rm /var/lib/pacman/db.lck
 bash /mnt/host/aquamarine.sh before-update
+if [[ $(vercmp "$BASELINE_RUNTIME" 4.6.0) -ge 0 && $(vercmp "$CANDIDATE_RUNTIME" 4.6.0-8) -ge 0 ]]; then
+  sudo test -f /etc/sudoers.d/omarchy-theme-splash
+  sudo test -f /etc/sudoers.d/omarchy-chromium-claude
+  sudo test -f /etc/sudoers.d/omarchy-sudo-no-lecture
+  sudo visudo -c >/dev/null
+  cmp /usr/share/omarchy/default/polkit/org.omarchy.pkg-add-curated.policy \
+    /usr/share/polkit-1/actions/org.omarchy.pkg-add-curated.policy
+fi
 # Let optional reboot/orphan prompts time out without accepting them.
 GUM_CONFIRM_TIMEOUT=1s omarchy-update -y > /tmp/upgrade-packages.log 2>&1 || { cat /tmp/upgrade-packages.log; exit 1; }
 if grep -q "command failed to execute correctly" /tmp/upgrade-packages.log; then cat /tmp/upgrade-packages.log; exit 1; fi
@@ -115,6 +123,15 @@ if [[ $(vercmp "$CANDIDATE_VERSION" 4.6.0) -ge 0 ]]; then
   cmp /usr/share/omarchy/default/systemd/zram-generator.conf.d/90-omarchy.conf \
     /usr/lib/systemd/zram-generator.conf.d/90-omarchy.conf
   cmp /usr/share/omarchy/default/uwsm/env.d/10-omarchy /usr/share/uwsm/env.d/10-omarchy
+  if [[ $(vercmp "$CANDIDATE_RUNTIME" 4.6.0-8) -ge 0 ]]; then
+    sudo test -f /etc/sudoers.d/omarchy-theme-splash
+    sudo test -f /etc/sudoers.d/omarchy-chromium-claude
+    sudo test -f /etc/sudoers.d/omarchy-sudo-no-lecture
+    sudo visudo -c >/dev/null
+    test -f /etc/tmpfiles.d/omarchy-chromium.conf
+    cmp /usr/share/omarchy/default/polkit/org.omarchy.pkg-add-curated.policy \
+      /usr/share/polkit-1/actions/org.omarchy.pkg-add-curated.policy
+  fi
   if modprobe -qn ntsync; then
     [[ -c /dev/ntsync ]]
   fi
