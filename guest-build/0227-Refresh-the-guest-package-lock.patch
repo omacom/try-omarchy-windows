@@ -1,0 +1,54 @@
+From ea3b2314a01c196810058fd711922d651cb45166 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 09:36:50 -0500
+Subject: [PATCH] Refresh the guest package lock
+
+---
+ guest/packages.lock.json | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/guest/packages.lock.json b/guest/packages.lock.json
+index 6aa69b1..23974fb 100644
+--- a/guest/packages.lock.json
++++ b/guest/packages.lock.json
+@@ -126,7 +126,7 @@
+     "gnupg": "2.4.9-4",
+     "gnutls": "3.8.14-1",
+     "gobject-introspection-runtime": "1.86.0-2",
+-    "google-chrome": "159.0.8154.58-1",
++    "google-chrome": "159.0.8154.112-1",
+     "gperftools": "2.19.3-1",
+     "gpgme": "2.3.1-1",
+     "gpgmepp": "2.2.0-1",
+@@ -206,8 +206,8 @@
+     "kiconthemes": "6.32.0-1",
+     "kimageformats": "6.32.0-2",
+     "kmod": "34.4-1",
+-    "kmscon": "10.1.3-1",
+-    "kmscon-terminfo": "10.1.3-1",
++    "kmscon": "10.1.3-2",
++    "kmscon-terminfo": "10.1.3-2",
+     "krb5": "1.22.2-2",
+     "kwidgetsaddons": "6.32.0-1",
+     "l-smash": "2.14.5-4",
+@@ -516,7 +516,7 @@
+     "perl-error": "0.17031-1",
+     "perl-mailtools": "2.22-3",
+     "perl-timedate": "2.35-1",
+-    "pi-coding-agent": "1.9.1-1",
++    "pi-coding-agent": "1.10.0-1",
+     "pinentry": "1.3.3-1",
+     "pipewire": "1:1.6.12-1",
+     "pipewire-alsa": "1:1.6.12-1",
+@@ -526,7 +526,7 @@
+     "pkgconf": "3.0.11-1",
+     "plain": "0.4.2-1",
+     "playerctl": "2.4.1-5",
+-    "playwright-cli": "0.1.26-1",
++    "playwright-cli": "0.1.27-1",
+     "plocate": "1.1.25-1",
+     "polkit": "128-1",
+     "poppler": "26.11.0-1",
+-- 
+2.56.1
+
