@@ -532,3 +532,22 @@ func heldWindowsEnvironment(env []string, enabled bool) []string {
 	}
 	return result
 }
+
+const minimizeOnFocusLossEnv = "SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS"
+
+// multiDisplayEnvironment keeps SDL2 from minimizing a fullscreen guest display
+// when another guest display window takes focus (for example, All displays
+// fullscreen across multiple Windows monitors). Single-display sessions keep
+// SDL2's default focus-loss behavior.
+func multiDisplayEnvironment(env []string, multiDisplay bool) []string {
+	result := make([]string, 0, len(env)+1)
+	for _, value := range env {
+		if !strings.EqualFold(strings.SplitN(value, "=", 2)[0], minimizeOnFocusLossEnv) {
+			result = append(result, value)
+		}
+	}
+	if multiDisplay {
+		result = append(result, minimizeOnFocusLossEnv+"=0")
+	}
+	return result
+}

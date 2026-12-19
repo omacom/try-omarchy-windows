@@ -48,27 +48,27 @@ var (
 )
 
 const (
-	mbIconError      = 0x10
-	whKeyboardLL     = 13
-	wmKeydown        = 0x100
-	wmKeyup          = 0x101
-	wmSyskeydown     = 0x104
-	wmSyskeyup       = 0x105
-	vkTab            = 0x09
-	vkControl        = 0x11
-	vkMenu           = 0x12
-	vkEnd            = 0x23
-	vkG              = 0x47
-	vkLControl       = 0xA2
-	vkLMenu          = 0xA4
-	vkLwin           = 0x5B
-	vkRwin           = 0x5C
-	vkSnapshot       = 0x2C
-	qsAllinput       = 0x04FF
-	pmRemove         = 1
-	cfUnicodetext    = 13
-	cfDib            = 8
-	cfDibV5          = 17
+	mbIconError               = 0x10
+	whKeyboardLL              = 13
+	wmKeydown                 = 0x100
+	wmKeyup                   = 0x101
+	wmSyskeydown              = 0x104
+	wmSyskeyup                = 0x105
+	vkTab                     = 0x09
+	vkControl                 = 0x11
+	vkMenu                    = 0x12
+	vkEnd                     = 0x23
+	vkG                       = 0x47
+	vkLControl                = 0xA2
+	vkLMenu                   = 0xA4
+	vkLwin                    = 0x5B
+	vkRwin                    = 0x5C
+	vkSnapshot                = 0x2C
+	qsAllinput                = 0x04FF
+	pmRemove                  = 1
+	cfUnicodetext             = 13
+	cfDib                     = 8
+	cfDibV5                   = 17
 	gmemMoveable              = 2
 	fsctlSetSparse            = 0x900C4
 	fsctlSetZeroData          = 0x980C8
@@ -351,6 +351,25 @@ func enumTitleProc(hwnd, _ uintptr) uintptr {
 				first, _ := selectedHostMonitor(enumTitleFullscreenDisplay, monitors)
 				m := monitors[(first+index)%len(monitors)].Bounds
 				procSetWindowPos.Call(hwnd, 0, uintptr(m.Left), uintptr(m.Top), uintptr(m.width()), uintptr(m.height()), 0x0004|0x0010)
+				// QEMU creates secondary fullscreen windows on the primary display
+				// before we move them to their target monitor, which causes SDL2 to
+				// minimize an existing fullscreen window on that display. Once the
+				// new window is placed on its own monitor, restore any peer display
+				// SDL2 minimized.
+				if index > 0 {
+					for other, otherState := range enumTitleWindows {
+						if other == hwnd {
+							continue
+						}
+						if iconic, _, _ := procIsIconic.Call(other); iconic != 0 {
+							procShowWindow.Call(other, swRestore)
+							om := monitors[(first+otherState.index)%len(monitors)].Bounds
+							procSetWindowPos.Call(other, 0, uintptr(om.Left), uintptr(om.Top), uintptr(om.width()), uintptr(om.height()), 0x0004|0x0010)
+							growFullscreenWindow(other)
+							logf("full screen: restored display %d after display %d moved to its monitor", otherState.index+1, index+1)
+						}
+					}
+				}
 			}
 		}
 	}

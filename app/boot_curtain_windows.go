@@ -428,6 +428,9 @@ func parkFullscreenWindows() {
 	}
 	curtainMu.Unlock()
 	for _, hwnd := range hwnds {
+		if len(hwnds) > 1 {
+			restoreMinimizedWindow(hwnd)
+		}
 		growFullscreenWindow(hwnd)
 	}
 }
@@ -869,6 +872,10 @@ func liftCurtain(reason string) {
 			curtainMu.Lock()
 			delete(curtainLifting, hwnd)
 			curtainMu.Unlock()
+			continue
+		}
+		if enumTitleFullscreen && len(windows) > 1 {
+			restoreMinimizedWindow(hwnd)
 		}
 	}
 	waits := curtainWaitsForFrame.Load() && len(windows) > 0

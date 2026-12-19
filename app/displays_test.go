@@ -341,3 +341,15 @@ func TestPlanGuestDisplayOutputsAndCmdline(t *testing.T) {
 		t.Fatalf("windowed multi cmdline = %q", got)
 	}
 }
+
+func TestMultiDisplayEnvironment(t *testing.T) {
+	base := []string{"Path=example", "sdl_video_minimize_on_focus_loss=1"}
+	single := multiDisplayEnvironment(base, false)
+	if len(single) != 1 || single[0] != "Path=example" {
+		t.Fatalf("single display env = %v", single)
+	}
+	multi := multiDisplayEnvironment(base, true)
+	if len(multi) != 2 || multi[0] != "Path=example" || multi[1] != minimizeOnFocusLossEnv+"=0" {
+		t.Fatalf("multi display env = %v", multi)
+	}
+}
