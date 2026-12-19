@@ -1,10 +1,10 @@
-From a0ae05444c9674e38b2ce7f23a857a4932e9d434 Mon Sep 17 00:00:00 2001
+From bb402d70ebe49c4773573b640415fe5ac9528417 Mon Sep 17 00:00:00 2001
 From: Try Omarchy Release <actions@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 08:58:42 -0500
 Subject: [PATCH] Apply Windows HiDPI scale and multi-display layout
 
 ---
- .../usr/local/bin/omarchy-native-display-sync | 160 +++++++++++++++++-
+ .../usr/local/bin/omarchy-native-display-sync | 241 ++++++++++++++++--
  guest/scripts/finalize-rootfs.sh              |   2 +-
  guest/tests/test_aquamarine_contract.py       |   2 +-
  guest/tests/test_battery_details.py           |   2 +-
@@ -23,11 +23,11 @@ Subject: [PATCH] Apply Windows HiDPI scale and multi-display layout
  guest/tests/test_snapper_guest.py             |   2 +-
  guest/tests/test_url_schemes.py               |   2 +-
  guest/tests/test_windows_volume_sync.py       |   2 +-
- guest/tests/verify.py                         |  52 +++++-
- 20 files changed, 223 insertions(+), 25 deletions(-)
+ guest/tests/verify.py                         | 108 +++++++-
+ 20 files changed, 342 insertions(+), 43 deletions(-)
 
 diff --git a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
-index ef418d0..95ce192 100755
+index ef418d0..154ecdc 100755
 --- a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
 +++ b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
 @@ -24,14 +24,51 @@ configured_scale() {
@@ -73,7 +73,8 @@ index ef418d0..95ce192 100755
 +  python3 - "$1" "${2:-}" "${3:-}" <<'PY'
  import pathlib
  import sys
- from math import hypot
+-from math import hypot
++from math import gcd, hypot
  
  data = pathlib.Path(sys.argv[1]).read_bytes()
  configured_scale = float(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None
@@ -83,52 +84,182 @@ index ef418d0..95ce192 100755
  if (
      len(data) < 128
      or data[:8] != b"\x00\xff\xff\xff\xff\xff\xff\x00"
-@@ -91,8 +128,12 @@ def scale_for_mode(
+@@ -85,21 +122,78 @@ def modeline(
+     )
+ 
+ 
+-def scale_for_mode(
++def resolve_mode_and_scale(
++    timing_args: tuple,
+     width: int,
+     height: int,
      physical_width_mm: int,
      physical_height_mm: int,
- ) -> str:
-+    from_host = False
-     if configured_scale:
-         requested = configured_scale
-+    elif host_scale:
-+        requested = host_scale
-+        from_host = True
-     else:
-         if physical_width_mm <= 0 or physical_height_mm <= 0:
-             return "auto"
-@@ -110,13 +151,28 @@ def scale_for_mode(
-     # trigger its stale-physical-size fallback or a warning notification. The
-     # mode follows the window size, so a scale the user set can need this too.
-     requested_120 = round(requested * 120)
--    clean_120 = min(
--        (
-+    if from_host:
-+        # For host-suggested DPI scales, avoid shrinking the logical desktop
-+        # below a usable size (for example 1920x962 snapping from 1.5 to 2.0).
-+        candidates = [
+-) -> str:
++) -> tuple[str | None, str]:
++    if not configured_scale and host_scale:
++        requested_120 = round(host_scale * 120)
++        exact_near = [
 +            candidate
 +            for candidate in range(120, 481)
-+            if (width * 120) % candidate == 0
++            if abs(candidate - requested_120) <= 12
++            and (width * 120) % candidate == 0
 +            and (height * 120) % candidate == 0
 +            and (
 +                candidate == 120
-+                or (width * 120 // candidate >= 1000 and height * 120 // candidate >= 600)
++                or (
++                    width * 120 // candidate >= 1000
++                    and height * 120 // candidate >= 600
++                )
 +            )
 +        ]
-+    else:
-+        candidates = [
-             candidate
-             for candidate in range(30, 961)
-             if (width * 120) % candidate == 0
-             and (height * 120) % candidate == 0
--        ),
-+        ]
-+    clean_120 = min(
-+        candidates,
++        if exact_near:
++            best = min(exact_near, key=lambda c: (abs(c - requested_120), -c))
++            scale_str = f"{best / 120:.6f}".rstrip("0").rstrip(".")
++            return modeline(*timing_args), scale_str
++
++        # Quantize the active dimensions down by at most step-1 pixels so the
++        # requested Windows DPI scale divides both dimensions cleanly without
++        # flapping across window resizes or maximized titlebar heights.
++        step = requested_120 // gcd(requested_120, 120)
++        if step % 2:
++            step *= 2
++        qw = width - (width % step)
++        qh = height - (height % step)
++        if (
++            requested_120 > 120
++            and qw >= 64
++            and qh >= 64
++            and qw * 120 // requested_120 >= 1000
++            and qh * 120 // requested_120 >= 600
++        ):
++            adjusted = (
++                timing_args[0],
++                qw,
++                timing_args[2],
++                timing_args[3],
++                timing_args[4],
++                timing_args[5],
++                qh,
++                timing_args[7],
++                timing_args[8],
++                timing_args[9],
++                timing_args[10],
++            )
++            scale_str = f"{requested_120 / 120:.6f}".rstrip("0").rstrip(".")
++            return modeline(*adjusted), scale_str
++        return modeline(*timing_args), "1"
++
++    decoded = modeline(*timing_args)
++    if not decoded:
++        return None, ""
+     if configured_scale:
+         requested = configured_scale
+     else:
+         if physical_width_mm <= 0 or physical_height_mm <= 0:
+-            return "auto"
++            return decoded, "auto"
+ 
+         diagonal_inches = hypot(physical_width_mm, physical_height_mm) / 25.4
+         if diagonal_inches <= 0:
+-            return "auto"
++            return decoded, "auto"
+ 
+         ppi = hypot(width, height) / diagonal_inches
+         requested = 2.0 if ppi > 200 else 1.5 if ppi > 140 else 1.0
+@@ -119,7 +213,7 @@ def scale_for_mode(
+         ),
          key=lambda candidate: (abs(candidate - requested_120), -candidate),
      )
-     return f"{clean_120 / 120:.6f}".rstrip("0").rstrip(".")
-@@ -656,7 +712,10 @@ LUA
+-    return f"{clean_120 / 120:.6f}".rstrip("0").rstrip(".")
++    return decoded, f"{clean_120 / 120:.6f}".rstrip("0").rstrip(".")
+ 
+ 
+ base_physical_width_mm = data[21] * 10
+@@ -128,7 +222,7 @@ base_physical_height_mm = data[22] * 10
+ # QEMU puts large and dynamically generated modes in a DisplayID 1.3 Type I
+ # timing block. Its base EDID contains only compatibility modes, so inspect
+ # DisplayID before falling back to a legacy base-block detailed timing.
+-displayid_timings: list[tuple[bool, str, int, int]] = []
++displayid_timings: list[tuple[bool, tuple, int, int]] = []
+ available_extensions = len(data) // 128 - 1
+ extension_count = min(data[126], available_extensions)
+ for extension_index in range(extension_count):
+@@ -172,7 +266,7 @@ for extension_index in range(extension_count):
+                 vfront = (raw_vfront & 0x7FFF) + 1
+                 raw_vsync = int.from_bytes(timing[18:20], "little")
+                 vsync = raw_vsync + 1
+-                decoded = modeline(
++                timing_args = (
+                     pixel_clock,
+                     width,
+                     hblank,
+@@ -185,26 +279,28 @@ for extension_index in range(extension_count):
+                     vsync,
+                     bool(raw_vfront & 0x8000),
+                 )
+-                if decoded:
++                if modeline(*timing_args):
+                     displayid_timings.append(
+-                        (bool(timing[3] & 0x80), decoded, width, height)
++                        (bool(timing[3] & 0x80), timing_args, width, height)
+                     )
+ 
+         position = payload_end
+ 
+ if displayid_timings:
+-    _, preferred, preferred_width, preferred_height = next(
++    _, timing_args, preferred_width, preferred_height = next(
+         (entry for entry in displayid_timings if entry[0]),
+         displayid_timings[0],
+     )
+-    scale = scale_for_mode(
++    preferred, scale = resolve_mode_and_scale(
++        timing_args,
+         preferred_width,
+         preferred_height,
+         base_physical_width_mm,
+         base_physical_height_mm,
+     )
+-    print(f"{preferred}\t{scale}")
+-    raise SystemExit(0)
++    if preferred:
++        print(f"{preferred}\t{scale}")
++        raise SystemExit(0)
+ 
+ for offset in range(54, 126, 18):
+     timing = data[offset : offset + 18]
+@@ -232,7 +328,7 @@ for offset in range(54, 126, 18):
+     if not physical_width_mm or not physical_height_mm:
+         physical_width_mm = base_physical_width_mm
+         physical_height_mm = base_physical_height_mm
+-    decoded = modeline(
++    timing_args = (
+         pixel_clock,
+         width,
+         hblank,
+@@ -245,13 +341,14 @@ for offset in range(54, 126, 18):
+         vsync,
+         bool(timing[17] & 0x04),
+     )
++    decoded, scale = resolve_mode_and_scale(
++        timing_args,
++        width,
++        height,
++        physical_width_mm,
++        physical_height_mm,
++    )
+     if decoded:
+-        scale = scale_for_mode(
+-            width,
+-            height,
+-            physical_width_mm,
+-            physical_height_mm,
+-        )
+         print(f"{decoded}\t{scale}")
+         raise SystemExit(0)
+ 
+@@ -656,7 +753,10 @@ LUA
  # the catch-all's settings with its own mode and scale, since a new rule for
  # one output starts from Hyprland's defaults, not from the catch-all.
  plan_output_rules() {
@@ -140,7 +271,7 @@ index ef418d0..95ce192 100755
  import json
  import os
  import pathlib
-@@ -772,6 +831,87 @@ def panel_scale(mode: str, saved_scale: str, default: str) -> str:
+@@ -772,6 +872,87 @@ def panel_scale(mode: str, saved_scale: str, default: str) -> str:
      return f"{clean / 120:.6f}".rstrip("0").rstrip(".")
  
  
@@ -228,7 +359,7 @@ index ef418d0..95ce192 100755
  panel_modes = []
  for output, mode, scale in outputs:
      monitor = monitors.get(output)
-@@ -794,6 +934,9 @@ for output, mode, scale in outputs:
+@@ -794,6 +975,9 @@ for output, mode, scale in outputs:
          scale = panel_scale(mode, choice["scale"], scale)
          panel_modes.append("\t".join((output, monitor_id, choice["mode"], choice["scale"], mode, scale)))
      synced = {"mode": mode, "scale": scale}
@@ -238,7 +369,7 @@ index ef418d0..95ce192 100755
      entry = [f"{key} = {json.dumps(value)}" for key, value in synced.items()]
      if choice is None and len(outputs) > 1:
          # A catch-all mirror of this very output would mirror it onto itself.
-@@ -801,6 +944,7 @@ for output, mode, scale in outputs:
+@@ -801,6 +985,7 @@ for output, mode, scale in outputs:
              f"{key} = {literal}"
              for key, literal in fields
              if not (key == "mirror" and literal == json.dumps(output))
@@ -246,7 +377,7 @@ index ef418d0..95ce192 100755
          ]
      print(f"{output}\t{','.join(synced)}\thl.monitor({{ output = {json.dumps(output)}, {', '.join(entry)} }})")
  
-@@ -847,6 +991,8 @@ apply_preferred_modes() {
+@@ -847,6 +1032,8 @@ apply_preferred_modes() {
    local scale
    local synced
    local user_scale
@@ -255,7 +386,7 @@ index ef418d0..95ce192 100755
    local -a modes=()
    local -a outputs=()
    local -a scales=()
-@@ -854,6 +1000,7 @@ apply_preferred_modes() {
+@@ -854,6 +1041,7 @@ apply_preferred_modes() {
  
    # Several displays share the user's scale, so read the file once.
    user_scale=$(configured_scale)
@@ -263,7 +394,7 @@ index ef418d0..95ce192 100755
    shopt -s nullglob
    for connector in "$drm_root"/card*-Virtual-*; do
      [[ -d $connector && -r $connector/status && -r $connector/edid ]] || continue
-@@ -861,7 +1008,8 @@ apply_preferred_modes() {
+@@ -861,7 +1049,8 @@ apply_preferred_modes() {
  
      connector_name=${connector##*/}
      output=${connector_name#*-}
@@ -273,6 +404,20 @@ index ef418d0..95ce192 100755
        continue
      fi
      IFS=$'\t' read -r mode scale <<<"$preferred"
+@@ -1105,9 +1294,13 @@ if [[ ${1:-} == --live-mode ]]; then
+   # A valid cache can carry a user-selected refresh. Independently check the
+   # active dimensions and rate, as the host may have just resized the window.
+   candidates=("$("$0" --panel-mode "$output")")
++  host_scale=$(host_scale_for_output "$output" "$(host_displays_spec)")
+   for connector in "$drm_root"/card*-"$output"; do
+     [[ -r $connector/status && -r $connector/edid ]] || continue
+     [[ $(<"$connector/status") == connected ]] || continue
++    if [[ -n $host_scale ]] && preferred=$(preferred_mode_from_edid "$connector/edid" "" "$host_scale"); then
++      candidates+=("${preferred%%$'\t'*}")
++    fi
+     if preferred=$(preferred_mode_from_edid "$connector/edid"); then
+       candidates+=("${preferred%%$'\t'*}")
+     fi
 diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
 index 8a4f955..902cb84 100755
 --- a/guest/scripts/finalize-rootfs.sh
@@ -501,7 +646,7 @@ index 18e4ea4..c428444 100644
  
  
 diff --git a/guest/tests/verify.py b/guest/tests/verify.py
-index 4c254a4..58c65d8 100755
+index 4c254a4..7d3b903 100755
 --- a/guest/tests/verify.py
 +++ b/guest/tests/verify.py
 @@ -459,7 +459,7 @@ def main() -> None:
@@ -513,7 +658,7 @@ index 4c254a4..58c65d8 100755
          and "usr/local/bin/mpv" in compat_paths
          and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
          and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
-@@ -1118,6 +1118,56 @@ HOTPLUG=1
+@@ -1118,6 +1118,112 @@ HOTPLUG=1
  
          (temporary_path / "waited-rules").touch()
          sync_with("locked", {}, then=[resize_waits_for_reload])
@@ -567,6 +712,62 @@ index 4c254a4..58c65d8 100755
 +            any('output = "Virtual-1"' in r and 'scale = "2"' in r for r in explicit_scale_rules),
 +            f"explicit monitors.lua scale outranks host DPI scale: {explicit_scale_rules}",
 +        )
++
++        # Odd/maximized windowed sizes (e.g. 1920x973, 3840x2053, 3840x2054) at
++        # host scale 1.5 quantize active dimensions cleanly instead of flapping
++        # between 1.0, 1.5, and 2.0 on every resize.
++        def make_displayid_edid(width: int, height: int) -> bytes:
++            edid = bytearray(384)
++            edid[:8] = b"\x00\xff\xff\xff\xff\xff\xff\x00"
++            edid[21:23] = bytes([51, 29])
++            edid[126] = 2
++            did = bytearray(128)
++            did[:8] = bytes([0x70, 0x13, 0x17, 0x03, 0x00, 0x03, 0x00, 0x14])
++            # Pixel clock ~150 MHz, active width/height, 160 hblank, 48 hfront, 32 hsync, 45 vblank, 3 vfront, 5 vsync.
++            did[8:11] = (15000 - 1).to_bytes(3, "little")
++            did[11] = 0x80
++            did[12:14] = (width - 1).to_bytes(2, "little")
++            did[14:16] = (160 - 1).to_bytes(2, "little")
++            did[16:18] = (48 - 1).to_bytes(2, "little")
++            did[18:20] = (32 - 1).to_bytes(2, "little")
++            did[20:22] = (height - 1).to_bytes(2, "little")
++            did[22:24] = (45 - 1).to_bytes(2, "little")
++            did[24:26] = (3 - 1).to_bytes(2, "little")
++            did[26:28] = (5 - 1).to_bytes(2, "little")
++            did[28] = (-sum(did[1:28])) & 0xFF
++            did[127] = (-sum(did[:127])) & 0xFF
++            edid[256:384] = did
++            edid[127] = (-sum(edid[:127])) & 0xFF
++            return bytes(edid)
++
++        odd_drm = temporary_path / "drm-odd"
++        odd_conn = odd_drm / "card0-Virtual-1"
++        odd_conn.mkdir(parents=True)
++        (odd_conn / "status").write_text("connected\n", encoding="utf-8")
++        host_cmdline.write_text("root=/dev/vda tryomarchy.displays=1.5\n", encoding="utf-8")
++        for width, height, want_w, want_h in [
++            (1920, 973, 1920, 972),
++            (3840, 2053, 3840, 2052),
++            (3840, 2054, 3840, 2052),
++            (1707, 1001, 1704, 996),
++        ]:
++            (odd_conn / "edid").write_bytes(make_displayid_edid(width, height))
++            odd_rules = sync_with(
++                f"host-odd-{width}x{height}",
++                {"monitors.lua": omarchy_monitors},
++                extra={
++                    "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(odd_drm),
++                    "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                    "HYPRCTL_MONITORS": json.dumps([
++                        {"name": "Virtual-1", "description": "Red Hat Inc. Omarchy 1",
++                         "make": "Red Hat, Inc.", "model": "Omarchy 1", "serial": ""}
++                    ]),
++                },
++            )
++            check(
++                any(f" {want_w} " in r and f" {want_h} " in r and 'scale = "1.5"' in r for r in odd_rules),
++                f"odd windowed {width}x{height} at 1.5 quantizes to {want_w}x{want_h} @ 1.5: {odd_rules}",
++            )
          check(
              (temporary_path / "waited-rules").read_text(encoding="utf-8").splitlines() == [own_1, own_2],
              "native display sync applies the waiting change once the other is done",

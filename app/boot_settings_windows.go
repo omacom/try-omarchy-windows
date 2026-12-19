@@ -161,12 +161,19 @@ func bootCmdline(cfg *config, plan *bootPlan) string {
 	// Launch-UX contract (NOTES.md): guest console sized to the window it will
 	// actually get, so the picture fills it from the first frame.
 	monitors := hostMonitors()
-	var placement *windowPlacement
+	var placements []*windowPlacement
 	if !cfg.fullscreen {
-		placement = displayPlacement(cfg.dir, 0, monitors)
+		count := guestDisplayCount(cfg.displays)
+		if !plan.multiDisplayRuntime {
+			count = 1
+		}
+		placements = make([]*windowPlacement, count)
+		for i := range count {
+			placements[i] = displayPlacement(cfg.dir, i, monitors)
+		}
 	}
 	fallbackW, fallbackH := screenSize(cfg.fullscreen)
-	effectiveDisplays, outputs := planGuestDisplayOutputs(cfg.fullscreen, cfg.fullscreenDisplay, cfg.displays, monitors, placement, fallbackW, fallbackH, plan.multiDisplayRuntime)
+	effectiveDisplays, outputs := planGuestDisplayOutputs(cfg.fullscreen, cfg.fullscreenDisplay, cfg.displays, monitors, placements, fallbackW, fallbackH, plan.multiDisplayRuntime)
 	cfg.displays = effectiveDisplays
 	cfg.displayOutputs = outputs
 	conW, conH := outputs[0].Width, outputs[0].Height

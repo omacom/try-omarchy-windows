@@ -173,7 +173,7 @@ func clampDisplaySize(width, height int) (int, int) {
 
 // planGuestDisplayOutputs resolves the effective guest display count and each
 // output's physical size, position and Windows DPI for one boot.
-func planGuestDisplayOutputs(fullscreen bool, fullscreenDisplay string, configuredDisplays int, monitors []hostMonitor, placement *windowPlacement, fallbackW, fallbackH int, multiDisplayRuntime bool) (int, []guestDisplayOutput) {
+func planGuestDisplayOutputs(fullscreen bool, fullscreenDisplay string, configuredDisplays int, monitors []hostMonitor, placements []*windowPlacement, fallbackW, fallbackH int, multiDisplayRuntime bool) (int, []guestDisplayOutput) {
 	if len(monitors) == 0 {
 		w, h := clampDisplaySize(fallbackW, fallbackH)
 		count := guestDisplayCount(configuredDisplays)
@@ -225,18 +225,23 @@ func planGuestDisplayOutputs(fullscreen bool, fullscreenDisplay string, configur
 		return count, outputs
 	}
 
-	conW, conH := windowedConsoleSize(placement, monitors)
-	conW, conH = clampDisplaySize(conW, conH)
-	primaryMon := monitors[0]
-	if placement != nil {
-		if m := placementMonitor(placement.screenPlacement(monitors).Normal, monitors); m.Bounds.width() > 0 {
-			primaryMon = m
+	for i := range count {
+		var p *windowPlacement
+		if i < len(placements) {
+			p = placements[i]
 		}
-	}
-	outputs[0] = guestDisplayOutput{Width: conW, Height: conH, X: primaryMon.Bounds.Left, Y: primaryMon.Bounds.Top, DPI: newUIScale(primaryMon.DPI).dpi()}
-	for i := 1; i < count; i++ {
 		m := monitors[i%len(monitors)]
-		w, h := clampDisplaySize(int(m.Work.width()), int(m.Work.height()))
+		var w, h int
+		if p != nil {
+			w, h = windowedConsoleSize(p, monitors)
+			if pm := placementMonitor(p.screenPlacement(monitors).Normal, monitors); pm.Bounds.width() > 0 {
+				m = pm
+			}
+		} else {
+			frameW, frameH := windowFrameForDPI(m.DPI)
+			w, h = int(m.Work.width()), int(m.Work.height())-int(frameH-frameW/2)
+		}
+		w, h = clampDisplaySize(w, h)
 		outputs[i] = guestDisplayOutput{Width: w, Height: h, X: m.Bounds.Left, Y: m.Bounds.Top, DPI: newUIScale(m.DPI).dpi()}
 	}
 	return count, outputs

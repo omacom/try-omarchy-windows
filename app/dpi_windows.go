@@ -9,16 +9,16 @@ import (
 )
 
 var (
-	shcore                         = syscall.NewLazyDLL("shcore.dll")
-	procSetProcessDpiAwarenessCtx  = user32.NewProc("SetProcessDpiAwarenessContext")
-	procSetProcessDpiAwareness     = shcore.NewProc("SetProcessDpiAwareness")
-	procGetDpiForMonitor           = shcore.NewProc("GetDpiForMonitor")
-	procGetDpiForWindow            = user32.NewProc("GetDpiForWindow")
-	procGetDpiForSystem            = user32.NewProc("GetDpiForSystem")
-	procGetSystemMetricsForDpi     = user32.NewProc("GetSystemMetricsForDpi")
-	procAdjustWindowRectExForDpi   = user32.NewProc("AdjustWindowRectExForDpi")
-	procMonitorFromPoint           = user32.NewProc("MonitorFromPoint")
-	initDPIAwarenessOnce           sync.Once
+	shcore                        = syscall.NewLazyDLL("shcore.dll")
+	procSetProcessDpiAwarenessCtx = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDpiAwareness    = shcore.NewProc("SetProcessDpiAwareness")
+	procGetDpiForMonitor          = shcore.NewProc("GetDpiForMonitor")
+	procGetDpiForWindow           = user32.NewProc("GetDpiForWindow")
+	procGetDpiForSystem           = user32.NewProc("GetDpiForSystem")
+	procGetSystemMetricsForDpi    = user32.NewProc("GetSystemMetricsForDpi")
+	procAdjustWindowRectExForDpi  = user32.NewProc("AdjustWindowRectExForDpi")
+	procMonitorFromPoint          = user32.NewProc("MonitorFromPoint")
+	initDPIAwarenessOnce          sync.Once
 )
 
 const (

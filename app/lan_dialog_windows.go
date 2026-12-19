@@ -99,9 +99,20 @@ func chooseLANForward(parent uintptr) (lanForwardChoice, error) {
 		lanDialogRegistered = true
 	}
 	s := newUIScale(dpiForWindow(parent))
+	font := createScaledUIFont(s.dpi(), 15, 400, "Segoe UI")
+	if font != 0 {
+		defer procDeleteObject.Call(font)
+	} else {
+		font, _, _ = procGetStockObject.Call(defaultGuiFont)
+	}
+	noteText := uiText("lan.note")
+	_, noteH := measureText(0, font, noteText, s.px(398))
+	noteH = max(s.px(28), noteH)
+	btnY := s.px(148) + noteH + s.px(12)
+	clientH := btnY + s.px(26) + s.px(16)
 	title, _ := syscall.UTF16PtrFromString(uiText("lan.title"))
 	style := uintptr(wsCaption | wsSysmenu)
-	rect := [4]int32{0, 0, s.px(430), s.px(230)}
+	rect := [4]int32{0, 0, s.px(430), clientH}
 	adjustWindowRectForDPI(&rect, style, 0, s.dpi())
 	var bounds [4]int32
 	procGetWindowRect.Call(parent, uintptr(unsafe.Pointer(&bounds[0])))
@@ -111,12 +122,6 @@ func chooseLANForward(parent uintptr) (lanForwardChoice, error) {
 	}
 	procEnableWindow.Call(parent, 0)
 	defer procEnableWindow.Call(parent, 1)
-	font := createScaledUIFont(s.dpi(), 15, 400, "Segoe UI")
-	if font != 0 {
-		defer procDeleteObject.Call(font)
-	} else {
-		font, _, _ = procGetStockObject.Call(defaultGuiFont)
-	}
 	var controlErr error
 	control := func(class, label string, x, y, width, height int32, style, id uintptr) uintptr {
 		c, _ := syscall.UTF16PtrFromString(class)
@@ -147,12 +152,12 @@ func chooseLANForward(parent uintptr) (lanForwardChoice, error) {
 	procSendMessageW.Call(state.protocol, 0x14e, 0, 0)
 	state.host = control("EDIT", "8080", s.px(126), s.px(108), s.px(120), s.px(26), wsTabstop|wsBorder|esAutohscroll, 4203)
 	state.guest = control("EDIT", "80", s.px(276), s.px(108), s.px(138), s.px(26), wsTabstop|wsBorder|esAutohscroll, 4204)
-	control("STATIC", uiText("lan.note"), s.px(16), s.px(148), s.px(398), s.px(28), ssNoprefix, 0)
+	control("STATIC", noteText, s.px(16), s.px(148), s.px(398), noteH, ssNoprefix, 0)
 	addLabel, cancelLabel := uiText("lan.add"), uiText("lan.cancel")
 	cancelWidth := buttonWidthForScale(s, font, 84, cancelLabel)
 	addWidth := buttonWidthForScale(s, font, 84, addLabel)
-	control("BUTTON", addLabel, s.px(414)-cancelWidth-s.px(12)-addWidth, s.px(188), addWidth, s.px(26), wsTabstop|bsDefpushbutton, 1)
-	control("BUTTON", cancelLabel, s.px(414)-cancelWidth, s.px(188), cancelWidth, s.px(26), wsTabstop, 2)
+	control("BUTTON", addLabel, s.px(414)-cancelWidth-s.px(12)-addWidth, btnY, addWidth, s.px(26), wsTabstop|bsDefpushbutton, 1)
+	control("BUTTON", cancelLabel, s.px(414)-cancelWidth, btnY, cancelWidth, s.px(26), wsTabstop, 2)
 	if controlErr != nil {
 		procDestroyWindow.Call(state.window)
 		return lanForwardChoice{}, controlErr

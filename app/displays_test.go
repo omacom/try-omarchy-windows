@@ -326,13 +326,17 @@ func TestPlanGuestDisplayOutputsAndCmdline(t *testing.T) {
 
 	// Standard 96-DPI single monitor emits no extra cmdline parameter.
 	single96 := []hostMonitor{{Name: `\\.\DISPLAY1`, Bounds: screenRect{0, 0, 1920, 1080}, Work: screenRect{0, 0, 1920, 1040}, Primary: true, DPI: 96}}
-	_, outputs96 := planGuestDisplayOutputs(false, "", 1, single96, &windowPlacement{Normal: screenRect{0, 0, 1280, 800}, Maximized: true}, 1920, 1080, true)
+	_, outputs96 := planGuestDisplayOutputs(false, "", 1, single96, []*windowPlacement{{Normal: screenRect{0, 0, 1280, 800}, Maximized: true}}, 1920, 1080, true)
 	if got := hostDisplaysCmdline(outputs96, false); got != "" {
 		t.Fatalf("96-DPI single monitor should not emit tryomarchy.displays, got %q", got)
 	}
 
-	// Windowed multi-display omits physical fullscreen coordinates and sends only per-display scales.
-	_, windowedMulti := planGuestDisplayOutputs(false, "", 2, monitors, &windowPlacement{Normal: screenRect{0, 0, 1920, 1080}, Maximized: true}, 1920, 1080, true)
+	// Windowed multi-display omits physical fullscreen coordinates and honors each display's own placement monitor DPI.
+	placements := []*windowPlacement{
+		{Normal: screenRect{0, 0, 1920, 1080}, Maximized: true},
+		{Normal: screenRect{3900, 50, 5100, 850}, Maximized: false, DPI: 96},
+	}
+	_, windowedMulti := planGuestDisplayOutputs(false, "", 2, monitors, placements, 1920, 1080, true)
 	if got := hostDisplaysCmdline(windowedMulti, false); got != " tryomarchy.displays=1.5/1" {
 		t.Fatalf("windowed multi cmdline = %q", got)
 	}
