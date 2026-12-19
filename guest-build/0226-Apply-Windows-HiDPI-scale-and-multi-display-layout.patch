@@ -1,10 +1,10 @@
-From bb402d70ebe49c4773573b640415fe5ac9528417 Mon Sep 17 00:00:00 2001
+From 618edba9da50c6ac5f8d9860610109c1fdb10464 Mon Sep 17 00:00:00 2001
 From: Try Omarchy Release <actions@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 08:58:42 -0500
 Subject: [PATCH] Apply Windows HiDPI scale and multi-display layout
 
 ---
- .../usr/local/bin/omarchy-native-display-sync | 241 ++++++++++++++++--
+ .../usr/local/bin/omarchy-native-display-sync | 314 ++++++++++++++++--
  guest/scripts/finalize-rootfs.sh              |   2 +-
  guest/tests/test_aquamarine_contract.py       |   2 +-
  guest/tests/test_battery_details.py           |   2 +-
@@ -23,11 +23,11 @@ Subject: [PATCH] Apply Windows HiDPI scale and multi-display layout
  guest/tests/test_snapper_guest.py             |   2 +-
  guest/tests/test_url_schemes.py               |   2 +-
  guest/tests/test_windows_volume_sync.py       |   2 +-
- guest/tests/verify.py                         | 108 +++++++-
- 20 files changed, 342 insertions(+), 43 deletions(-)
+ guest/tests/verify.py                         | 200 ++++++++++-
+ 20 files changed, 497 insertions(+), 53 deletions(-)
 
 diff --git a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
-index ef418d0..154ecdc 100755
+index ef418d0..4ec057f 100755
 --- a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
 +++ b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
 @@ -24,14 +24,51 @@ configured_scale() {
@@ -259,7 +259,36 @@ index ef418d0..154ecdc 100755
          print(f"{decoded}\t{scale}")
          raise SystemExit(0)
  
-@@ -656,7 +753,10 @@ LUA
+@@ -353,6 +450,7 @@ end
+ 
+ local named, fields, order = {}, {}, {}
+ local kept_back = { output = true, mode = true, scale = true, position = true }
++local catchall_position = nil
+ 
+ local env = {}
+ local handlers = {}
+@@ -377,7 +475,9 @@ local function record(rule)
+     if type(key) ~= "string" then
+       fail("hl.monitor with a non-string field")
+     end
+-    if not kept_back[key] then
++    if key == "position" then
++      catchall_position = value
++    elseif not kept_back[key] then
+       if fields[key] == nil then
+         order[#order + 1] = key
+       end
+@@ -638,6 +738,9 @@ if not unsure then
+   if rawget(env, "omarchy_monitor_panel_settings") == false then
+     lines[#lines + 1] = "panel\tfalse"
+   end
++  if catchall_position ~= nil and catchall_position ~= "auto" then
++    lines[#lines + 1] = "explicit_position\ttrue"
++  end
+ end
+ if unsure then
+   io.stderr:write("omarchy-native-display-sync: ", unsure, "\n")
+@@ -656,7 +759,10 @@ LUA
  # the catch-all's settings with its own mode and scale, since a new rule for
  # one output starts from Hyprland's defaults, not from the catch-all.
  plan_output_rules() {
@@ -271,16 +300,52 @@ index ef418d0..154ecdc 100755
  import json
  import os
  import pathlib
-@@ -772,6 +872,87 @@ def panel_scale(mode: str, saved_scale: str, default: str) -> str:
+@@ -672,11 +778,12 @@ try:
+     own_outputs = {line.split("\t")[0] for line in own_rules_file.read_text().splitlines()}
+ except FileNotFoundError:
+     own_outputs = set()
+-outputs = [args[index : index + 3] for index in range(0, len(args), 3)]
++outputs = [args[index : index + 4] for index in range(0, len(args), 4)]
+ 
+ named = set()
+ fields = []
+ panel_on = True
++catchall_has_explicit_position = False
+ for line in recorded.splitlines():
+     kind, _, value = line.partition("\t")
+     if kind == "named":
+@@ -686,6 +793,8 @@ for line in recorded.splitlines():
+         fields.append((key, literal))
+     elif kind == "panel" and value == "false":
+         panel_on = False
++    elif kind == "explicit_position" and value == "true":
++        catchall_has_explicit_position = True
+ 
+ monitors = {
+     monitor["name"]: monitor
+@@ -745,7 +854,11 @@ if panel_on:
+     for line in lines:
+         columns = line.split("\t")
+         if len(columns) in (4, 5) and columns[-1]:
+-            saved[columns[-1]] = {"mode": columns[0], "scale": columns[2]}
++            saved[columns[-1]] = {
++                "mode": columns[0],
++                "position": columns[1],
++                "scale": columns[2],
++            }
+ 
+ 
+ def panel_mode(mode: str, saved_mode: str) -> str:
+@@ -772,8 +885,102 @@ def panel_scale(mode: str, saved_scale: str, default: str) -> str:
      return f"{clean / 120:.6f}".rstrip("0").rstrip(".")
  
  
-+def parse_host_layout(spec: str, outputs_list: list[list[str]]) -> dict[str, str]:
-+    if not spec or len(outputs_list) < 2:
++def parse_host_layout(spec: str, resolved_outputs: list[tuple[str, str, str]]) -> dict[str, str]:
++    if not spec or len(resolved_outputs) < 2:
 +        return {}
 +    entries = spec.split("/")
 +    geom: dict[str, tuple[int, int, int, int, int, int, float]] = {}
-+    for output, mode, scale_str in outputs_list:
++    for output, mode, scale_str in resolved_outputs:
 +        m = re.fullmatch(r"Virtual-([0-9]+)", output)
 +        if not m:
 +            return {}
@@ -310,74 +375,121 @@ index ef418d0..154ecdc 100755
 +        lw, lh = max(1, round(mw / sc)), max(1, round(mh / sc))
 +        geom[output] = (px, py, pw, ph, lw, lh, sc)
 +
++    def overlaps(ax: int, ay: int, aw: int, ah: int, bx: int, by: int, bw: int, bh: int) -> bool:
++        return ax < bx + bw and ax + aw > bx and ay < by + bh and ay + ah > by
++
++    def fits(cx: int, cy: int, lw: int, lh: int, placed_rects: dict[str, tuple[int, int, int, int]]) -> bool:
++        return not any(overlaps(cx, cy, lw, lh, rx, ry, rw, rh) for rx, ry, rw, rh in placed_rects.values())
++
 +    order = sorted(
-+        (entry[0] for entry in outputs_list),
++        (entry[0] for entry in resolved_outputs),
 +        key=lambda name: int(name.split("-", 1)[1]),
 +    )
-+    placed: dict[str, tuple[int, int]] = {order[0]: (0, 0)}
-+    remaining = order[1:]
++    _, _, _, _, lw0, lh0, _ = geom[order[0]]
++    placed: dict[str, tuple[int, int, int, int]] = {order[0]: (0, 0, lw0, lh0)}
++    remaining = sorted(order[1:], key=lambda name: (geom[name][1], geom[name][0], int(name.split("-", 1)[1])))
 +    while remaining:
 +        progress = False
 +        for output in list(remaining):
 +            px, py, pw, ph, lw, lh, _ = geom[output]
-+            match = None
-+            for anchor in list(placed):
-+                ax, ay, aw, ah, alw, alh, asc = geom[anchor]
-+                lx, ly = placed[anchor]
-+                if px == ax + aw and py < ay + ah and py + ph > ay:
-+                    match = (lx + alw, ly + round((py - ay) / asc))
-+                    break
-+                if px + pw == ax and py < ay + ah and py + ph > ay:
-+                    match = (lx - lw, ly + round((py - ay) / asc))
-+                    break
++            candidates: list[tuple[int, int, int]] = []
++            for anchor, (lx, ly, alw, alh) in placed.items():
++                ax, ay, aw, ah, _, _, asc = geom[anchor]
++                # Prefer same-column vertical stacks or same-row horizontal pairs (priority 0)
++                # over partial cross-axis edges (priority 1).
 +                if py == ay + ah and px < ax + aw and px + pw > ax:
-+                    match = (lx + round((px - ax) / asc), ly + alh)
-+                    break
++                    prio = 0 if px == ax else 1
++                    candidates.append((prio, lx + round((px - ax) / asc), ly + alh))
 +                if py + ph == ay and px < ax + aw and px + pw > ax:
-+                    match = (lx + round((px - ax) / asc), ly - lh)
-+                    break
++                    prio = 0 if px == ax else 1
++                    candidates.append((prio, lx + round((px - ax) / asc), ly - lh))
++                if px == ax + aw and py < ay + ah and py + ph > ay:
++                    prio = 0 if py == ay else 1
++                    candidates.append((prio, lx + alw, ly + round((py - ay) / asc)))
++                if px + pw == ax and py < ay + ah and py + ph > ay:
++                    prio = 0 if py == ay else 1
++                    candidates.append((prio, lx - lw, ly + round((py - ay) / asc)))
++            candidates.sort(key=lambda item: item[0])
++            match = next(((cx, cy) for _, cx, cy in candidates if fits(cx, cy, lw, lh, placed)), None)
 +            if match is not None:
-+                placed[output] = match
++                placed[output] = (match[0], match[1], lw, lh)
 +                remaining.remove(output)
 +                progress = True
 +        if not progress:
 +            output = remaining.pop(0)
-+            px, py, _, _, _, _, _ = geom[output]
++            px, py, _, _, lw, lh, _ = geom[output]
 +            ax, ay, _, _, _, _, asc = geom[order[0]]
-+            placed[output] = (round((px - ax) / asc), round((py - ay) / asc))
++            cx, cy = round((px - ax) / asc), round((py - ay) / asc)
++            while not fits(cx, cy, lw, lh, placed):
++                cy += lh
++            placed[output] = (cx, cy, lw, lh)
 +
 +    min_x = min(pos[0] for pos in placed.values())
 +    min_y = min(pos[1] for pos in placed.values())
 +    return {out: f"{pos[0] - min_x}x{pos[1] - min_y}" for out, pos in placed.items()}
 +
 +
-+host_positions = parse_host_layout(os.environ.get("OMARCHY_DISPLAY_HOST_SPEC", ""), outputs)
-+catchall_has_explicit_position = any(
-+    key == "position" and literal != '"auto"' for key, literal in fields
++# Resolve each output's final mode and scale first (using raw un-quantized EDID
++# dimensions whenever the display panel saved an explicit choice), then derive
++# contiguous non-overlapping layout coordinates from those final logical sizes.
+ panel_modes = []
+-for output, mode, scale in outputs:
++planned = []
++resolved_for_layout: list[tuple[str, str, str]] = []
++for output, mode, scale, raw_mode in outputs:
+     monitor = monitors.get(output)
+     if monitor is None:
+         print(f"omarchy-native-display-sync: Hyprland does not list {output}; leaving it alone", file=sys.stderr)
+@@ -782,18 +989,43 @@ for output, mode, scale in outputs:
+         selector.startswith("desc:") and description_matches(selector, monitor)
+         for selector in named
+     ):
+-        print(output)
++        planned.append((output, None, None, None, None))
+         continue
+     monitor_id = identity(output)
+     choice = saved.get(monitor_id)
++    if choice is not None:
++        base_mode = (raw_mode or mode) if choice["scale"] else mode
++        mode = panel_mode(base_mode, choice["mode"])
++        scale = panel_scale(mode, choice["scale"], scale)
++        panel_modes.append("\t".join((output, monitor_id, choice["mode"], choice["scale"], mode, scale)))
++    resolved_for_layout.append((output, mode, scale))
++    planned.append((output, mode, scale, choice, monitor_id))
++
++panel_has_explicit_position = any(
++    choice is not None and bool(choice["position"])
++    for _, _, _, choice, _ in planned
++)
++host_positions = (
++    parse_host_layout(os.environ.get("OMARCHY_DISPLAY_HOST_SPEC", ""), resolved_for_layout)
++    if (
++        len(resolved_for_layout) == len(outputs)
++        and not catchall_has_explicit_position
++        and not panel_has_explicit_position
++    )
++    else {}
 +)
 +
- panel_modes = []
- for output, mode, scale in outputs:
-     monitor = monitors.get(output)
-@@ -794,6 +975,9 @@ for output, mode, scale in outputs:
-         scale = panel_scale(mode, choice["scale"], scale)
-         panel_modes.append("\t".join((output, monitor_id, choice["mode"], choice["scale"], mode, scale)))
++for output, mode, scale, choice, _ in planned:
++    if mode is None:
++        print(output)
++        continue
+     if len(outputs) == 1 and choice is None and output not in own_outputs:
+         # The catch-all already covers an unnamed single display.
+         continue
+-    if choice is not None:
+-        mode = panel_mode(mode, choice["mode"])
+-        scale = panel_scale(mode, choice["scale"], scale)
+-        panel_modes.append("\t".join((output, monitor_id, choice["mode"], choice["scale"], mode, scale)))
      synced = {"mode": mode, "scale": scale}
-+    host_pos = host_positions.get(output) if choice is None and not catchall_has_explicit_position else None
++    host_pos = host_positions.get(output)
 +    if host_pos is not None:
 +        synced["position"] = host_pos
      entry = [f"{key} = {json.dumps(value)}" for key, value in synced.items()]
      if choice is None and len(outputs) > 1:
          # A catch-all mirror of this very output would mirror it onto itself.
-@@ -801,6 +985,7 @@ for output, mode, scale in outputs:
-             f"{key} = {literal}"
-             for key, literal in fields
-             if not (key == "mirror" and literal == json.dumps(output))
-+            and not (host_pos is not None and key == "position")
-         ]
-     print(f"{output}\t{','.join(synced)}\thl.monitor({{ output = {json.dumps(output)}, {', '.join(entry)} }})")
- 
-@@ -847,6 +1032,8 @@ apply_preferred_modes() {
+@@ -847,6 +1079,8 @@ apply_preferred_modes() {
    local scale
    local synced
    local user_scale
@@ -386,7 +498,7 @@ index ef418d0..154ecdc 100755
    local -a modes=()
    local -a outputs=()
    local -a scales=()
-@@ -854,6 +1041,7 @@ apply_preferred_modes() {
+@@ -854,6 +1088,7 @@ apply_preferred_modes() {
  
    # Several displays share the user's scale, so read the file once.
    user_scale=$(configured_scale)
@@ -394,7 +506,7 @@ index ef418d0..154ecdc 100755
    shopt -s nullglob
    for connector in "$drm_root"/card*-Virtual-*; do
      [[ -d $connector && -r $connector/status && -r $connector/edid ]] || continue
-@@ -861,7 +1049,8 @@ apply_preferred_modes() {
+@@ -861,15 +1096,22 @@ apply_preferred_modes() {
  
      connector_name=${connector##*/}
      output=${connector_name#*-}
@@ -404,7 +516,22 @@ index ef418d0..154ecdc 100755
        continue
      fi
      IFS=$'\t' read -r mode scale <<<"$preferred"
-@@ -1105,9 +1294,13 @@ if [[ ${1:-} == --live-mode ]]; then
+     [[ -n $mode && -n $scale ]] || continue
++    raw_mode=""
++    if [[ -z $user_scale && -n $host_scale ]]; then
++      if raw_preferred=$(preferred_mode_from_edid "$connector/edid"); then
++        raw_mode=${raw_preferred%%$'\t'*}
++      fi
++    fi
+     outputs+=("$output")
+     modes+=("$mode")
+     scales+=("$scale")
+-    triples+=("$output" "$mode" "$scale")
++    triples+=("$output" "$mode" "$scale" "$raw_mode")
+   done
+   shopt -u nullglob
+   (( ${#outputs[@]} )) || { rm -f "$state_file" "$panel_modes_file"; return 0; }
+@@ -1105,9 +1347,13 @@ if [[ ${1:-} == --live-mode ]]; then
    # A valid cache can carry a user-selected refresh. Independently check the
    # active dimensions and rate, as the host may have just resized the window.
    candidates=("$("$0" --panel-mode "$output")")
@@ -646,7 +773,7 @@ index 18e4ea4..c428444 100644
  
  
 diff --git a/guest/tests/verify.py b/guest/tests/verify.py
-index 4c254a4..7d3b903 100755
+index 4c254a4..3adc8fa 100755
 --- a/guest/tests/verify.py
 +++ b/guest/tests/verify.py
 @@ -459,7 +459,7 @@ def main() -> None:
@@ -658,7 +785,7 @@ index 4c254a4..7d3b903 100755
          and "usr/local/bin/mpv" in compat_paths
          and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
          and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
-@@ -1118,6 +1118,112 @@ HOTPLUG=1
+@@ -1118,6 +1118,204 @@ HOTPLUG=1
  
          (temporary_path / "waited-rules").touch()
          sync_with("locked", {}, then=[resize_waits_for_reload])
@@ -768,6 +895,98 @@ index 4c254a4..7d3b903 100755
 +                any(f" {want_w} " in r and f" {want_h} " in r and 'scale = "1.5"' in r for r in odd_rules),
 +                f"odd windowed {width}x{height} at 1.5 quantizes to {want_w}x{want_h} @ 1.5: {odd_rules}",
 +            )
++
++        # Saved display panel scale uses raw un-quantized EDID dimensions (e.g. 3840x2060 @ 2.5).
++        (odd_conn / "edid").write_bytes(make_displayid_edid(3840, 2060))
++        panel_rules = sync_with(
++            "host-panel-saved-scale",
++            {"monitors.lua": omarchy_monitors},
++            panel="3840x2060@60\t0x0\t2.5\t0\tRed Hat Inc. Omarchy 1\n",
++            extra={
++                "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(odd_drm),
++                "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                "HYPRCTL_MONITORS": json.dumps([
++                    {"name": "Virtual-1", "description": "Red Hat Inc. Omarchy 1",
++                     "make": "Red Hat, Inc.", "model": "Omarchy 1", "serial": ""}
++                ]),
++            },
++        )
++        check(
++            any('output = "Virtual-1"' in r and " 3840 " in r and " 2060 " in r and 'scale = "2.5"' in r for r in panel_rules),
++            f"saved display panel scale keeps raw 3840x2060 dimensions: {panel_rules}",
++        )
++
++        # Stacked 3-monitor layout: 3840x2160@200% on left + two 1920x1080@100% stacked on right -> zero overlap.
++        stack_drm = temporary_path / "drm-stack"
++        for idx, (mw, mh) in enumerate([(3840, 2160), (1920, 1080), (1920, 1080)], start=1):
++            cdir = stack_drm / f"card0-Virtual-{idx}"
++            cdir.mkdir(parents=True)
++            (cdir / "status").write_text("connected\n", encoding="utf-8")
++            (cdir / "edid").write_bytes(make_displayid_edid(mw, mh))
++        host_cmdline.write_text(
++            "root=/dev/vda tryomarchy.displays=2@0,0,3840x2160/1@3840,0,1920x1080/1@3840,1080,1920x1080\n",
++            encoding="utf-8",
++        )
++        stack_rules = sync_with(
++            "host-layout-stacked",
++            {"monitors.lua": omarchy_monitors},
++            extra={
++                "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(stack_drm),
++                "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                "HYPRCTL_MONITORS": json.dumps([
++                    {"name": f"Virtual-{i}", "description": f"Red Hat Inc. Omarchy {i}",
++                     "make": "Red Hat, Inc.", "model": f"Omarchy {i}", "serial": ""}
++                    for i in (1, 2, 3)
++                ]),
++            },
++        )
++        check(
++            any('output = "Virtual-1"' in r and 'position = "0x0"' in r for r in stack_rules)
++            and any('output = "Virtual-2"' in r and 'position = "1920x0"' in r for r in stack_rules)
++            and any('output = "Virtual-3"' in r and 'position = "1920x1080"' in r for r in stack_rules),
++            f"stacked mixed-DPI 3-monitor layout has zero overlap: {stack_rules}",
++        )
++
++        # Saved panel scale on Virtual-1 (1.0 instead of host 2.0) recalculates positions so outputs do not overlap.
++        panel_layout_rules = sync_with(
++            "host-layout-panel-scale",
++            {"monitors.lua": omarchy_monitors},
++            panel="\t\t1\t\tRed Hat Inc. Omarchy 1\n",
++            extra={
++                "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(stack_drm),
++                "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                "HYPRCTL_MONITORS": json.dumps([
++                    {"name": f"Virtual-{i}", "description": f"Red Hat Inc. Omarchy {i}",
++                     "make": "Red Hat, Inc.", "model": f"Omarchy {i}", "serial": ""}
++                    for i in (1, 2, 3)
++                ]),
++            },
++        )
++        check(
++            any('output = "Virtual-1"' in r and 'scale = "1"' in r and 'position = "0x0"' in r for r in panel_layout_rules)
++            and any('output = "Virtual-2"' in r and 'position = "3840x0"' in r for r in panel_layout_rules)
++            and any('output = "Virtual-3"' in r and 'position = "3840x1080"' in r for r in panel_layout_rules),
++            f"saved panel scale avoids overlapping neighboring displays: {panel_layout_rules}",
++        )
++
++        # Explicit non-auto catch-all position in monitors.lua suppresses host layout positioning.
++        explicit_pos_rules = sync_with(
++            "host-layout-explicit-pos",
++            {"monitors.lua": omarchy_monitors.replace('position = "auto"', 'position = "0x0"')},
++            extra={
++                "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(stack_drm),
++                "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                "HYPRCTL_MONITORS": json.dumps([
++                    {"name": f"Virtual-{i}", "description": f"Red Hat Inc. Omarchy {i}",
++                     "make": "Red Hat, Inc.", "model": f"Omarchy {i}", "serial": ""}
++                    for i in (1, 2, 3)
++                ]),
++            },
++        )
++        check(
++            all("position =" not in r for r in explicit_pos_rules),
++            f"explicit catch-all position suppresses host layout override: {explicit_pos_rules}",
++        )
          check(
              (temporary_path / "waited-rules").read_text(encoding="utf-8").splitlines() == [own_1, own_2],
              "native display sync applies the waiting change once the other is done",

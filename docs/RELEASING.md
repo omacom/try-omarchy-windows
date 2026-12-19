@@ -259,4 +259,7 @@ python3 scripts/release/generate-winget-manifests.py \
 ```
 
 Validate the generated folder with `winget validate --manifest ...` on Windows
-and open a pull request to `microsoft/winget-pkgs`.
+and open a pull request to `microsoft/winget-pkgs`. The package uses
+`InstallerType: portable` (`Commands: [try-omarchy]`): built-in updates keep
+the installed copy and shortcuts current, and launching `try-omarchy` after a
+`winget upgrade` refreshes the stable launcher copy in the data folder.

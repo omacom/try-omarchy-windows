@@ -166,10 +166,10 @@ type hostMonitor struct {
 
 // upgradeLegacyPlacement converts a window placement saved by an older
 // 96-DPI-virtualized launcher (DPI == 0) into physical pixels when the primary
-// display is scaled above 100%. Maximized placements and 96-DPI hosts are left
-// unchanged.
+// display is scaled above 100%. Both restored and maximized entries scale their
+// Normal rectangle so maximized windows stay on the same physical monitor.
 func upgradeLegacyPlacement(p *windowPlacement, monitors []hostMonitor) *windowPlacement {
-	if p == nil || p.DPI != 0 || p.Maximized || len(monitors) == 0 {
+	if p == nil || p.DPI != 0 || len(monitors) == 0 {
 		return p
 	}
 	dpi := monitors[0].DPI

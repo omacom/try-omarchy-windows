@@ -44,6 +44,16 @@ func TestWindowPlacementHiDPIAndLegacyUpgrade(t *testing.T) {
 	if again := upgradeLegacyPlacement(upgraded, hiDPI); again.Normal != upgraded.Normal {
 		t.Fatalf("re-scaled placement: %+v", again)
 	}
+	// Legacy maximized placement on a second 200% monitor scales its restore rect so it stays on monitor 2.
+	dual200 := []hostMonitor{
+		{Name: `\\.\DISPLAY1`, Bounds: screenRect{0, 0, 3840, 2160}, Work: screenRect{0, 0, 3840, 2064}, Primary: true, DPI: 192},
+		{Name: `\\.\DISPLAY2`, Bounds: screenRect{3840, 0, 7680, 2160}, Work: screenRect{3840, 0, 7680, 2064}, Primary: false, DPI: 192},
+	}
+	legacyMax := &windowPlacement{Normal: screenRect{1944, 24, 3816, 1000}, Maximized: true, DPI: 0}
+	upgradedMax := upgradeLegacyPlacement(legacyMax, dual200)
+	if !upgradedMax.Maximized || placementMonitor(upgradedMax.Normal, dual200).Name != `\\.\DISPLAY2` {
+		t.Fatalf("legacy maximized upgrade moved off monitor 2: %+v", upgradedMax)
+	}
 	// Maximized console size uses the DPI-scaled titlebar height.
 	frameW, frameH := windowFrameForDPI(144)
 	w, h := windowedConsoleSize(&windowPlacement{Normal: screenRect{0, 0, 1280, 800}, Maximized: true, DPI: 144}, hiDPI)
