@@ -1,13 +1,14 @@
 # Desktop controls
 
-This guide describes the published `v0.5.0` release.
+Settings has five pages:
 
-Settings has four pages:
+- **General:** fullscreen and monitor selection (primary, a specific monitor, or **All displays**), automatic startup, Alt+Tab, CPU/RAM profiles, disk capacity, installation location and shared folder.
+- **Devices:** camera selection and access, microphone access, live playback/recording choices, volume sync, USB startup selection, plus Windows privacy and sound settings links.
+- **Advanced:** guest displays, rendering, port forwards (loopback and opt-in LAN), SSH and automatic launcher update checks.
+- **Recovery:** backup, restore, snapshots, reset, move, cleanup, portable copy, uninstall, and the **Install Omarchy** migration walkthrough.
+- **Apps:** approved Windows desktop apps, shared file types for **Open in Windows**, and approved URL schemes from Windows.
 
-- **General:** fullscreen and monitor selection, automatic startup, Alt+Tab, CPU/RAM profiles, disk capacity, installation location and shared folder.
-- **Devices:** camera selection and access, microphone access, live playback/recording choices with the bundled r20c runtime, plus Windows privacy and sound settings links.
-- **Advanced:** guest displays, rendering, port forwards, SSH and automatic launcher update checks.
-- **Recovery:** backup, restore, snapshots, reset, move, cleanup, portable copy and uninstall.
+`TryOmarchy.exe` is Per-Monitor v2 DPI-aware so setup and Settings dialogs stay sharp on HiDPI displays. By default, Omarchy matches your Windows display scale unless you pick an explicit scale in Omarchy's display panel or `~/.config/hypr/monitors.lua`. When **Fullscreen display** is set to **All displays**, Try Omarchy opens a fullscreen Omarchy display on every connected Windows monitor and mirrors your Windows Display Settings layout in Hyprland.
 
 CPU, memory, graphics, display, and microphone-access changes apply on the next
 VM start. Audio device choices switch live with the bundled runtime. Choose the

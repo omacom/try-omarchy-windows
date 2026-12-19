@@ -257,10 +257,14 @@ func (ui *progressUI) confirmCancel(hCancel uintptr) bool {
 
 // Leave a gap between the final option and the always-visible actions.
 func setupPromptPositions(height int32) (title, body, first, second int32) {
-	second = min(int32(294), height-88)
-	first = min(int32(254), second-40)
-	title = min(int32(168), first-86)
-	return title, title + 32, first, second
+	return setupPromptPositionsForScale(height, uiScale(baseDPI))
+}
+
+func setupPromptPositionsForScale(height int32, s uiScale) (title, body, first, second int32) {
+	second = min(s.px(294), height-s.px(88))
+	first = min(s.px(254), second-s.px(40))
+	title = min(s.px(168), first-s.px(86))
+	return title, title + s.px(32), first, second
 }
 
 func (ui *progressUI) run() {
@@ -269,13 +273,14 @@ func (ui *progressUI) run() {
 	ic := iccex{8, iccProgress}
 	procInitCommonControlsEx.Call(uintptr(unsafe.Pointer(&ic)))
 	hInst, _, _ := procGetModuleHandleW.Call(0)
-	brandIcon, _, _ := procLoadImageW.Call(hInst, 1, imageIcon, 96, 96, 0)
+	brand := newWindowBrand()
+	defer brand.close()
+	s := brand.scale
+	iconLoadSize := s.px(96)
+	brandIcon, _, _ := procLoadImageW.Call(hInst, 1, imageIcon, uintptr(iconLoadSize), uintptr(iconLoadSize), 0)
 	if brandIcon != 0 {
 		defer procDestroyIcon.Call(brandIcon)
 	}
-
-	brand := newWindowBrand()
-	defer brand.close()
 	var progressStep int32
 
 	className, _ := syscall.UTF16PtrFromString("TryOmarchySetup")
@@ -290,7 +295,7 @@ func (ui *progressUI) run() {
 	primary, secondary := true, false
 	compact := false
 	short := false
-	iconY, iconSize := int32(30), int32(64)
+	iconY, iconSize := s.px(30), s.px(64)
 
 	setText := func(handle uintptr, value string) {
 		t, _ := syscall.UTF16PtrFromString(value)
@@ -376,13 +381,13 @@ func (ui *progressUI) run() {
 		procSetFocus.Call(hCancel)
 	}
 
-	const (
-		iconX      = 32
-		windowW    = 560
-		windowH    = 420
-		sideMargin = 32
-	)
-	barRect := [4]int32{sideMargin, 204, windowW - sideMargin, 210}
+	iconX := s.px(32)
+	windowW := s.px(560)
+	windowH := s.px(420)
+	sideMargin := s.px(32)
+	barRect := [4]int32{sideMargin, s.px(204), windowW - sideMargin, s.px(210)}
+	barPulseWidth := s.px(80)
+	barPulseStep := s.px(12)
 
 	wndProc := syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) uintptr {
 		if result, handled := brand.handle(hwnd, msg, wParam, lParam); handled {
@@ -390,7 +395,7 @@ func (ui *progressUI) run() {
 		}
 		switch msg {
 		case wmTimer:
-			progressStep += 12
+			progressStep += barPulseStep
 			if ui.done.Load() {
 				procDestroyWindow.Call(hwnd)
 				return 0
@@ -435,7 +440,7 @@ func (ui *progressUI) run() {
 			var ps [16]uintptr // PAINTSTRUCT is 72 bytes on x64; overshoot is fine
 			hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 			if brandIcon != 0 {
-				procDrawIconEx.Call(hdc, iconX, uintptr(iconY), brandIcon, uintptr(iconSize), uintptr(iconSize), 0, 0, diNormal)
+				procDrawIconEx.Call(hdc, uintptr(iconX), uintptr(iconY), brandIcon, uintptr(iconSize), uintptr(iconSize), 0, 0, diNormal)
 			}
 			// Self-drawn slim progress bar: no classic-theme border, our colors.
 			if promptKind == setupPromptNone {
@@ -446,8 +451,8 @@ func (ui *progressUI) run() {
 					procFillRect.Call(hdc, uintptr(unsafe.Pointer(&fill)), brand.brushes[2])
 				} else {
 					fill := barRect
-					start := barRect[0] + progressStep%(barRect[2]-barRect[0]+80) - 80
-					fill[0], fill[2] = max(barRect[0], start), min(barRect[2], start+80)
+					start := barRect[0] + progressStep%(barRect[2]-barRect[0]+barPulseWidth) - barPulseWidth
+					fill[0], fill[2] = max(barRect[0], start), min(barRect[2], start+barPulseWidth)
 					procFillRect.Call(hdc, uintptr(unsafe.Pointer(&fill)), brand.brushes[2])
 				}
 			}
@@ -539,12 +544,12 @@ func (ui *progressUI) run() {
 
 	work := [4]int32{}
 	procSystemParametersInfoW.Call(0x30, 0, uintptr(unsafe.Pointer(&work)), 0)
-	height := min(int32(windowH), work[3]-work[1]-16)
-	width := min(int32(windowW), work[2]-work[0]-16)
+	height := min(windowH, work[3]-work[1]-s.px(16))
+	width := min(windowW, work[2]-work[0]-s.px(16))
 	compact = height < windowH || width < windowW
-	short = height < 320
+	short = height < s.px(320)
 	if short {
-		iconY, iconSize = 12, 48
+		iconY, iconSize = s.px(12), s.px(48)
 	}
 	barRect[2] = width - sideMargin
 	title, _ := syscall.UTF16PtrFromString(appTitle)
@@ -579,45 +584,47 @@ func (ui *progressUI) run() {
 		brand.control(h, "BUTTON", style)
 		return h
 	}
-	hHead = mk(uiText("brand.name"), 120, 30, width-152, 34, 0, 0)
-	hTag = mk("WINDOWS  ·  "+currentVersion, 122, 67, width-154, 22, 0, 0)
-	hText = mk(uiText("status.preparing"), 32, 148, width-64, 44, 0, 0)
+	hHead = mk(uiText("brand.name"), s.px(120), s.px(30), width-s.px(152), s.px(34), 0, 0)
+	hTag = mk("WINDOWS  ·  "+currentVersion, s.px(122), s.px(67), width-s.px(154), s.px(22), 0, 0)
+	hText = mk(uiText("status.preparing"), sideMargin, s.px(148), width-2*sideMargin, s.px(44), 0, 0)
 	// Starter keybindings on screen during the boot wait (the #1 field
 	// complaint: an hour lost guessing tiling WM keys once the VM appears and
 	// this window closes). Binds verified against Omarchy v4.0.1 defaults.
-	hAccountInfo = mk("", 40, 230, width-80, 22, 0, 0)
-	hSuperInfo = mk(uiText("setup.keys.super"), 40, 256, width-80, 22, 0, 0)
+	pad40 := s.px(40)
+	hAccountInfo = mk("", pad40, s.px(230), width-2*pad40, s.px(22), 0, 0)
+	hSuperInfo = mk(uiText("setup.keys.super"), pad40, s.px(256), width-2*pad40, s.px(22), 0, 0)
 	// Two key columns; each label column widens for its longer translation and
 	// pushes the second column right, keeping the English layout as the minimum.
 	menuLabel, terminalLabel := uiText("setup.keys.menu"), uiText("setup.keys.terminal")
 	keysLabel, closeLabel := uiText("setup.keys.all"), uiText("setup.keys.close")
 	labelWidth := func(minimum int32, labels ...string) int32 {
+		minimum = s.px(minimum)
 		for _, label := range labels {
 			w, _ := measureText(hwnd, brand.font, label, 0)
-			minimum = max(minimum, w+4)
+			minimum = max(minimum, w+s.px(4))
 		}
 		return minimum
 	}
 	firstLabelWidth := labelWidth(90, menuLabel, terminalLabel)
-	secondKeyX := max(int32(280), 164+firstLabelWidth+16)
-	secondLabelX := secondKeyX + 88
-	secondLabelWidth := min(labelWidth(112, keysLabel, closeLabel), width-40-secondLabelX)
-	hKeySpace = mk("SUPER+SPACE", 40, 286, 118, 20, 0, 0)
-	hLabelMenu = mk(menuLabel, 164, 286, firstLabelWidth, 20, 0, 0)
-	hKeyK = mk("SUPER+K", secondKeyX, 286, 86, 20, 0, 0)
-	hLabelKeys = mk(keysLabel, secondLabelX, 286, secondLabelWidth, 20, 0, 0)
-	hKeyReturn = mk("SUPER+RETURN", 40, 310, 118, 20, 0, 0)
-	hLabelTerminal = mk(terminalLabel, 164, 310, firstLabelWidth, 20, 0, 0)
-	hKeyW = mk("SUPER+W", secondKeyX, 310, 86, 20, 0, 0)
-	hLabelClose = mk(closeLabel, secondLabelX, 310, secondLabelWidth, 20, 0, 0)
-	cancelWidth := buttonWidthFor(brand.font, 100, uiText("setup.cancel"), uiText("setup.cancelling_button"))
-	hCancel = button(uiText("setup.cancel"), 32, height-50, cancelWidth, 36, wsTabstop, cancelControlID)
-	hPromptTitle = mk("", 40, 168, width-80, 24, 0, 0)
-	hPromptBody = mk("", 32, 200, width-64, 44, 0, 0)
-	hPromptOption1 = button("", 32, 254, width-64, 28, bsAutocheckbox|wsGroup|wsTabstop, promptOption1ID)
-	hPromptOption2 = button("", 32, 294, width-64, 28, bsAutocheckbox|wsTabstop, promptOption2ID)
-	continueWidth := buttonWidthFor(brand.font, 154, uiText("setup.continue"))
-	hPromptContinue = button(uiText("setup.continue"), width-32-continueWidth, height-50, continueWidth, 36, bsDefpushbutton|wsTabstop, promptContinueID)
+	secondKeyX := max(s.px(280), s.px(164)+firstLabelWidth+s.px(16))
+	secondLabelX := secondKeyX + s.px(88)
+	secondLabelWidth := min(labelWidth(112, keysLabel, closeLabel), width-pad40-secondLabelX)
+	hKeySpace = mk("SUPER+SPACE", pad40, s.px(286), s.px(118), s.px(20), 0, 0)
+	hLabelMenu = mk(menuLabel, s.px(164), s.px(286), firstLabelWidth, s.px(20), 0, 0)
+	hKeyK = mk("SUPER+K", secondKeyX, s.px(286), s.px(86), s.px(20), 0, 0)
+	hLabelKeys = mk(keysLabel, secondLabelX, s.px(286), secondLabelWidth, s.px(20), 0, 0)
+	hKeyReturn = mk("SUPER+RETURN", pad40, s.px(310), s.px(118), s.px(20), 0, 0)
+	hLabelTerminal = mk(terminalLabel, s.px(164), s.px(310), firstLabelWidth, s.px(20), 0, 0)
+	hKeyW = mk("SUPER+W", secondKeyX, s.px(310), s.px(86), s.px(20), 0, 0)
+	hLabelClose = mk(closeLabel, secondLabelX, s.px(310), secondLabelWidth, s.px(20), 0, 0)
+	cancelWidth := buttonWidthForScale(s, brand.font, 100, uiText("setup.cancel"), uiText("setup.cancelling_button"))
+	hCancel = button(uiText("setup.cancel"), sideMargin, height-s.px(50), cancelWidth, s.px(36), wsTabstop, cancelControlID)
+	hPromptTitle = mk("", pad40, s.px(168), width-2*pad40, s.px(24), 0, 0)
+	hPromptBody = mk("", sideMargin, s.px(200), width-2*sideMargin, s.px(44), 0, 0)
+	hPromptOption1 = button("", sideMargin, s.px(254), width-2*sideMargin, s.px(28), bsAutocheckbox|wsGroup|wsTabstop, promptOption1ID)
+	hPromptOption2 = button("", sideMargin, s.px(294), width-2*sideMargin, s.px(28), bsAutocheckbox|wsTabstop, promptOption2ID)
+	continueWidth := buttonWidthForScale(s, brand.font, 154, uiText("setup.continue"))
+	hPromptContinue = button(uiText("setup.continue"), width-sideMargin-continueWidth, height-s.px(50), continueWidth, s.px(36), bsDefpushbutton|wsTabstop, promptContinueID)
 	brand.primary = hPromptContinue
 	setPromptVisible(false)
 
@@ -631,18 +638,18 @@ func (ui *progressUI) run() {
 	brand.window(hwnd)
 
 	if compact {
-		title, body, first, second := setupPromptPositions(height)
+		title, body, first, second := setupPromptPositionsForScale(height, s)
 		for i, h := range []uintptr{hPromptTitle, hPromptBody, hPromptOption1, hPromptOption2} {
 			positions := []int32{title, body, first, second}
-			procSetWindowPos.Call(h, 0, 32, uintptr(positions[i]), 0, 0, swpNoSize|0x0004|0x0010)
+			procSetWindowPos.Call(h, 0, uintptr(sideMargin), uintptr(positions[i]), 0, 0, swpNoSize|0x0004|0x0010)
 		}
 		setText(hSuperInfo, uiText("setup.keys.compact"))
 		if short {
-			procSetWindowPos.Call(hHead, 0, 96, 10, 0, 0, swpNoSize|0x0004|0x0010)
-			procSetWindowPos.Call(hTag, 0, 98, 40, 0, 0, swpNoSize|0x0004|0x0010)
-			procSetWindowPos.Call(hText, 0, 32, 100, 0, 0, swpNoSize|0x0004|0x0010)
-			procSetWindowPos.Call(hSuperInfo, 0, 32, 178, uintptr(width-64), 40, 0x0004|0x0010)
-			barRect[1], barRect[3] = 154, 160
+			procSetWindowPos.Call(hHead, 0, s.u(96), s.u(10), 0, 0, swpNoSize|0x0004|0x0010)
+			procSetWindowPos.Call(hTag, 0, s.u(98), s.u(40), 0, 0, swpNoSize|0x0004|0x0010)
+			procSetWindowPos.Call(hText, 0, uintptr(sideMargin), s.u(100), 0, 0, swpNoSize|0x0004|0x0010)
+			procSetWindowPos.Call(hSuperInfo, 0, uintptr(sideMargin), s.u(178), uintptr(width-2*sideMargin), s.u(40), 0x0004|0x0010)
+			barRect[1], barRect[3] = s.px(154), s.px(160)
 		}
 		setPromptVisible(false)
 	}

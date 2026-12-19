@@ -27,6 +27,41 @@ func TestWindowPlacementRoundTrip(t *testing.T) {
 	}
 }
 
+func TestWindowPlacementHiDPIAndLegacyUpgrade(t *testing.T) {
+	hiDPI := []hostMonitor{{
+		Name:    `\\.\DISPLAY1`,
+		Bounds:  screenRect{0, 0, 3840, 2160},
+		Work:    screenRect{0, 0, 3840, 2088},
+		Primary: true,
+		DPI:     144,
+	}}
+	legacy := &windowPlacement{Normal: screenRect{100, 50, 1100, 670}, Maximized: false, DPI: 0}
+	upgraded := upgradeLegacyPlacement(legacy, hiDPI)
+	if upgraded.DPI != 144 || upgraded.Normal != (screenRect{150, 75, 1650, 1005}) {
+		t.Fatalf("legacy upgrade at 150%%: %+v", upgraded)
+	}
+	// Already DPI-tagged placements are not scaled a second time.
+	if again := upgradeLegacyPlacement(upgraded, hiDPI); again.Normal != upgraded.Normal {
+		t.Fatalf("re-scaled placement: %+v", again)
+	}
+	// Legacy maximized placement on a second 200% monitor scales its restore rect so it stays on monitor 2.
+	dual200 := []hostMonitor{
+		{Name: `\\.\DISPLAY1`, Bounds: screenRect{0, 0, 3840, 2160}, Work: screenRect{0, 0, 3840, 2064}, Primary: true, DPI: 192},
+		{Name: `\\.\DISPLAY2`, Bounds: screenRect{3840, 0, 7680, 2160}, Work: screenRect{3840, 0, 7680, 2064}, Primary: false, DPI: 192},
+	}
+	legacyMax := &windowPlacement{Normal: screenRect{1944, 24, 3816, 1000}, Maximized: true, DPI: 0}
+	upgradedMax := upgradeLegacyPlacement(legacyMax, dual200)
+	if !upgradedMax.Maximized || placementMonitor(upgradedMax.Normal, dual200).Name != `\\.\DISPLAY2` {
+		t.Fatalf("legacy maximized upgrade moved off monitor 2: %+v", upgradedMax)
+	}
+	// Maximized console size uses the DPI-scaled titlebar height.
+	frameW, frameH := windowFrameForDPI(144)
+	w, h := windowedConsoleSize(&windowPlacement{Normal: screenRect{0, 0, 1280, 800}, Maximized: true, DPI: 144}, hiDPI)
+	if w != 3840 || h != 2088-int(frameH-frameW/2) {
+		t.Fatalf("maximized HiDPI console size = %dx%d", w, h)
+	}
+}
+
 func TestWindowPlacementUsableOnlyOnAPresentDisplay(t *testing.T) {
 	primary := screenRect{0, 0, 1920, 1080}
 	second := screenRect{1920, 0, 3840, 1080}

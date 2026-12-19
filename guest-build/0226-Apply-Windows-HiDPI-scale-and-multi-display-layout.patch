@@ -1,0 +1,995 @@
+From 618edba9da50c6ac5f8d9860610109c1fdb10464 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 08:58:42 -0500
+Subject: [PATCH] Apply Windows HiDPI scale and multi-display layout
+
+---
+ .../usr/local/bin/omarchy-native-display-sync | 314 ++++++++++++++++--
+ guest/scripts/finalize-rootfs.sh              |   2 +-
+ guest/tests/test_aquamarine_contract.py       |   2 +-
+ guest/tests/test_battery_details.py           |   2 +-
+ guest/tests/test_clipboard_pull.py            |   2 +-
+ guest/tests/test_compositor_health.py         |   2 +-
+ guest/tests/test_desktop_drawn.py             |   2 +-
+ guest/tests/test_ghostty_gl.py                |   2 +-
+ guest/tests/test_guest_qol.py                 |   2 +-
+ guest/tests/test_kernel_headers_hold.py       |   2 +-
+ guest/tests/test_live_update.py               |   2 +-
+ guest/tests/test_native_nightlight.py         |   2 +-
+ guest/tests/test_notification_privacy.py      |   2 +-
+ guest/tests/test_privilege_policies.py        |   2 +-
+ guest/tests/test_qt612_palette.py             |   2 +-
+ guest/tests/test_refresh_pacman.py            |   2 +-
+ guest/tests/test_snapper_guest.py             |   2 +-
+ guest/tests/test_url_schemes.py               |   2 +-
+ guest/tests/test_windows_volume_sync.py       |   2 +-
+ guest/tests/verify.py                         | 200 ++++++++++-
+ 20 files changed, 497 insertions(+), 53 deletions(-)
+
+diff --git a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
+index ef418d0..4ec057f 100755
+--- a/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
++++ b/guest/native-overlay/usr/local/bin/omarchy-native-display-sync
+@@ -24,14 +24,51 @@ configured_scale() {
+   printf '%s\n' "$value"
+ }
+ 
++# Host Windows display specs passed on the kernel command line by the
++# launcher: tryomarchy.displays=<entry>[/<entry>...] where each entry is
++# <scale> or <scale>@<x>,<y>,<w>x<h> for Virtual-1, Virtual-2, ...
++host_displays_spec() {
++  local cmdline_file=${OMARCHY_DISPLAY_SYNC_CMDLINE:-/proc/cmdline}
++  local token
++  local -a tokens=()
++
++  [[ -r $cmdline_file ]] || return 0
++  read -r -a tokens <"$cmdline_file" || true
++  for token in "${tokens[@]}"; do
++    if [[ $token == tryomarchy.displays=* ]]; then
++      printf '%s\n' "${token#tryomarchy.displays=}"
++      return 0
++    fi
++  done
++}
++
++host_scale_for_output() {
++  local output=$1
++  local spec=${2:-}
++  local index entry scale
++
++  [[ -n $spec && $output =~ ^Virtual-([0-9]+)$ ]] || return 0
++  index=$((BASH_REMATCH[1] - 1))
++  (( index >= 0 )) || return 0
++  IFS='/' read -r -a entries <<<"$spec"
++  (( index < ${#entries[@]} )) || return 0
++  entry=${entries[$index]}
++  scale=${entry%%@*}
++  [[ $scale =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 0
++  printf '%s\n' "$scale"
++}
++
+ preferred_mode_from_edid() {
+-  python3 - "$1" "${2:-}" <<'PY'
++  python3 - "$1" "${2:-}" "${3:-}" <<'PY'
+ import pathlib
+ import sys
+-from math import hypot
++from math import gcd, hypot
+ 
+ data = pathlib.Path(sys.argv[1]).read_bytes()
+ configured_scale = float(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else None
++host_scale = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else None
++if host_scale is not None and not (0.5 <= host_scale <= 4.0):
++    host_scale = None
+ if (
+     len(data) < 128
+     or data[:8] != b"\x00\xff\xff\xff\xff\xff\xff\x00"
+@@ -85,21 +122,78 @@ def modeline(
+     )
+ 
+ 
+-def scale_for_mode(
++def resolve_mode_and_scale(
++    timing_args: tuple,
+     width: int,
+     height: int,
+     physical_width_mm: int,
+     physical_height_mm: int,
+-) -> str:
++) -> tuple[str | None, str]:
++    if not configured_scale and host_scale:
++        requested_120 = round(host_scale * 120)
++        exact_near = [
++            candidate
++            for candidate in range(120, 481)
++            if abs(candidate - requested_120) <= 12
++            and (width * 120) % candidate == 0
++            and (height * 120) % candidate == 0
++            and (
++                candidate == 120
++                or (
++                    width * 120 // candidate >= 1000
++                    and height * 120 // candidate >= 600
++                )
++            )
++        ]
++        if exact_near:
++            best = min(exact_near, key=lambda c: (abs(c - requested_120), -c))
++            scale_str = f"{best / 120:.6f}".rstrip("0").rstrip(".")
++            return modeline(*timing_args), scale_str
++
++        # Quantize the active dimensions down by at most step-1 pixels so the
++        # requested Windows DPI scale divides both dimensions cleanly without
++        # flapping across window resizes or maximized titlebar heights.
++        step = requested_120 // gcd(requested_120, 120)
++        if step % 2:
++            step *= 2
++        qw = width - (width % step)
++        qh = height - (height % step)
++        if (
++            requested_120 > 120
++            and qw >= 64
++            and qh >= 64
++            and qw * 120 // requested_120 >= 1000
++            and qh * 120 // requested_120 >= 600
++        ):
++            adjusted = (
++                timing_args[0],
++                qw,
++                timing_args[2],
++                timing_args[3],
++                timing_args[4],
++                timing_args[5],
++                qh,
++                timing_args[7],
++                timing_args[8],
++                timing_args[9],
++                timing_args[10],
++            )
++            scale_str = f"{requested_120 / 120:.6f}".rstrip("0").rstrip(".")
++            return modeline(*adjusted), scale_str
++        return modeline(*timing_args), "1"
++
++    decoded = modeline(*timing_args)
++    if not decoded:
++        return None, ""
+     if configured_scale:
+         requested = configured_scale
+     else:
+         if physical_width_mm <= 0 or physical_height_mm <= 0:
+-            return "auto"
++            return decoded, "auto"
+ 
+         diagonal_inches = hypot(physical_width_mm, physical_height_mm) / 25.4
+         if diagonal_inches <= 0:
+-            return "auto"
++            return decoded, "auto"
+ 
+         ppi = hypot(width, height) / diagonal_inches
+         requested = 2.0 if ppi > 200 else 1.5 if ppi > 140 else 1.0
+@@ -119,7 +213,7 @@ def scale_for_mode(
+         ),
+         key=lambda candidate: (abs(candidate - requested_120), -candidate),
+     )
+-    return f"{clean_120 / 120:.6f}".rstrip("0").rstrip(".")
++    return decoded, f"{clean_120 / 120:.6f}".rstrip("0").rstrip(".")
+ 
+ 
+ base_physical_width_mm = data[21] * 10
+@@ -128,7 +222,7 @@ base_physical_height_mm = data[22] * 10
+ # QEMU puts large and dynamically generated modes in a DisplayID 1.3 Type I
+ # timing block. Its base EDID contains only compatibility modes, so inspect
+ # DisplayID before falling back to a legacy base-block detailed timing.
+-displayid_timings: list[tuple[bool, str, int, int]] = []
++displayid_timings: list[tuple[bool, tuple, int, int]] = []
+ available_extensions = len(data) // 128 - 1
+ extension_count = min(data[126], available_extensions)
+ for extension_index in range(extension_count):
+@@ -172,7 +266,7 @@ for extension_index in range(extension_count):
+                 vfront = (raw_vfront & 0x7FFF) + 1
+                 raw_vsync = int.from_bytes(timing[18:20], "little")
+                 vsync = raw_vsync + 1
+-                decoded = modeline(
++                timing_args = (
+                     pixel_clock,
+                     width,
+                     hblank,
+@@ -185,26 +279,28 @@ for extension_index in range(extension_count):
+                     vsync,
+                     bool(raw_vfront & 0x8000),
+                 )
+-                if decoded:
++                if modeline(*timing_args):
+                     displayid_timings.append(
+-                        (bool(timing[3] & 0x80), decoded, width, height)
++                        (bool(timing[3] & 0x80), timing_args, width, height)
+                     )
+ 
+         position = payload_end
+ 
+ if displayid_timings:
+-    _, preferred, preferred_width, preferred_height = next(
++    _, timing_args, preferred_width, preferred_height = next(
+         (entry for entry in displayid_timings if entry[0]),
+         displayid_timings[0],
+     )
+-    scale = scale_for_mode(
++    preferred, scale = resolve_mode_and_scale(
++        timing_args,
+         preferred_width,
+         preferred_height,
+         base_physical_width_mm,
+         base_physical_height_mm,
+     )
+-    print(f"{preferred}\t{scale}")
+-    raise SystemExit(0)
++    if preferred:
++        print(f"{preferred}\t{scale}")
++        raise SystemExit(0)
+ 
+ for offset in range(54, 126, 18):
+     timing = data[offset : offset + 18]
+@@ -232,7 +328,7 @@ for offset in range(54, 126, 18):
+     if not physical_width_mm or not physical_height_mm:
+         physical_width_mm = base_physical_width_mm
+         physical_height_mm = base_physical_height_mm
+-    decoded = modeline(
++    timing_args = (
+         pixel_clock,
+         width,
+         hblank,
+@@ -245,13 +341,14 @@ for offset in range(54, 126, 18):
+         vsync,
+         bool(timing[17] & 0x04),
+     )
++    decoded, scale = resolve_mode_and_scale(
++        timing_args,
++        width,
++        height,
++        physical_width_mm,
++        physical_height_mm,
++    )
+     if decoded:
+-        scale = scale_for_mode(
+-            width,
+-            height,
+-            physical_width_mm,
+-            physical_height_mm,
+-        )
+         print(f"{decoded}\t{scale}")
+         raise SystemExit(0)
+ 
+@@ -353,6 +450,7 @@ end
+ 
+ local named, fields, order = {}, {}, {}
+ local kept_back = { output = true, mode = true, scale = true, position = true }
++local catchall_position = nil
+ 
+ local env = {}
+ local handlers = {}
+@@ -377,7 +475,9 @@ local function record(rule)
+     if type(key) ~= "string" then
+       fail("hl.monitor with a non-string field")
+     end
+-    if not kept_back[key] then
++    if key == "position" then
++      catchall_position = value
++    elseif not kept_back[key] then
+       if fields[key] == nil then
+         order[#order + 1] = key
+       end
+@@ -638,6 +738,9 @@ if not unsure then
+   if rawget(env, "omarchy_monitor_panel_settings") == false then
+     lines[#lines + 1] = "panel\tfalse"
+   end
++  if catchall_position ~= nil and catchall_position ~= "auto" then
++    lines[#lines + 1] = "explicit_position\ttrue"
++  end
+ end
+ if unsure then
+   io.stderr:write("omarchy-native-display-sync: ", unsure, "\n")
+@@ -656,7 +759,10 @@ LUA
+ # the catch-all's settings with its own mode and scale, since a new rule for
+ # one output starts from Hyprland's defaults, not from the catch-all.
+ plan_output_rules() {
+-  OMARCHY_DISPLAY_OWN_RULES="$own_rules_file" OMARCHY_DISPLAY_PANEL_MODES="$panel_modes_file" python3 - "$@" <<'PY'
++  OMARCHY_DISPLAY_OWN_RULES="$own_rules_file" \
++    OMARCHY_DISPLAY_PANEL_MODES="$panel_modes_file" \
++    OMARCHY_DISPLAY_HOST_SPEC="${host_displays:-}" \
++    python3 - "$@" <<'PY'
+ import json
+ import os
+ import pathlib
+@@ -672,11 +778,12 @@ try:
+     own_outputs = {line.split("\t")[0] for line in own_rules_file.read_text().splitlines()}
+ except FileNotFoundError:
+     own_outputs = set()
+-outputs = [args[index : index + 3] for index in range(0, len(args), 3)]
++outputs = [args[index : index + 4] for index in range(0, len(args), 4)]
+ 
+ named = set()
+ fields = []
+ panel_on = True
++catchall_has_explicit_position = False
+ for line in recorded.splitlines():
+     kind, _, value = line.partition("\t")
+     if kind == "named":
+@@ -686,6 +793,8 @@ for line in recorded.splitlines():
+         fields.append((key, literal))
+     elif kind == "panel" and value == "false":
+         panel_on = False
++    elif kind == "explicit_position" and value == "true":
++        catchall_has_explicit_position = True
+ 
+ monitors = {
+     monitor["name"]: monitor
+@@ -745,7 +854,11 @@ if panel_on:
+     for line in lines:
+         columns = line.split("\t")
+         if len(columns) in (4, 5) and columns[-1]:
+-            saved[columns[-1]] = {"mode": columns[0], "scale": columns[2]}
++            saved[columns[-1]] = {
++                "mode": columns[0],
++                "position": columns[1],
++                "scale": columns[2],
++            }
+ 
+ 
+ def panel_mode(mode: str, saved_mode: str) -> str:
+@@ -772,8 +885,102 @@ def panel_scale(mode: str, saved_scale: str, default: str) -> str:
+     return f"{clean / 120:.6f}".rstrip("0").rstrip(".")
+ 
+ 
++def parse_host_layout(spec: str, resolved_outputs: list[tuple[str, str, str]]) -> dict[str, str]:
++    if not spec or len(resolved_outputs) < 2:
++        return {}
++    entries = spec.split("/")
++    geom: dict[str, tuple[int, int, int, int, int, int, float]] = {}
++    for output, mode, scale_str in resolved_outputs:
++        m = re.fullmatch(r"Virtual-([0-9]+)", output)
++        if not m:
++            return {}
++        idx = int(m.group(1)) - 1
++        if not (0 <= idx < len(entries)):
++            return {}
++        entry = entries[idx]
++        if "@" not in entry:
++            return {}
++        _, _, rect = entry.partition("@")
++        rm = re.fullmatch(r"(-?[0-9]+),(-?[0-9]+),([0-9]+)x([0-9]+)", rect)
++        if not rm:
++            return {}
++        px, py, pw, ph = (int(rm.group(i)) for i in range(1, 5))
++        if pw <= 0 or ph <= 0:
++            return {}
++        parts = mode.split()
++        if len(parts) < 7:
++            return {}
++        mw, mh = int(parts[2]), int(parts[6])
++        try:
++            sc = float(scale_str)
++        except ValueError:
++            sc = 1.0
++        if sc <= 0:
++            sc = 1.0
++        lw, lh = max(1, round(mw / sc)), max(1, round(mh / sc))
++        geom[output] = (px, py, pw, ph, lw, lh, sc)
++
++    def overlaps(ax: int, ay: int, aw: int, ah: int, bx: int, by: int, bw: int, bh: int) -> bool:
++        return ax < bx + bw and ax + aw > bx and ay < by + bh and ay + ah > by
++
++    def fits(cx: int, cy: int, lw: int, lh: int, placed_rects: dict[str, tuple[int, int, int, int]]) -> bool:
++        return not any(overlaps(cx, cy, lw, lh, rx, ry, rw, rh) for rx, ry, rw, rh in placed_rects.values())
++
++    order = sorted(
++        (entry[0] for entry in resolved_outputs),
++        key=lambda name: int(name.split("-", 1)[1]),
++    )
++    _, _, _, _, lw0, lh0, _ = geom[order[0]]
++    placed: dict[str, tuple[int, int, int, int]] = {order[0]: (0, 0, lw0, lh0)}
++    remaining = sorted(order[1:], key=lambda name: (geom[name][1], geom[name][0], int(name.split("-", 1)[1])))
++    while remaining:
++        progress = False
++        for output in list(remaining):
++            px, py, pw, ph, lw, lh, _ = geom[output]
++            candidates: list[tuple[int, int, int]] = []
++            for anchor, (lx, ly, alw, alh) in placed.items():
++                ax, ay, aw, ah, _, _, asc = geom[anchor]
++                # Prefer same-column vertical stacks or same-row horizontal pairs (priority 0)
++                # over partial cross-axis edges (priority 1).
++                if py == ay + ah and px < ax + aw and px + pw > ax:
++                    prio = 0 if px == ax else 1
++                    candidates.append((prio, lx + round((px - ax) / asc), ly + alh))
++                if py + ph == ay and px < ax + aw and px + pw > ax:
++                    prio = 0 if px == ax else 1
++                    candidates.append((prio, lx + round((px - ax) / asc), ly - lh))
++                if px == ax + aw and py < ay + ah and py + ph > ay:
++                    prio = 0 if py == ay else 1
++                    candidates.append((prio, lx + alw, ly + round((py - ay) / asc)))
++                if px + pw == ax and py < ay + ah and py + ph > ay:
++                    prio = 0 if py == ay else 1
++                    candidates.append((prio, lx - lw, ly + round((py - ay) / asc)))
++            candidates.sort(key=lambda item: item[0])
++            match = next(((cx, cy) for _, cx, cy in candidates if fits(cx, cy, lw, lh, placed)), None)
++            if match is not None:
++                placed[output] = (match[0], match[1], lw, lh)
++                remaining.remove(output)
++                progress = True
++        if not progress:
++            output = remaining.pop(0)
++            px, py, _, _, lw, lh, _ = geom[output]
++            ax, ay, _, _, _, _, asc = geom[order[0]]
++            cx, cy = round((px - ax) / asc), round((py - ay) / asc)
++            while not fits(cx, cy, lw, lh, placed):
++                cy += lh
++            placed[output] = (cx, cy, lw, lh)
++
++    min_x = min(pos[0] for pos in placed.values())
++    min_y = min(pos[1] for pos in placed.values())
++    return {out: f"{pos[0] - min_x}x{pos[1] - min_y}" for out, pos in placed.items()}
++
++
++# Resolve each output's final mode and scale first (using raw un-quantized EDID
++# dimensions whenever the display panel saved an explicit choice), then derive
++# contiguous non-overlapping layout coordinates from those final logical sizes.
+ panel_modes = []
+-for output, mode, scale in outputs:
++planned = []
++resolved_for_layout: list[tuple[str, str, str]] = []
++for output, mode, scale, raw_mode in outputs:
+     monitor = monitors.get(output)
+     if monitor is None:
+         print(f"omarchy-native-display-sync: Hyprland does not list {output}; leaving it alone", file=sys.stderr)
+@@ -782,18 +989,43 @@ for output, mode, scale in outputs:
+         selector.startswith("desc:") and description_matches(selector, monitor)
+         for selector in named
+     ):
+-        print(output)
++        planned.append((output, None, None, None, None))
+         continue
+     monitor_id = identity(output)
+     choice = saved.get(monitor_id)
++    if choice is not None:
++        base_mode = (raw_mode or mode) if choice["scale"] else mode
++        mode = panel_mode(base_mode, choice["mode"])
++        scale = panel_scale(mode, choice["scale"], scale)
++        panel_modes.append("\t".join((output, monitor_id, choice["mode"], choice["scale"], mode, scale)))
++    resolved_for_layout.append((output, mode, scale))
++    planned.append((output, mode, scale, choice, monitor_id))
++
++panel_has_explicit_position = any(
++    choice is not None and bool(choice["position"])
++    for _, _, _, choice, _ in planned
++)
++host_positions = (
++    parse_host_layout(os.environ.get("OMARCHY_DISPLAY_HOST_SPEC", ""), resolved_for_layout)
++    if (
++        len(resolved_for_layout) == len(outputs)
++        and not catchall_has_explicit_position
++        and not panel_has_explicit_position
++    )
++    else {}
++)
++
++for output, mode, scale, choice, _ in planned:
++    if mode is None:
++        print(output)
++        continue
+     if len(outputs) == 1 and choice is None and output not in own_outputs:
+         # The catch-all already covers an unnamed single display.
+         continue
+-    if choice is not None:
+-        mode = panel_mode(mode, choice["mode"])
+-        scale = panel_scale(mode, choice["scale"], scale)
+-        panel_modes.append("\t".join((output, monitor_id, choice["mode"], choice["scale"], mode, scale)))
+     synced = {"mode": mode, "scale": scale}
++    host_pos = host_positions.get(output)
++    if host_pos is not None:
++        synced["position"] = host_pos
+     entry = [f"{key} = {json.dumps(value)}" for key, value in synced.items()]
+     if choice is None and len(outputs) > 1:
+         # A catch-all mirror of this very output would mirror it onto itself.
+@@ -847,6 +1079,8 @@ apply_preferred_modes() {
+   local scale
+   local synced
+   local user_scale
++  local host_displays
++  local host_scale
+   local -a modes=()
+   local -a outputs=()
+   local -a scales=()
+@@ -854,6 +1088,7 @@ apply_preferred_modes() {
+ 
+   # Several displays share the user's scale, so read the file once.
+   user_scale=$(configured_scale)
++  host_displays=$(host_displays_spec)
+   shopt -s nullglob
+   for connector in "$drm_root"/card*-Virtual-*; do
+     [[ -d $connector && -r $connector/status && -r $connector/edid ]] || continue
+@@ -861,15 +1096,22 @@ apply_preferred_modes() {
+ 
+     connector_name=${connector##*/}
+     output=${connector_name#*-}
+-    if ! preferred=$(preferred_mode_from_edid "$connector/edid" "$user_scale"); then
++    host_scale=$(host_scale_for_output "$output" "$host_displays")
++    if ! preferred=$(preferred_mode_from_edid "$connector/edid" "$user_scale" "$host_scale"); then
+       continue
+     fi
+     IFS=$'\t' read -r mode scale <<<"$preferred"
+     [[ -n $mode && -n $scale ]] || continue
++    raw_mode=""
++    if [[ -z $user_scale && -n $host_scale ]]; then
++      if raw_preferred=$(preferred_mode_from_edid "$connector/edid"); then
++        raw_mode=${raw_preferred%%$'\t'*}
++      fi
++    fi
+     outputs+=("$output")
+     modes+=("$mode")
+     scales+=("$scale")
+-    triples+=("$output" "$mode" "$scale")
++    triples+=("$output" "$mode" "$scale" "$raw_mode")
+   done
+   shopt -u nullglob
+   (( ${#outputs[@]} )) || { rm -f "$state_file" "$panel_modes_file"; return 0; }
+@@ -1105,9 +1347,13 @@ if [[ ${1:-} == --live-mode ]]; then
+   # A valid cache can carry a user-selected refresh. Independently check the
+   # active dimensions and rate, as the host may have just resized the window.
+   candidates=("$("$0" --panel-mode "$output")")
++  host_scale=$(host_scale_for_output "$output" "$(host_displays_spec)")
+   for connector in "$drm_root"/card*-"$output"; do
+     [[ -r $connector/status && -r $connector/edid ]] || continue
+     [[ $(<"$connector/status") == connected ]] || continue
++    if [[ -n $host_scale ]] && preferred=$(preferred_mode_from_edid "$connector/edid" "" "$host_scale"); then
++      candidates+=("${preferred%%$'\t'*}")
++    fi
+     if preferred=$(preferred_mode_from_edid "$connector/edid"); then
+       candidates+=("${preferred%%$'\t'*}")
+     fi
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index 8a4f955..902cb84 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -338,7 +338,7 @@ tar --sort=name --mtime="@$source_date_epoch" --owner=0 --group=0 --numeric-owne
+ # Revision 88 delivers the Omarchy 4.6 sudoers drop-ins (theme splash, Claude
+ # Chromium extension, no sudo lecture), polkit actions for curated installs,
+ # Chromium tmpfiles protection, and runtime 4.6.0-8.
+-compat_revision=88
++compat_revision=89
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >"/usr/lib/modules/$kernel_release/.tryomarchy-complete"
+ mkdir -p /var/lib/try-omarchy
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index c6a01f1..cd231d1 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -86,7 +86,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+         self.assertIn('ln -f /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index 33c2b93..944b2b5 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=88", finalize)
++        self.assertIn("compat_revision=89", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index 838b44c..bdc3977 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index bba0e21..0f94966 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index e4fa473..2c4434a 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index a498f91..9c21d8b 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index 45430ff..7722d4a 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=88", finalize)
++        self.assertIn("compat_revision=89", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index 4d2dea9..2316cd3 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=88', finalize)
++        self.assertIn('compat_revision=89', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index d28677d..47ee07b 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -359,7 +359,7 @@ watch(99, 'start', state)
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index 2dae10e..62b6b98 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index a78bf45..13061a8 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,7 +116,7 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+diff --git a/guest/tests/test_privilege_policies.py b/guest/tests/test_privilege_policies.py
+index f012855..47c6174 100644
+--- a/guest/tests/test_privilege_policies.py
++++ b/guest/tests/test_privilege_policies.py
+@@ -161,7 +161,7 @@ class PrivilegePoliciesTests(unittest.TestCase):
+     def test_packaging_and_compat_contract(self):
+         finalize = FINALIZE.read_text()
+         materialize = MATERIALIZE.read_text()
+-        self.assertIn('compat_revision=88', finalize)
++        self.assertIn('compat_revision=89', finalize)
+         self.assertIn('usr/share/try-omarchy/sudoers-4.6', finalize)
+         self.assertIn('usr/local/lib/try-omarchy/repair-privilege-policies', finalize)
+         self.assertTrue(REPAIR.stat().st_mode & stat.S_IXUSR)
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index c2b736d..dae6889 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,7 +170,7 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+         self.assertEqual(self.build_spec['upstream']['packageRelease'], 8)
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index d238842..d55ccc9 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -174,7 +174,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+         self.assertIn('etc/systemd/system/try-omarchy-snapshot-sync.service', paths)
+         self.assertIn('etc/systemd/system/multi-user.target.wants/try-omarchy-snapshot-sync.service', paths)
+-        self.assertIn('compat_revision=88', finalize)
++        self.assertIn('compat_revision=89', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -m 0644 "$guest_dir/$mirrorlist_input" "$root/etc/pacman.d/mirrorlist"', configure)
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index c8eedc7..a21a68e 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=88', finalizer)
++        self.assertIn('compat_revision=89', finalizer)
+         self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 8)
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index be70a94..49f333a 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=88", finalizer)
++        self.assertIn("compat_revision=89", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index 18e4ea4..c428444 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=88", finalize)
++        self.assertIn("compat_revision=89", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 4c254a4..3adc8fa 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -459,7 +459,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=88" in finalize_rootfs
++        "compat_revision=89" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
+@@ -1118,6 +1118,204 @@ HOTPLUG=1
+ 
+         (temporary_path / "waited-rules").touch()
+         sync_with("locked", {}, then=[resize_waits_for_reload])
++
++        # Host HiDPI scale and multi-display layout via tryomarchy.displays.
++        host_cmdline = temporary_path / "host-cmdline"
++        host_cmdline.write_text(
++            "root=/dev/vda tryomarchy.displays=1.5@0,0,5120x2880/1@5120,0,1920x1080\n",
++            encoding="utf-8",
++        )
++        # On Virtual-1 (5120x2880), host scale 1.5 snaps to closest clean 1.6
++        # (5120/1.6=3200, 2880/1.6=1800) and Virtual-2 sits right of it at 3200x0.
++        host_layout_rules = sync_with(
++            "host-layout-right",
++            {"monitors.lua": omarchy_monitors},
++            extra={"OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline)},
++        )
++        check(
++            any('output = "Virtual-1"' in r and 'scale = "1.6"' in r and 'position = "0x0"' in r for r in host_layout_rules)
++            and any('output = "Virtual-2"' in r and 'scale = "1"' in r and 'position = "3200x0"' in r for r in host_layout_rules),
++            f"native display sync applies host HiDPI scales and right-side layout: {host_layout_rules}",
++        )
++
++        # Monitor 2 physically on the LEFT of monitor 1 shifts both to non-negative coordinates.
++        host_cmdline.write_text(
++            "root=/dev/vda tryomarchy.displays=2@0,0,5120x2880/1@-1920,0,1920x1080\n",
++            encoding="utf-8",
++        )
++        host_layout_left = sync_with(
++            "host-layout-left",
++            {"monitors.lua": omarchy_monitors},
++            extra={"OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline)},
++        )
++        check(
++            any('output = "Virtual-1"' in r and 'scale = "2"' in r and 'position = "1920x0"' in r for r in host_layout_left)
++            and any('output = "Virtual-2"' in r and 'scale = "1"' in r and 'position = "0x0"' in r for r in host_layout_left),
++            f"native display sync shifts left-side secondary monitor to non-negative coordinates: {host_layout_left}",
++        )
++
++        # Explicit user scale in monitors.lua always outranks tryomarchy.displays.
++        host_cmdline.write_text(
++            "root=/dev/vda tryomarchy.displays=1.5\n",
++            encoding="utf-8",
++        )
++        explicit_scale_rules = sync_with(
++            "host-scale-user-wins",
++            {"monitors.lua": omarchy_monitors.replace('"auto"', "2")},
++            extra={"OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline)},
++        )
++        check(
++            any('output = "Virtual-1"' in r and 'scale = "2"' in r for r in explicit_scale_rules),
++            f"explicit monitors.lua scale outranks host DPI scale: {explicit_scale_rules}",
++        )
++
++        # Odd/maximized windowed sizes (e.g. 1920x973, 3840x2053, 3840x2054) at
++        # host scale 1.5 quantize active dimensions cleanly instead of flapping
++        # between 1.0, 1.5, and 2.0 on every resize.
++        def make_displayid_edid(width: int, height: int) -> bytes:
++            edid = bytearray(384)
++            edid[:8] = b"\x00\xff\xff\xff\xff\xff\xff\x00"
++            edid[21:23] = bytes([51, 29])
++            edid[126] = 2
++            did = bytearray(128)
++            did[:8] = bytes([0x70, 0x13, 0x17, 0x03, 0x00, 0x03, 0x00, 0x14])
++            # Pixel clock ~150 MHz, active width/height, 160 hblank, 48 hfront, 32 hsync, 45 vblank, 3 vfront, 5 vsync.
++            did[8:11] = (15000 - 1).to_bytes(3, "little")
++            did[11] = 0x80
++            did[12:14] = (width - 1).to_bytes(2, "little")
++            did[14:16] = (160 - 1).to_bytes(2, "little")
++            did[16:18] = (48 - 1).to_bytes(2, "little")
++            did[18:20] = (32 - 1).to_bytes(2, "little")
++            did[20:22] = (height - 1).to_bytes(2, "little")
++            did[22:24] = (45 - 1).to_bytes(2, "little")
++            did[24:26] = (3 - 1).to_bytes(2, "little")
++            did[26:28] = (5 - 1).to_bytes(2, "little")
++            did[28] = (-sum(did[1:28])) & 0xFF
++            did[127] = (-sum(did[:127])) & 0xFF
++            edid[256:384] = did
++            edid[127] = (-sum(edid[:127])) & 0xFF
++            return bytes(edid)
++
++        odd_drm = temporary_path / "drm-odd"
++        odd_conn = odd_drm / "card0-Virtual-1"
++        odd_conn.mkdir(parents=True)
++        (odd_conn / "status").write_text("connected\n", encoding="utf-8")
++        host_cmdline.write_text("root=/dev/vda tryomarchy.displays=1.5\n", encoding="utf-8")
++        for width, height, want_w, want_h in [
++            (1920, 973, 1920, 972),
++            (3840, 2053, 3840, 2052),
++            (3840, 2054, 3840, 2052),
++            (1707, 1001, 1704, 996),
++        ]:
++            (odd_conn / "edid").write_bytes(make_displayid_edid(width, height))
++            odd_rules = sync_with(
++                f"host-odd-{width}x{height}",
++                {"monitors.lua": omarchy_monitors},
++                extra={
++                    "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(odd_drm),
++                    "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                    "HYPRCTL_MONITORS": json.dumps([
++                        {"name": "Virtual-1", "description": "Red Hat Inc. Omarchy 1",
++                         "make": "Red Hat, Inc.", "model": "Omarchy 1", "serial": ""}
++                    ]),
++                },
++            )
++            check(
++                any(f" {want_w} " in r and f" {want_h} " in r and 'scale = "1.5"' in r for r in odd_rules),
++                f"odd windowed {width}x{height} at 1.5 quantizes to {want_w}x{want_h} @ 1.5: {odd_rules}",
++            )
++
++        # Saved display panel scale uses raw un-quantized EDID dimensions (e.g. 3840x2060 @ 2.5).
++        (odd_conn / "edid").write_bytes(make_displayid_edid(3840, 2060))
++        panel_rules = sync_with(
++            "host-panel-saved-scale",
++            {"monitors.lua": omarchy_monitors},
++            panel="3840x2060@60\t0x0\t2.5\t0\tRed Hat Inc. Omarchy 1\n",
++            extra={
++                "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(odd_drm),
++                "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                "HYPRCTL_MONITORS": json.dumps([
++                    {"name": "Virtual-1", "description": "Red Hat Inc. Omarchy 1",
++                     "make": "Red Hat, Inc.", "model": "Omarchy 1", "serial": ""}
++                ]),
++            },
++        )
++        check(
++            any('output = "Virtual-1"' in r and " 3840 " in r and " 2060 " in r and 'scale = "2.5"' in r for r in panel_rules),
++            f"saved display panel scale keeps raw 3840x2060 dimensions: {panel_rules}",
++        )
++
++        # Stacked 3-monitor layout: 3840x2160@200% on left + two 1920x1080@100% stacked on right -> zero overlap.
++        stack_drm = temporary_path / "drm-stack"
++        for idx, (mw, mh) in enumerate([(3840, 2160), (1920, 1080), (1920, 1080)], start=1):
++            cdir = stack_drm / f"card0-Virtual-{idx}"
++            cdir.mkdir(parents=True)
++            (cdir / "status").write_text("connected\n", encoding="utf-8")
++            (cdir / "edid").write_bytes(make_displayid_edid(mw, mh))
++        host_cmdline.write_text(
++            "root=/dev/vda tryomarchy.displays=2@0,0,3840x2160/1@3840,0,1920x1080/1@3840,1080,1920x1080\n",
++            encoding="utf-8",
++        )
++        stack_rules = sync_with(
++            "host-layout-stacked",
++            {"monitors.lua": omarchy_monitors},
++            extra={
++                "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(stack_drm),
++                "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                "HYPRCTL_MONITORS": json.dumps([
++                    {"name": f"Virtual-{i}", "description": f"Red Hat Inc. Omarchy {i}",
++                     "make": "Red Hat, Inc.", "model": f"Omarchy {i}", "serial": ""}
++                    for i in (1, 2, 3)
++                ]),
++            },
++        )
++        check(
++            any('output = "Virtual-1"' in r and 'position = "0x0"' in r for r in stack_rules)
++            and any('output = "Virtual-2"' in r and 'position = "1920x0"' in r for r in stack_rules)
++            and any('output = "Virtual-3"' in r and 'position = "1920x1080"' in r for r in stack_rules),
++            f"stacked mixed-DPI 3-monitor layout has zero overlap: {stack_rules}",
++        )
++
++        # Saved panel scale on Virtual-1 (1.0 instead of host 2.0) recalculates positions so outputs do not overlap.
++        panel_layout_rules = sync_with(
++            "host-layout-panel-scale",
++            {"monitors.lua": omarchy_monitors},
++            panel="\t\t1\t\tRed Hat Inc. Omarchy 1\n",
++            extra={
++                "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(stack_drm),
++                "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                "HYPRCTL_MONITORS": json.dumps([
++                    {"name": f"Virtual-{i}", "description": f"Red Hat Inc. Omarchy {i}",
++                     "make": "Red Hat, Inc.", "model": f"Omarchy {i}", "serial": ""}
++                    for i in (1, 2, 3)
++                ]),
++            },
++        )
++        check(
++            any('output = "Virtual-1"' in r and 'scale = "1"' in r and 'position = "0x0"' in r for r in panel_layout_rules)
++            and any('output = "Virtual-2"' in r and 'position = "3840x0"' in r for r in panel_layout_rules)
++            and any('output = "Virtual-3"' in r and 'position = "3840x1080"' in r for r in panel_layout_rules),
++            f"saved panel scale avoids overlapping neighboring displays: {panel_layout_rules}",
++        )
++
++        # Explicit non-auto catch-all position in monitors.lua suppresses host layout positioning.
++        explicit_pos_rules = sync_with(
++            "host-layout-explicit-pos",
++            {"monitors.lua": omarchy_monitors.replace('position = "auto"', 'position = "0x0"')},
++            extra={
++                "OMARCHY_DISPLAY_SYNC_DRM_ROOT": str(stack_drm),
++                "OMARCHY_DISPLAY_SYNC_CMDLINE": str(host_cmdline),
++                "HYPRCTL_MONITORS": json.dumps([
++                    {"name": f"Virtual-{i}", "description": f"Red Hat Inc. Omarchy {i}",
++                     "make": "Red Hat, Inc.", "model": f"Omarchy {i}", "serial": ""}
++                    for i in (1, 2, 3)
++                ]),
++            },
++        )
++        check(
++            all("position =" not in r for r in explicit_pos_rules),
++            f"explicit catch-all position suppresses host layout override: {explicit_pos_rules}",
++        )
+         check(
+             (temporary_path / "waited-rules").read_text(encoding="utf-8").splitlines() == [own_1, own_2],
+             "native display sync applies the waiting change once the other is done",
+-- 
+2.56.1
+

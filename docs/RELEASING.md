@@ -243,3 +243,23 @@ denied, the workflow keeps the pushed branch and reports a compare link. Forks
 do not run the job. An existing open or closed PR, or a leftover branch, for a
 release is never overwritten or recreated; after repairing it, dispatch CI with
 `build_guest=true` and merge it through the normal review process.
+
+## Publishing to WinGet
+
+After a stable release (`vX.Y.Z`) is published and its public assets are
+verified, generate the three `microsoft/winget-pkgs` manifests for
+`Omacom.TryOmarchy` from the published `TryOmarchy.exe.sha256`:
+
+```sh
+gh release download v1.0.0 -p TryOmarchy.exe.sha256 -D /tmp/winget-check
+python3 scripts/release/generate-winget-manifests.py \
+  --tag v1.0.0 \
+  --sha256-file /tmp/winget-check/TryOmarchy.exe.sha256 \
+  --output /path/to/winget-pkgs
+```
+
+Validate the generated folder with `winget validate --manifest ...` on Windows
+and open a pull request to `microsoft/winget-pkgs`. The package uses
+`InstallerType: portable` (`Commands: [try-omarchy]`): built-in updates keep
+the installed copy and shortcuts current, and launching `try-omarchy` after a
+`winget upgrade` refreshes the stable launcher copy in the data folder.

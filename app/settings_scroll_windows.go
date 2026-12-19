@@ -20,6 +20,7 @@ type settingsScrollControl struct {
 }
 type settingsScroll struct {
 	window, viewport             uintptr
+	scale                        uiScale
 	top, height, content, offset int32
 	controls                     []settingsScrollControl
 }
@@ -60,18 +61,20 @@ func (s *settingsScroll) move(offset int32) {
 }
 
 func (s *settingsScroll) handle(message, wParam uintptr) bool {
+	lineStep := s.scale.px(24)
+	wheelStep := s.scale.px(72)
 	switch message {
 	case 0x0115: // WM_VSCROLL
 		next := s.offset
 		switch wParam & 0xffff {
 		case 0:
-			next -= 24
+			next -= lineStep
 		case 1:
-			next += 24
+			next += lineStep
 		case 2:
-			next -= s.height - 24
+			next -= s.height - lineStep
 		case 3:
-			next += s.height - 24
+			next += s.height - lineStep
 		case 4, 5:
 			info := settingsScrollInfo{mask: 0x10}
 			info.size = uint32(unsafe.Sizeof(info))
@@ -85,7 +88,7 @@ func (s *settingsScroll) handle(message, wParam uintptr) bool {
 		s.move(next)
 		return true
 	case 0x020A: // WM_MOUSEWHEEL
-		s.move(s.offset - int32(int16(wParam>>16))/120*72)
+		s.move(s.offset - int32(int16(wParam>>16))/120*wheelStep)
 		return true
 	}
 	return false

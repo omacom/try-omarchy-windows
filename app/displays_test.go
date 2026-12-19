@@ -268,3 +268,88 @@ func TestDragEventsNameTheFirstHeadOnlyWithSeveralTablets(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayDeviceUsesPerOutputResolutions(t *testing.T) {
+	cfg := &config{
+		displays:      2,
+		useGpu:        true,
+		displayWidth:  3840,
+		displayHeight: 2160,
+		displayOutputs: []guestDisplayOutput{
+			{Width: 3840, Height: 2160, X: 0, Y: 0, DPI: 144},
+			{Width: 1920, Height: 1080, X: 3840, Y: 0, DPI: 96},
+		},
+	}
+	var device struct {
+		Outputs []struct {
+			Name   string `json:"name"`
+			Width  int    `json:"xres"`
+			Height int    `json:"yres"`
+		} `json:"outputs"`
+	}
+	if err := json.Unmarshal([]byte(displayDevice(cfg, 512<<20)), &device); err != nil {
+		t.Fatal(err)
+	}
+	if len(device.Outputs) != 2 || device.Outputs[0].Width != 3840 || device.Outputs[0].Height != 2160 ||
+		device.Outputs[1].Width != 1920 || device.Outputs[1].Height != 1080 {
+		t.Fatalf("unexpected outputs: %+v", device.Outputs)
+	}
+}
+
+func TestPlanGuestDisplayOutputsAndCmdline(t *testing.T) {
+	monitors := []hostMonitor{
+		{Name: `\\.\DISPLAY1`, Bounds: screenRect{0, 0, 3840, 2160}, Work: screenRect{0, 0, 3840, 2088}, Primary: true, DPI: 144},
+		{Name: `\\.\DISPLAY2`, Bounds: screenRect{3840, 0, 5760, 1080}, Work: screenRect{3840, 0, 5760, 1040}, Primary: false, DPI: 96},
+	}
+
+	// All displays fullscreen uses every connected monitor with its own resolution and DPI.
+	count, outputs := planGuestDisplayOutputs(true, fullscreenDisplayAll, 1, monitors, nil, 1920, 1080, true)
+	if count != 2 || len(outputs) != 2 {
+		t.Fatalf("all displays fullscreen: count=%d outputs=%+v", count, outputs)
+	}
+	if outputs[0].Width != 3840 || outputs[0].Height != 2160 || outputs[0].DPI != 144 ||
+		outputs[1].Width != 1920 || outputs[1].Height != 1080 || outputs[1].X != 3840 || outputs[1].DPI != 96 {
+		t.Fatalf("unexpected all-displays outputs: %+v", outputs)
+	}
+	if got := hostDisplaysCmdline(outputs, true); got != " tryomarchy.displays=1.5@0,0,3840x2160/1@3840,0,1920x1080" {
+		t.Fatalf("cmdline = %q", got)
+	}
+
+	// Without multi-display runtime, all displays falls back cleanly to the primary monitor.
+	count, outputs = planGuestDisplayOutputs(true, fullscreenDisplayAll, 1, monitors, nil, 1920, 1080, false)
+	if count != 1 || len(outputs) != 1 || outputs[0].DPI != 144 {
+		t.Fatalf("single-display fallback: count=%d outputs=%+v", count, outputs)
+	}
+	if got := hostDisplaysCmdline(outputs, false); got != " tryomarchy.displays=1.5" {
+		t.Fatalf("single HiDPI cmdline = %q", got)
+	}
+
+	// Standard 96-DPI single monitor emits no extra cmdline parameter.
+	single96 := []hostMonitor{{Name: `\\.\DISPLAY1`, Bounds: screenRect{0, 0, 1920, 1080}, Work: screenRect{0, 0, 1920, 1040}, Primary: true, DPI: 96}}
+	_, outputs96 := planGuestDisplayOutputs(false, "", 1, single96, []*windowPlacement{{Normal: screenRect{0, 0, 1280, 800}, Maximized: true}}, 1920, 1080, true)
+	if got := hostDisplaysCmdline(outputs96, false); got != "" {
+		t.Fatalf("96-DPI single monitor should not emit tryomarchy.displays, got %q", got)
+	}
+
+	// Windowed multi-display omits physical fullscreen coordinates and honors each display's own placement monitor DPI.
+	placements := []*windowPlacement{
+		{Normal: screenRect{0, 0, 1920, 1080}, Maximized: true},
+		{Normal: screenRect{3900, 50, 5100, 850}, Maximized: false, DPI: 96},
+	}
+	_, windowedMulti := planGuestDisplayOutputs(false, "", 2, monitors, placements, 1920, 1080, true)
+	if got := hostDisplaysCmdline(windowedMulti, false); got != " tryomarchy.displays=1.5/1" {
+		t.Fatalf("windowed multi cmdline = %q", got)
+	}
+}
+
+func TestMultiDisplayEnvironment(t *testing.T) {
+	base := []string{"Path=example", "sdl_video_minimize_on_focus_loss=1"}
+	single := multiDisplayEnvironment(base, false)
+	if len(single) != 1 || single[0] != "Path=example" {
+		t.Fatalf("single display env = %v", single)
+	}
+	multi := multiDisplayEnvironment(base, true)
+	if len(multi) != 2 || multi[0] != "Path=example" || multi[1] != minimizeOnFocusLossEnv+"=0" {
+		t.Fatalf("multi display env = %v", multi)
+	}
+}

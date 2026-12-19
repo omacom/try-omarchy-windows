@@ -47,6 +47,7 @@ type config struct {
 	memMiB                      int
 	displays                    int
 	displayWidth, displayHeight int
+	displayOutputs              []guestDisplayOutput
 	forwards                    []portForward
 	sshKey                      string
 	// Guest RAM chosen by the user (settings.json or -memory); 0 = automatic.

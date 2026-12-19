@@ -83,25 +83,31 @@ func showTransferProgress(progress *transferProgress) {
 	}
 	// WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW keeps background transfers from
 	// taking focus. Closing dismisses progress; Cancel explicitly stops copying.
+	s := newUIScale(primaryMonitorDPI())
 	title, _ := syscall.UTF16PtrFromString(uiText("transfer.window.title"))
-	hwnd, _, _ := procCreateWindowExW.Call(0x08000080, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), wsCaption|wsSysmenu|wsVisible, 120, 120, 500, 150, 0, 0, instance, 0)
+	hwnd, _, _ := procCreateWindowExW.Call(0x08000080, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), wsCaption|wsSysmenu|wsVisible, s.u(120), s.u(120), s.u(500), s.u(150), 0, 0, instance, 0)
 	if hwnd == 0 {
 		return
 	}
 	state := &transferWindow{progress: progress}
 	transferWindows.Store(hwnd, state)
-	font, _, _ := procGetStockObject.Call(defaultGuiFont)
-	control := func(class, label string, x, y, width, height int, id, style uintptr) uintptr {
+	font := createScaledUIFont(s.dpi(), 15, 400, "Segoe UI")
+	if font != 0 {
+		defer procDeleteObject.Call(font)
+	} else {
+		font, _, _ = procGetStockObject.Call(defaultGuiFont)
+	}
+	control := func(class, label string, x, y, width, height int32, id, style uintptr) uintptr {
 		c, _ := syscall.UTF16PtrFromString(class)
 		text, _ := syscall.UTF16PtrFromString(label)
 		handle, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(text)), wsChild|wsVisible|style, uintptr(x), uintptr(y), uintptr(width), uintptr(height), hwnd, id, instance, 0)
 		procSendMessageW.Call(handle, wmSetfont, font, 1)
 		return handle
 	}
-	state.status = control("STATIC", progress.text.Load().(string), 16, 12, 460, 44, 4500, ssNoprefix)
+	state.status = control("STATIC", progress.text.Load().(string), s.px(16), s.px(12), s.px(460), s.px(44), 4500, ssNoprefix)
 	cancelLabel := uiText("transfer.window.cancel")
-	cancelWidth := int(buttonWidthFor(font, 100, cancelLabel))
-	button := control("BUTTON", cancelLabel, 466-cancelWidth, 64, cancelWidth, 28, 2, wsTabstop)
+	cancelWidth := buttonWidthForScale(s, font, 100, cancelLabel)
+	button := control("BUTTON", cancelLabel, s.px(466)-cancelWidth, s.px(64), cancelWidth, s.px(28), 2, wsTabstop)
 	if state.status == 0 || button == 0 {
 		progress.cancel()
 		procDestroyWindow.Call(hwnd)

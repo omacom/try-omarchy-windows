@@ -89,4 +89,7 @@ func TestVersionInfoResourceMatchesCurrentVersion(t *testing.T) {
 			t.Errorf("versioninfo.rc has no %s", line)
 		}
 	}
+	if !bytes.Contains(syso, []byte("PerMonitorV2")) {
+		t.Error("rsrc_windows_amd64.syso is missing the PerMonitorV2 DPI manifest - rebuild it from versioninfo.rc")
+	}
 }

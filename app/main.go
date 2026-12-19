@@ -65,6 +65,7 @@ type config struct {
 	memMiB                      int
 	displays                    int
 	displayWidth, displayHeight int
+	displayOutputs              []guestDisplayOutput
 	// kernel-irqchip=off keeps WHPX from requesting nested virtualization,
 	// which some hosts advertise and then refuse (issue #19). Set by the
 	// startup retry, never by a flag.
@@ -200,6 +201,7 @@ func finishSetupCancellation(cfg *config, err error) bool {
 }
 
 func main() {
+	initProcessDPIAwareness()
 	// Windows runs this for an allowed link. The link is untrusted text, so
 	// it is never mixed with the ordinary flags; see parseURLActivation.
 	if dir, url, activation, ok := parseURLActivation(os.Args[1:]); activation {
@@ -218,7 +220,7 @@ func main() {
 	flag.BoolVar(&cfg.fresh, "fresh", false, "start over and retain the previous writable disk for recovery")
 	flag.IntVar(&cfg.displays, "displays", 1, "number of guest displays (1 to 16)")
 	flag.BoolVar(&cfg.fullscreen, "fullscreen", false, "start fullscreen (Immersive)")
-	flag.StringVar(&cfg.fullscreenDisplay, "fullscreen-display", "", "Windows display device for the first fullscreen output (empty: primary)")
+	flag.StringVar(&cfg.fullscreenDisplay, "fullscreen-display", "", "Windows display device for fullscreen (empty: primary, or \"all\" for all displays)")
 	flag.IntVar(&cfg.memOverrideMiB, "memory", 0, "guest RAM in MiB (default: sized to this PC)")
 	flag.IntVar(&cfg.cpuOverride, "cpus", 0, "guest CPUs (default: sized to this PC)")
 	resourceProfileFlag := flag.String("resource-profile", "", "resource preset: balanced, maximum-performance, or manual; -cpus and -memory override individual resources")
@@ -872,9 +874,10 @@ func main() {
 	const qemuExe = qemuExecutable
 	stockQemu := `C:\Program Files\qemu\` + qemuExe
 	_, stockErr := os.Stat(stockQemu)
-	haveStock := stockErr == nil && !cfg.portable && !snapshotRecovery && guestDisplayCount(cfg.displays) == 1
+	needsMultiDisplay := guestDisplayCount(cfg.displays) > 1 || (isAllDisplaysFullscreen(cfg.fullscreen, cfg.fullscreenDisplay) && len(hostMonitors()) > 1)
+	haveStock := stockErr == nil && !cfg.portable && !snapshotRecovery && !needsMultiDisplay
 	gpuRoot := ""
-	if !cfg.portable && !snapshotRecovery && guestDisplayCount(cfg.displays) == 1 {
+	if !cfg.portable && !snapshotRecovery && !needsMultiDisplay {
 		if _, ok := externalRuntimeQEMU(cfg.winqEmu); ok {
 			// A WINQ-EMU tree named with -winq stays under the user's control.
 			// Only the bundled runtime under cfg.dir is verified and updated.
@@ -1236,6 +1239,7 @@ func supervise(cfg *config, cmdline string) bool {
 		// launcher, which hides them first (boot_curtain_windows.go).
 		holdWindows := curtainUp.Load() && runtimeHoldsWindows(cfg.qemu)
 		proc.Env = heldWindowsEnvironment(proc.Env, holdWindows)
+		proc.Env = multiDisplayEnvironment(proc.Env, guestDisplayCount(cfg.displays) > 1)
 		curtainWaitsForFrame.Store(holdWindows && runtimeShowsHeldWindowsWithFrame(cfg.qemu))
 		if holdWindows {
 			logf("startup: QEMU's windows wait for the curtain to hide them")

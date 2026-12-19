@@ -209,11 +209,15 @@ func requestTrayTransfers(open func(), activate func(uintptr)) {
 }
 
 func dropWindowPosition(work screenRect, step uint32) (int32, int32) {
-	offset := int32(step%8) * 24
-	x := work.Left + 32 + offset
-	y := work.Top + 32 + offset
-	x = max(work.Left, min(x, work.Right-580))
-	y = max(work.Top, min(y, work.Bottom-380))
+	return dropWindowPositionForSize(work, step, 580, 380, uiScale(baseDPI))
+}
+
+func dropWindowPositionForSize(work screenRect, step uint32, width, height int32, s uiScale) (int32, int32) {
+	offset := int32(step%8) * s.px(24)
+	x := work.Left + s.px(32) + offset
+	y := work.Top + s.px(32) + offset
+	x = max(work.Left, min(x, work.Right-width))
+	y = max(work.Top, min(y, work.Bottom-height))
 	return x, y
 }
 
@@ -259,17 +263,47 @@ func runFileDropWindow(paths []string, userInitiated bool) {
 	}
 	title, _ := syscall.UTF16PtrFromString(uiText("drop.title"))
 	monitor, _, _ := user32.NewProc("MonitorFromWindow").Call(qemuHwnd.Load(), 2) // nearest monitor, primary if no VM
+	dpi := dpiForMonitor(monitor)
+	s := newUIScale(dpi)
 	info := monitorInfoEx{Size: uint32(unsafe.Sizeof(monitorInfoEx{}))}
-	work := screenRect{Right: 1024, Bottom: 768}
+	work := screenRect{Right: s.px(1024), Bottom: s.px(768)}
 	if ok, _, _ := procGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok != 0 {
 		work = info.Work
 	}
+	font := createScaledUIFont(s.dpi(), 15, 400, "Segoe UI")
+	if font != 0 {
+		defer procDeleteObject.Call(font)
+	} else {
+		font, _, _ = procGetStockObject.Call(defaultGuiFont)
+	}
+	pad := s.px(16)
+	chooseLabel, openLabel, closeLabel := uiText("drop.choose"), uiText("drop.open_received"), uiText("drop.close")
+	chooseWidth := buttonWidthForScale(s, font, 150, chooseLabel)
+	openWidth := buttonWidthForScale(s, font, 190, openLabel)
+	closeWidth := buttonWidthForScale(s, font, 100, closeLabel)
+	gap := s.px(10)
+	clientW := max(s.px(568), pad+chooseWidth+gap+openWidth+s.px(24)+closeWidth+pad)
+	innerW := clientW - 2*pad
+	introText := uiText("drop.intro")
+	_, introH := measureText(0, font, introText, innerW)
+	introH = max(s.px(44), introH)
+	listY := s.px(12) + introH + s.px(8)
+	listH := s.px(190)
+	statusY := listY + listH + s.px(10)
+	statusH := s.px(30)
+	buttonY := statusY + statusH + s.px(8)
+	buttonH := s.px(28)
+	clientH := buttonY + buttonH + s.px(16)
+	style := uintptr(wsCaption | wsSysmenu)
+	rect := [4]int32{0, 0, clientW, clientH}
+	adjustWindowRectForDPI(&rect, style, 0, s.dpi())
+	winW, winH := rect[2]-rect[0], rect[3]-rect[1]
 	step := uint32(0)
 	if !userInitiated {
 		step = receivedDropCascade.Add(1) - 1
 	}
-	x, y := dropWindowPosition(work, step)
-	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), wsCaption|wsSysmenu, uintptr(x), uintptr(y), 580, 380, 0, 0, instance, 0)
+	x, y := dropWindowPositionForSize(work, step, winW, winH, s)
+	hwnd, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), style, uintptr(x), uintptr(y), uintptr(winW), uintptr(winH), 0, 0, instance, 0)
 	if hwnd == 0 {
 		return
 	}
@@ -279,28 +313,23 @@ func runFileDropWindow(paths []string, userInitiated bool) {
 	}
 	state := &fileDropWindow{paths: append([]string(nil), paths...)}
 	fileDropWindows.Store(hwnd, state)
-	font, _, _ := procGetStockObject.Call(defaultGuiFont)
-	control := func(class, label string, x, y, width, height int, id, style uintptr) uintptr {
+	control := func(class, label string, x, y, width, height int32, id, style uintptr) uintptr {
 		c, _ := syscall.UTF16PtrFromString(class)
 		text, _ := syscall.UTF16PtrFromString(label)
 		h, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(text)), wsChild|wsVisible|style, uintptr(x), uintptr(y), uintptr(width), uintptr(height), hwnd, id, instance, 0)
 		procSendMessageW.Call(h, wmSetfont, font, 1)
 		return h
 	}
-	control("STATIC", uiText("drop.intro"), 16, 12, 536, 44, 0, ssNoprefix)
-	state.list = control("LISTBOX", "", 16, 64, 536, 190, 4600, wsBorder|wsVscroll|wsTabstop)
+	control("STATIC", introText, pad, s.px(12), innerW, introH, 0, ssNoprefix)
+	state.list = control("LISTBOX", "", pad, listY, innerW, listH, 4600, wsBorder|wsVscroll|wsTabstop)
 	for _, path := range paths {
 		text, _ := syscall.UTF16PtrFromString(filepath.Base(path))
 		procSendMessageW.Call(state.list, 0x180, 0, uintptr(unsafe.Pointer(text)))
 	}
-	state.status = control("STATIC", uiText("drop.ready"), 16, 264, 536, 30, 0, ssNoprefix)
-	chooseLabel, openLabel, closeLabel := uiText("drop.choose"), uiText("drop.open_received"), uiText("drop.close")
-	chooseWidth := int(buttonWidthFor(font, 150, chooseLabel))
-	openWidth := int(buttonWidthFor(font, 190, openLabel))
-	closeWidth := int(buttonWidthFor(font, 100, closeLabel))
-	control("BUTTON", chooseLabel, 16, 302, chooseWidth, 28, 4602, wsTabstop)
-	control("BUTTON", openLabel, 16+chooseWidth+10, 302, openWidth, 28, 4601, wsTabstop)
-	control("BUTTON", closeLabel, 552-closeWidth, 302, closeWidth, 28, 2, wsTabstop)
+	state.status = control("STATIC", uiText("drop.ready"), pad, statusY, innerW, statusH, 0, ssNoprefix)
+	control("BUTTON", chooseLabel, pad, buttonY, chooseWidth, buttonH, 4602, wsTabstop)
+	control("BUTTON", openLabel, pad+chooseWidth+gap, buttonY, openWidth, buttonH, 4601, wsTabstop)
+	control("BUTTON", closeLabel, clientW-pad-closeWidth, buttonY, closeWidth, buttonH, 2, wsTabstop)
 	if err := allowExplorerDrops(hwnd, func(window, message uintptr) error {
 		ok, _, err := user32.NewProc("ChangeWindowMessageFilterEx").Call(window, message, 1, 0) // MSGFLT_ALLOW
 		if ok == 0 {

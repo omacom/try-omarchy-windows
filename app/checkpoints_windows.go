@@ -238,32 +238,40 @@ func runCheckpointUI(dir string) error {
 	}
 	// Size controls from their text so longer translations fit. The original
 	// English layout is the minimum.
-	font, _, _ := procGetStockObject.Call(defaultGuiFont)
+	s := newUIScale(primaryMonitorDPI())
+	font := createScaledUIFont(s.dpi(), 15, 400, "Segoe UI")
+	if font != 0 {
+		defer procDeleteObject.Call(font)
+	} else {
+		font, _, _ = procGetStockObject.Call(defaultGuiFont)
+	}
 	textWidth := func(text string) int32 { w, _ := measureText(0, font, text, 0); return w }
-	buttonWidth := func(minimum int32, labels ...string) int32 { return buttonWidthFor(font, minimum, labels...) }
+	buttonWidth := func(minimum int32, labels ...string) int32 { return buttonWidthForScale(s, font, minimum, labels...) }
 	intro := uiText("snapshots.intro")
 	nameLabel := uiText("snapshots.name")
-	nameLabelWidth := max(int32(120), textWidth(nameLabel)+4)
+	nameLabelWidth := max(s.px(120), textWidth(nameLabel)+s.px(4))
 	createWidth := buttonWidth(140, uiText("snapshots.create"))
 	restoreWidth := buttonWidth(152, uiText("snapshots.restore"))
 	rollbackWidth := buttonWidth(130, uiText("snapshots.rollback"))
 	deleteWidth := buttonWidth(130, uiText("snapshots.delete"))
 	closeWidth := buttonWidth(140, uiText("snapshots.close"), uiText("snapshots.cancel_operation"))
-	width := max(int32(640), 16+restoreWidth+10+rollbackWidth+10+deleteWidth+36+closeWidth+16,
-		16+nameLabelWidth+4+200+14+createWidth+16)
-	inner := width - 32
+	pad := s.px(16)
+	gap := s.px(10)
+	width := max(s.px(640), pad+restoreWidth+gap+rollbackWidth+gap+deleteWidth+s.px(36)+closeWidth+pad,
+		pad+nameLabelWidth+s.px(4)+s.px(200)+s.px(14)+createWidth+pad)
+	inner := width - 2*pad
 	_, introHeight := measureText(0, font, intro, inner)
-	introHeight = max(int32(34), introHeight)
-	listY := 12 + introHeight + 6
-	rowY := listY + 188
-	buttonY := rowY + 42
-	statusY := buttonY + 42
-	height := statusY + 52
+	introHeight = max(s.px(34), introHeight)
+	listY := s.px(12) + introHeight + s.px(6)
+	rowY := listY + s.px(188)
+	buttonY := rowY + s.px(42)
+	statusY := buttonY + s.px(42)
+	height := statusY + s.px(52)
 	rect := [4]int32{0, 0, width, height}
 	style := uintptr(wsCaption | wsSysmenu)
-	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rect[0])), style, 0, 0)
+	adjustWindowRectForDPI(&rect, style, 0, s.dpi())
 	w, h := rect[2]-rect[0], rect[3]-rect[1]
-	work := [4]int32{0, 0, 1024, 768}
+	work := [4]int32{0, 0, s.px(1024), s.px(768)}
 	procSystemParametersInfoW.Call(0x30, 0, uintptr(unsafe.Pointer(&work[0])), 0)
 	x, y := work[0]+(work[2]-work[0]-w)/2, work[1]+(work[3]-work[1]-h)/2
 	if y < work[1] {
@@ -286,20 +294,20 @@ func runCheckpointUI(dir string) error {
 		procSendMessageW.Call(handle, wmSetfont, font, 1)
 		return handle
 	}
-	control("STATIC", intro, 16, 12, inner, introHeight, ssNoprefix, 0)
-	list = control("LISTBOX", "", 16, listY, inner, 178, wsBorder|wsVscroll|wsTabstop|1, listID)
-	control("STATIC", nameLabel, 16, rowY+4, nameLabelWidth, 24, ssNoprefix, 0)
-	createX := width - 16 - createWidth
-	nameX := 16 + nameLabelWidth + 4
-	name = control("EDIT", uiText("snapshots.default_name"), nameX, rowY, createX-14-nameX, 26, wsBorder|wsTabstop|esAutohscroll, nameID)
+	control("STATIC", intro, pad, s.px(12), inner, introHeight, ssNoprefix, 0)
+	list = control("LISTBOX", "", pad, listY, inner, s.px(178), wsBorder|wsVscroll|wsTabstop|1, listID)
+	control("STATIC", nameLabel, pad, rowY+s.px(4), nameLabelWidth, s.px(24), ssNoprefix, 0)
+	createX := width - pad - createWidth
+	nameX := pad + nameLabelWidth + s.px(4)
+	name = control("EDIT", uiText("snapshots.default_name"), nameX, rowY, createX-s.px(14)-nameX, s.px(26), wsBorder|wsTabstop|esAutohscroll, nameID)
 	procSendMessageW.Call(name, 0xC5, 160, 0) // EM_SETLIMITTEXT
-	create := control("BUTTON", uiText("snapshots.create"), createX, rowY, createWidth, 26, wsTabstop, createID)
-	restore := control("BUTTON", uiText("snapshots.restore"), 16, buttonY, restoreWidth, 28, wsTabstop, restoreID)
-	rollbackX := 16 + restoreWidth + 10
-	rollback := control("BUTTON", uiText("snapshots.rollback"), rollbackX, buttonY, rollbackWidth, 28, wsTabstop, rollbackID)
-	remove := control("BUTTON", uiText("snapshots.delete"), rollbackX+rollbackWidth+10, buttonY, deleteWidth, 28, wsTabstop, deleteID)
-	closeButton = control("BUTTON", uiText("snapshots.close"), width-16-closeWidth, buttonY, closeWidth, 28, wsTabstop, closeID)
-	status = control("STATIC", "", 16, statusY, inner, 40, ssNoprefix, 0)
+	create := control("BUTTON", uiText("snapshots.create"), createX, rowY, createWidth, s.px(26), wsTabstop, createID)
+	restore := control("BUTTON", uiText("snapshots.restore"), pad, buttonY, restoreWidth, s.px(28), wsTabstop, restoreID)
+	rollbackX := pad + restoreWidth + gap
+	rollback := control("BUTTON", uiText("snapshots.rollback"), rollbackX, buttonY, rollbackWidth, s.px(28), wsTabstop, rollbackID)
+	remove := control("BUTTON", uiText("snapshots.delete"), rollbackX+rollbackWidth+gap, buttonY, deleteWidth, s.px(28), wsTabstop, deleteID)
+	closeButton = control("BUTTON", uiText("snapshots.close"), width-pad-closeWidth, buttonY, closeWidth, s.px(28), wsTabstop, closeID)
+	status = control("STATIC", "", pad, statusY, inner, s.px(40), ssNoprefix, 0)
 	if controlErr != nil {
 		procDestroyWindow.Call(hwnd)
 		return controlErr

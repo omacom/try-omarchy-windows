@@ -60,6 +60,7 @@
   "settings.display.fullscreen": "全屏打开（沉浸式）",
   "settings.display.fullscreen_display": "全屏显示器",
   "settings.display.primary_automatic": "主显示器（自动）",
+  "settings.display.all_displays": "所有显示器",
   "settings.display.monitor": "{name}（{width} x {height}）",
   "settings.display.monitor_primary": "{name}（{width} x {height}）- 主显示器",
   "settings.display.disconnected": "{name}（已断开连接）",

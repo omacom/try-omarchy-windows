@@ -22,10 +22,9 @@ const (
 	minimumVisibleWidth      = 200
 	minimumVisibleHeight     = 120
 	windowPlacementSchemaNow = 1
-	// How much bigger an ordinary resizable window is than its client area,
-	// in the 96 DPI units the launcher works in (it is not DPI aware): 8 px
-	// borders left, right and bottom, and a 31 px caption with its top
-	// border. Windows 10 and 11 agree.
+	// How much bigger an ordinary resizable window is than its client area at
+	// 96 DPI: 8 px borders left, right and bottom, and a 31 px caption with
+	// its top border. Higher DPIs scale these values via windowFrameForDPI.
 	windowFrameWidth  = 16
 	windowFrameHeight = 39
 )
@@ -38,6 +37,7 @@ type windowPlacement struct {
 	// taskbars at the top or left of the monitor.
 	Normal    screenRect `json:"normal"`
 	Maximized bool       `json:"maximized"`
+	DPI       uint32     `json:"dpi,omitempty"`
 	SavedAt   time.Time  `json:"savedAt"`
 }
 
@@ -120,7 +120,12 @@ func (p *windowPlacement) sameAs(o *windowPlacement) bool {
 // frame. A console bigger than the client area made QEMU grow the window to
 // fit it, and the bigger window was remembered for the next launch.
 func (p *windowPlacement) consoleSize() (int, int) {
-	return int(p.Normal.width()) - windowFrameWidth, int(p.Normal.height()) - windowFrameHeight
+	return p.consoleSizeForDPI(baseDPI)
+}
+
+func (p *windowPlacement) consoleSizeForDPI(dpi uint32) (int, int) {
+	frameW, frameH := windowFrameForDPI(dpi)
+	return max(640, int(p.Normal.width()-frameW)), max(480, int(p.Normal.height()-frameH))
 }
 
 // fittedTo returns the placement moved, and shrunk if it has to be, so the
@@ -156,6 +161,26 @@ type hostMonitor struct {
 	Bounds  screenRect
 	Primary bool
 	Work    screenRect
+	DPI     uint32
+}
+
+// upgradeLegacyPlacement converts a window placement saved by an older
+// 96-DPI-virtualized launcher (DPI == 0) into physical pixels when the primary
+// display is scaled above 100%. Both restored and maximized entries scale their
+// Normal rectangle so maximized windows stay on the same physical monitor.
+func upgradeLegacyPlacement(p *windowPlacement, monitors []hostMonitor) *windowPlacement {
+	if p == nil || p.DPI != 0 || len(monitors) == 0 {
+		return p
+	}
+	dpi := monitors[0].DPI
+	if dpi <= baseDPI {
+		return p
+	}
+	s := newUIScale(dpi)
+	upgraded := *p
+	upgraded.Normal = screenRect{s.px(p.Normal.Left), s.px(p.Normal.Top), s.px(p.Normal.Right), s.px(p.Normal.Bottom)}
+	upgraded.DPI = dpi
+	return &upgraded
 }
 
 func primaryFirstMonitors(monitors []hostMonitor) []hostMonitor {
@@ -227,6 +252,9 @@ func fitPlacement(p *windowPlacement, monitors []hostMonitor) *windowPlacement {
 
 func displayPlacement(dir string, index int, monitors []hostMonitor) *windowPlacement {
 	p, err := loadDisplayPlacement(dir, index)
+	if err == nil && p != nil {
+		p = upgradeLegacyPlacement(p, monitors)
+	}
 	if err != nil || !usablePlacement(p, monitors) {
 		p = initialDisplayPlacement(index, workAreas(monitors)).workspacePlacement(monitors)
 	}
@@ -237,11 +265,12 @@ func windowedConsoleSize(p *windowPlacement, monitors []hostMonitor) (int, int) 
 	if p == nil {
 		return 1280, 800
 	}
-	if !p.Maximized {
-		return p.consoleSize()
-	}
 	monitor := placementMonitor(p.screenPlacement(monitors).Normal, monitors)
-	return int(monitor.Work.width()), int(monitor.Work.height()) - (windowFrameHeight - windowFrameWidth/2)
+	if !p.Maximized {
+		return p.consoleSizeForDPI(monitor.DPI)
+	}
+	frameW, frameH := windowFrameForDPI(monitor.DPI)
+	return int(monitor.Work.width()), int(monitor.Work.height()) - int(frameH-frameW/2)
 }
 
 // repairDisplayPlacement is deferred until a minimized window is restored or

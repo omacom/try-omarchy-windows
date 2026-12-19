@@ -275,24 +275,25 @@ func runUSBWindow(dir, qemu string, selection bool) error {
 		}
 		usbUIRegistered = true
 	}
+	sc := s.brand.scale
 	title, _ := syscall.UTF16PtrFromString(uiText("usb.title"))
 	style := uintptr(wsCaption | wsSysmenu | 0x02000000)
 	frame := [4]int32{}
-	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&frame)), style, 0, 0)
+	adjustWindowRectForDPI(&frame, style, 0, sc.dpi())
 	work := [4]int32{}
 	procSystemParametersInfoW.Call(0x30, 0, uintptr(unsafe.Pointer(&work)), 0)
-	width := int(min(int32(660), work[2]-work[0]-32-(frame[2]-frame[0])))
-	height := int(min(int32(350), work[3]-work[1]-32-(frame[3]-frame[1])))
-	rect := [4]int32{0, 0, int32(width), int32(height)}
-	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rect[0])), style, 0, 0)
+	width := min(sc.px(660), work[2]-work[0]-sc.px(32)-(frame[2]-frame[0]))
+	height := min(sc.px(350), work[3]-work[1]-sc.px(32)-(frame[3]-frame[1]))
+	rect := [4]int32{0, 0, width, height}
+	adjustWindowRectForDPI(&rect, style, 0, sc.dpi())
 	var err error
-	s.window, _, err = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), style|wsVisible, uintptr(work[0]+16), uintptr(work[1]+16), uintptr(rect[2]-rect[0]), uintptr(rect[3]-rect[1]), 0, 0, instance, 0)
+	s.window, _, err = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), style|wsVisible, uintptr(work[0]+sc.px(16)), uintptr(work[1]+sc.px(16)), uintptr(rect[2]-rect[0]), uintptr(rect[3]-rect[1]), 0, 0, instance, 0)
 	if s.window == 0 {
 		return err
 	}
 	s.brand.window(s.window)
 	var controlErr error
-	control := func(class, label string, x, y, width, height int, style, id uintptr) uintptr {
+	control := func(class, label string, x, y, width, height int32, style, id uintptr) uintptr {
 		c, _ := syscall.UTF16PtrFromString(class)
 		p, _ := syscall.UTF16PtrFromString(label)
 		h, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(p)), wsVisible|wsChild|style, uintptr(x), uintptr(y), uintptr(width), uintptr(height), s.window, id, instance, 0)
@@ -306,26 +307,27 @@ func runUSBWindow(dir, qemu string, selection bool) error {
 	if selection {
 		body = uiText("usb.intro.next_start")
 	}
-	control("STATIC", body, 16, 16, width-32, 40, ssNoprefix, 0)
-	s.list = control("LISTBOX", "", 16, 64, width-32, height-168, wsTabstop|wsBorder|wsVscroll|1, 4300)
-	s.status = control("STATIC", "", 16, height-94, width-32, 48, ssNoprefix, 0)
+	pad := sc.px(16)
+	control("STATIC", body, pad, pad, width-2*pad, sc.px(40), ssNoprefix, 0)
+	s.list = control("LISTBOX", "", pad, sc.px(64), width-2*pad, height-sc.px(168), wsTabstop|wsBorder|wsVscroll|1, 4300)
+	s.status = control("STATIC", "", pad, height-sc.px(94), width-2*pad, sc.px(48), ssNoprefix, 0)
 	attachLabel, releaseLabel := uiText("usb.attach"), uiText("usb.release")
 	if selection {
 		attachLabel, releaseLabel = uiText("usb.save_choice"), uiText("usb.dont_attach")
 	}
-	x := 16
+	x := pad
 	for _, button := range []struct {
 		text string
 		id   uintptr
 	}{{uiText("usb.refresh"), 4301}, {attachLabel, 4302}, {releaseLabel, 4303}} {
-		buttonWidth := int(buttonWidthFor(s.brand.font, 100, button.text))
-		s.buttons = append(s.buttons, control("BUTTON", button.text, x, height-44, buttonWidth, 28, wsTabstop, button.id))
-		x += buttonWidth + 12
+		buttonWidth := buttonWidthForScale(sc, s.brand.font, 100, button.text)
+		s.buttons = append(s.buttons, control("BUTTON", button.text, x, height-sc.px(44), buttonWidth, sc.px(28), wsTabstop, button.id))
+		x += buttonWidth + sc.px(12)
 	}
 	s.brand.primary, _, _ = user32.NewProc("GetDlgItem").Call(s.window, 4302)
 	closeLabel := uiText("usb.close")
-	closeWidth := int(buttonWidthFor(s.brand.font, 100, closeLabel))
-	control("BUTTON", closeLabel, width-16-closeWidth, height-44, closeWidth, 28, wsTabstop, 2)
+	closeWidth := buttonWidthForScale(sc, s.brand.font, 100, closeLabel)
+	control("BUTTON", closeLabel, width-pad-closeWidth, height-sc.px(44), closeWidth, sc.px(28), wsTabstop, 2)
 	if controlErr != nil {
 		procDestroyWindow.Call(s.window)
 		return controlErr

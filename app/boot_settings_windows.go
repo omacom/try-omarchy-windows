@@ -160,15 +160,31 @@ func bootCmdline(cfg *config, plan *bootPlan) string {
 	}
 	// Launch-UX contract (NOTES.md): guest console sized to the window it will
 	// actually get, so the picture fills it from the first frame.
-	conW, conH := screenSize(cfg.fullscreen)
-	if cfg.fullscreen {
-		conW, conH = fullscreenTargetSize(cfg.fullscreenDisplay)
-	}
+	monitors := hostMonitors()
+	var placements []*windowPlacement
 	if !cfg.fullscreen {
-		monitors := hostMonitors()
-		conW, conH = windowedConsoleSize(displayPlacement(cfg.dir, 0, monitors), monitors)
+		count := guestDisplayCount(cfg.displays)
+		if !plan.multiDisplayRuntime {
+			count = 1
+		}
+		placements = make([]*windowPlacement, count)
+		for i := range count {
+			placements[i] = displayPlacement(cfg.dir, i, monitors)
+		}
 	}
+	fallbackW, fallbackH := screenSize(cfg.fullscreen)
+	effectiveDisplays, outputs := planGuestDisplayOutputs(cfg.fullscreen, cfg.fullscreenDisplay, cfg.displays, monitors, placements, fallbackW, fallbackH, plan.multiDisplayRuntime)
+	cfg.displays = effectiveDisplays
+	cfg.displayOutputs = outputs
+	conW, conH := outputs[0].Width, outputs[0].Height
 	cfg.displayWidth, cfg.displayHeight = conW, conH
+	// Pass physical monitor layout when multiple fullscreen windows map onto
+	// distinct Windows displays (so Hyprland mirrors Windows Display Settings).
+	includeLayout := cfg.fullscreen && len(outputs) > 1 && len(monitors) >= len(outputs)
+	if displayArg := hostDisplaysCmdline(outputs, includeLayout); displayArg != "" {
+		cmdline += displayArg
+		logf("guest display layout:%s", displayArg)
+	}
 	share := cfg.share
 	bootShare.Store(&share)
 	return cmdline + fmt.Sprintf(" video=%dx%d", conW, conH)

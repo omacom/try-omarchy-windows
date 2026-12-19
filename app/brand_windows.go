@@ -32,6 +32,7 @@ type brandControl struct {
 }
 
 type windowBrand struct {
+	scale                                             uiScale
 	background, panel, text, panelText, muted, accent uintptr
 	brushes                                           []uintptr
 	font, heading                                     uintptr
@@ -43,15 +44,15 @@ type windowBrand struct {
 }
 
 func newWindowBrand() *windowBrand {
-	t := &windowBrand{panelControls: map[uintptr]bool{}, sectionControls: map[uintptr]bool{}}
+	return newWindowBrandForDPI(primaryMonitorDPI())
+}
+
+func newWindowBrandForDPI(dpi uint32) *windowBrand {
+	scale := newUIScale(dpi)
+	t := &windowBrand{scale: scale, panelControls: map[uintptr]bool{}, sectionControls: map[uintptr]bool{}}
 	t.refreshColors()
-	makeFont := func(size, weight int, name string) uintptr {
-		face, _ := syscall.UTF16PtrFromString(name)
-		font, _, _ := procCreateFontW.Call(^uintptr(size-1), 0, 0, 0, uintptr(weight), 0, 0, 0, 0, 0, 0, 5, 0, uintptr(unsafe.Pointer(face)))
-		return font
-	}
-	t.font = makeFont(15, 400, "Segoe UI")
-	t.heading = makeFont(25, 700, "Consolas")
+	t.font = createScaledUIFont(scale.dpi(), 15, 400, "Segoe UI")
+	t.heading = createScaledUIFont(scale.dpi(), 25, 700, "Consolas")
 	return t
 }
 
@@ -141,7 +142,8 @@ func (t *windowBrand) handle(hwnd, message, w, l uintptr) (uintptr, bool) {
 		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rect)))
 		procFillRect.Call(w, uintptr(unsafe.Pointer(&rect)), t.brushes[0])
 		if t.contentTop > 0 {
-			rect[0], rect[1], rect[2], rect[3] = 12, t.contentTop-8, rect[2]-12, rect[3]-108
+			padX, padTop, padBottom := t.scale.px(12), t.scale.px(8), t.scale.px(108)
+			rect[0], rect[1], rect[2], rect[3] = padX, t.contentTop-padTop, rect[2]-padX, rect[3]-padBottom
 			procFillRect.Call(w, uintptr(unsafe.Pointer(&rect)), t.brushes[1])
 		}
 		return 1, true
@@ -212,11 +214,12 @@ func (t *windowBrand) handle(hwnd, message, w, l uintptr) (uintptr, bool) {
 		}
 		procDrawTextW.Call(item.dc, uintptr(unsafe.Pointer(&label[0])), n, uintptr(unsafe.Pointer(&rect)), 0x1|0x4|0x20) // center, vertical center, single line
 		if item.state&0x10 != 0 {
+			inset := t.scale.px(4)
 			rect = item.rect
-			rect[0] += 4
-			rect[1] += 4
-			rect[2] -= 4
-			rect[3] -= 4
+			rect[0] += inset
+			rect[1] += inset
+			rect[2] -= inset
+			rect[3] -= inset
 			procDrawFocusRect.Call(item.dc, uintptr(unsafe.Pointer(&rect)))
 		}
 		return 1, true

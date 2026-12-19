@@ -222,7 +222,7 @@ func TestSignInFullscreenSettingsNative(t *testing.T) {
 		if enable {
 			procSendMessageW.Call(full, 0x00f5, 0, 0)
 		}
-		procSendMessageW.Call(display, 0x14e, 1, 0) // first named display
+		procSendMessageW.Call(display, 0x14e, 2, 0) // first named display (after automatic and all displays)
 		procSendMessageW.Call(window, wmCommand, settingsSaveID, 0)
 		select {
 		case err := <-done:
