@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -97,15 +98,18 @@ func memoryStarved(cfg *config) bool {
 	return err == nil && bytes.Contains(data, []byte("cannot set up guest memory"))
 }
 
-var logFile *os.File
-
-// earlyLog holds lines written before shell.log is opened (update recovery,
-// settings, the restored-payload decision) so they land at the top of the
-// session's log instead of vanishing.
-var earlyLog []string
+// logMu guards logFile and earlyLog. Guest agents, the UI and the update code
+// all log from their own goroutines, so the two are not safe to touch unlocked.
+var (
+	logMu    sync.Mutex
+	logFile  *os.File
+	earlyLog []string
+)
 
 func logf(format string, a ...any) {
 	line := fmt.Sprintf("%s %s", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
+	logMu.Lock()
+	defer logMu.Unlock()
 	if logFile != nil {
 		fmt.Fprintln(logFile, line)
 	} else if len(earlyLog) < 200 {
@@ -115,6 +119,13 @@ func logf(format string, a ...any) {
 
 // flushEarlyLog writes the lines held while shell.log was not open.
 func flushEarlyLog() {
+	logMu.Lock()
+	defer logMu.Unlock()
+	flushEarlyLogLocked()
+}
+
+// flushEarlyLogLocked is flushEarlyLog for callers that already hold logMu.
+func flushEarlyLogLocked() {
 	if logFile == nil {
 		return
 	}
@@ -174,10 +185,12 @@ func finishSetupCancellation(cfg *config, err error) bool {
 	}
 	getUI().setStatus("%s", uiText("status.cancelling"))
 	logf("setup cancelled by user")
+	logMu.Lock()
 	if logFile != nil {
 		logFile.Close()
 		logFile = nil
 	}
+	logMu.Unlock()
 	executable, _ := os.Executable()
 	if cleanupErr := cleanupCancelledSetup(cfg.dir, executable, cancelRemovesAll.Load()); cleanupErr != nil {
 		errorBox(uiTextWith("setup.cancel.cleanup_failed", map[string]string{"error": cleanupErr.Error(), "path": cfg.dir}))
@@ -669,15 +682,17 @@ func main() {
 		fatal(uiTextWith("fatal.host_state_directory", map[string]string{"error": err.Error()}))
 	}
 	consoleStderr := os.Stderr
+	logMu.Lock()
 	logFile, _ = os.OpenFile(filepath.Join(cfg.vmDir, "shell.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if logFile != nil {
-		flushEarlyLog()
+		flushEarlyLogLocked()
 		// A windowsgui process has no console: an unhandled panic (any
 		// goroutine) writes its trace to stderr and vanishes. It happened - the
 		// shell died silently mid-session leaving QEMU orphaned. Route stderr
 		// into the log so the next death has a trace.
 		os.Stderr = logFile
 	}
+	logMu.Unlock()
 	logf("---- %s starting ----", appTitle)
 
 	// The splash IS the launch experience: it appears here and stays on screen
@@ -977,10 +992,14 @@ func main() {
 	} else if offer && !runtimeCleanExit && msgBox(uiText("shutdown.unclean_recovery"), mbYesNo|mbIconQuestion|mbDefbutton2) == idYes {
 		// A restore moves the vm folder aside, which Windows refuses while
 		// this process holds shell.log open inside it.
+		logMu.Lock()
 		resumeLog := suspendLogFile(&logFile, &os.Stderr, consoleStderr)
+		logMu.Unlock()
 		err := runRecoveryUI(cfg.dir, "snapshots")
+		logMu.Lock()
 		resumeLog()
-		flushEarlyLog()
+		flushEarlyLogLocked()
+		logMu.Unlock()
 		if err != nil {
 			logf("snapshot recovery: %v", err)
 			errorBox(err.Error())
