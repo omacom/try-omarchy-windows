@@ -4,7 +4,7 @@ This guide covers setup, everyday controls, storage, and advanced options. For h
 
 ## Install and update
 
-Download [TryOmarchy.exe](https://github.com/omacom/try-omarchy-windows/releases/latest/download/TryOmarchy.exe) (~10 MB, [SHA256](https://github.com/omacom/try-omarchy-windows/releases/latest/download/TryOmarchy.exe.sha256)) and open it. First run asks where to store the virtual machine, graphics runtime, and downloads. Use the default Local AppData location or choose another local drive or folder. If Windows Hypervisor Platform is not enabled, setup asks permission to enable it and restarts once. Choose how to sign in before the downloads begin. Your own account is preselected and uses Omarchy's setup form to pick a username and password. The quick start skips that form and signs in as `omarchy` / `omarchy`. The app then downloads the GPU runtime (a portable [WINQ-EMU](https://github.com/cmspam/winq-emu) tree, ~84 MB) and the Omarchy image (~2 GB), both SHA256-verified, and starts Omarchy. Later launches open Settings before boot unless you choose a direct-launch shortcut.
+Download [TryOmarchy.exe](https://github.com/omacom/try-omarchy-windows/releases/latest/download/TryOmarchy.exe) (~10 MB, [SHA256](https://github.com/omacom/try-omarchy-windows/releases/latest/download/TryOmarchy.exe.sha256)) and open it. First run asks where to store the virtual machine, graphics runtime, and downloads. Use the default Local AppData location or choose another local drive or folder. If Windows Hypervisor Platform is not enabled, setup asks permission to enable it and restarts once. Choose how to sign in before the downloads begin. Your own account is preselected and uses Omarchy's setup form to pick a username and password. The quick start skips that form and signs in as `omarchy` / `omarchy`. The app then downloads the GPU runtime (a portable [WINQ-EMU](https://github.com/cmspam/winq-emu) tree, ~17 MB) and the Omarchy image (~1.9 GB), both SHA256-verified, and starts Omarchy. Later launches open Settings before boot unless you choose a direct-launch shortcut.
 
 Setup keeps Cancel visible and supports Tab, Shift+Tab, Enter and Escape. The
 progress bar moves while a phase has no known total and shows measured progress
@@ -88,11 +88,15 @@ command line wins for that launch:
 ```
 
 `fullscreen` is the Immersive mode (`-fullscreen`). The General page's
-**Fullscreen display** choice directs the first guest output to a selected
-Windows monitor; an empty `fullscreenDisplay` uses the primary monitor. If a
-selected monitor is disconnected, that launch uses the primary monitor and
-retains the choice for when it reconnects. The matching flag is
-`-fullscreen-display`. `memoryMiB` overrides the
+**Fullscreen display** choice directs fullscreen output to the primary monitor
+(empty), a specific Windows monitor, or **All displays** (`"all"`), which
+places a fullscreen Omarchy display on every connected Windows monitor arranged
+to match Windows Display Settings. If a selected single monitor is
+disconnected, that launch uses the primary monitor and retains the choice for
+when it reconnects. The matching flag is `-fullscreen-display`. By default,
+Omarchy also matches your Windows display scaling on HiDPI screens unless you
+set a scale in Omarchy's display panel or `~/.config/hypr/monitors.lua`.
+`memoryMiB` overrides the
 automatic guest RAM sizing (`-memory`, 0 keeps it automatic), `cpus` overrides
 the automatic vCPU count (`-cpus`, 0 keeps it automatic), `share` remembers
 the Windows folder shared into Omarchy (`-share`), `shareDisabled` turns that

@@ -4,41 +4,37 @@ Try Omarchy runs the full x86_64 Arch Linux environment used by Omarchy. It is n
 
 ## What works
 
-- Omarchy desktop apps, themes, menus, keybindings, and screensavers
-- Arch packages installed with `pacman`
+- Omarchy 4.6 desktop apps, themes, menus, keybindings, live theme backgrounds, and screensavers
+- Arch packages installed with `pacman` from Omarchy's frozen stable Arch snapshot
 - AUR packages installed with the preinstalled `yay` helper and the included `base-devel` toolchain
-- Graphical Linux applications, including Visual Studio Code
+- Graphical Linux applications, including Visual Studio Code and Chrome
 - Web browsing and outbound networking through the Windows connection
-- Audio, two-way text, image, file and folder clipboard sharing, and persistent files inside the guest
-- Windows battery and charging state inside Omarchy, and live return of unused guest RAM to Windows with the bundled runtime
-- Approved Windows desktop apps in the Omarchy launcher, opening on the Windows desktop with a tray action to return
+- Live Windows audio playback and recording device switching, host volume sync, camera and microphone support, two-way text, image, file and folder clipboard sharing, direct file drops into apps, and persistent files inside the guest
+- Automatic HiDPI scaling matching Windows display scale, fullscreen across one monitor or **All displays**, and Windows battery and live unused-RAM reclamation with the bundled runtime
+- Approved Windows desktop apps in the Omarchy launcher, opening shared files in Windows apps (**Open in Windows**), and opening approved Windows URL schemes inside Omarchy
 - Host-folder sharing through the recommended `Omarchy Shared` folder or
-  `-share <folder>` when the WINQ-EMU runtime is available, including CPU rendering
+  `-share <folder>` when the bundled WINQ-EMU runtime is available, including CPU rendering
 
 ## Current limits
 
 - 64-bit Windows 10 or 11 with hardware virtualization is required.
 - ARM64 Windows PCs (Snapdragon and similar) are not supported: the launcher, runtime, and guest image are all x86_64, and setup stops with an explanation instead of blaming virtualization settings.
-- GPU acceleration depends on the patched WINQ-EMU runtime and compatible Windows graphics drivers. Try Omarchy falls back to CPU rendering when that path is unavailable.
-- USB management exists, but general physical-device compatibility remains unvalidated. V20 camera and microphone capture passed on the AMD test laptop; additional device combinations remain unverified, and arbitrary PCI passthrough is unsupported.
-- Networking uses QEMU NAT. Services inside the guest are not exposed to the Windows network automatically.
-- Public `v0.3.0` ships the bundled r20c runtime for live audio routing and free-page reporting. Public `v0.2.0` used r19. A separately installed `C:\WINQ-EMU` is user-managed and can be selected instead; older external builds may not support free-page reporting.
-- Windows Hello approval for guest `sudo` is opt-in and needs Windows Hello on the PC; see [Windows Hello for guest sudo](WINDOWS-HELLO.md). Guest password authentication always remains available.
-- Public `v0.3.0` uses r20c for live playback and recording device switching from host Settings and Omarchy's guest audio picker. Saved choices persist across guest reboots, and microphone access changes apply at the next VM start. Public `v0.2.0` remains a previous startup-only release. Two physical endpoints per direction and hotplug remain untested.
-- Approved Windows apps open on the Windows desktop. Displaying a Windows app as an embedded Hyprland window is not implemented.
+- GPU acceleration depends on the bundled WINQ-EMU runtime and compatible Windows graphics drivers. Try Omarchy falls back to CPU rendering when that path is unavailable.
+- Venus (Vulkan acceleration) stays off by default on NVIDIA GPUs until driver stability is verified; VirGL OpenGL and CPU rendering remain available.
+- USB management exists, but general physical-device compatibility remains unvalidated. Camera and microphone capture passed on AMD Windows 11 hardware; additional device combinations remain unverified, and arbitrary PCI passthrough is unsupported.
+- Networking uses QEMU NAT with loopback and opt-in LAN port forwarding. True bridged LAN networking is not implemented.
+- The bundled source-built runtime (`r31`) ships live audio routing, free-page reporting, zero-blackout fullscreen transitions, crisp 1:1 fullscreen drawing, and clean guest shutdown on launcher exit. A separately installed runtime given with `-winq` is user-managed.
+- Windows Hello approval for guest `sudo` and 1Password unlock is opt-in and needs Windows Hello on the PC; see [Windows Hello for guest sudo](WINDOWS-HELLO.md). Guest password authentication always remains available.
+- Live playback and recording device switching works from host Settings and Omarchy's guest audio picker and persists across guest reboots; microphone access changes apply at the next VM start.
+- Approved Windows apps open on the Windows desktop with a tray action to return. Displaying a Windows app as an embedded Hyprland window is not implemented.
 - Host-folder sharing is not available with an external stock QEMU fallback.
-- Text and image clipboard sharing work in both directions (images travel as
-  PNG, up to 16 MiB). V20 streams file/folder clipboard transfers and accepts native
-  Windows file drops without a blocking transfer window. Supported folders receive
-  the files directly. A drop on another app, such as a browser upload area,
-  saves the files to Downloads and then drags them into that app, as long as
-  the pointer stays where it was dropped; otherwise they stay in Downloads.
-- Portable mode is experimental pending external-drive and second-PC acceptance.
-  Accelerated saved-session/RAM resume and bridged networking are not ready for use.
-- The launcher boots its pinned kernel and initramfs from the release image, and the guest's pacman configuration holds the `linux` package so `pacman -Syu` and `omarchy-update` leave it alone. Kernel updates arrive with guest-image updates, which also carry the matching modules onto existing disks. Forcing a different kernel package into the guest leaves it out of sync with those boot files.
-- Configuration export and restore are available through `try-omarchy-export`; see [the migration guide](MIGRATION.md). [Stopped-VM backup and restore](BACKUP.md) are available from Settings or command-line options. Reset can retain the old disk and offer a full backup first. Snapshots, restore-as-copy and rollback are also available.
+- Text and image clipboard sharing work in both directions (images travel as PNG, up to 16 MiB). File and folder clipboard transfers stream up to 100 GiB and 10,000 entries, and native Windows file drops land directly in an open Files folder or drag into the app under the pointer (falling back to Downloads if the pointer moves).
+- Portable mode is experimental pending broader external-drive and second-PC testing. Accelerated saved-session/RAM resume is not supported.
+- S3 Windows sleep pauses and resumes Omarchy automatically; Windows Modern Standby (S0) does not deliver a suspend notification to desktop apps.
+- The launcher boots its pinned kernel and initramfs from the release image, and the guest's pacman configuration holds `linux` and `linux-headers` so `pacman -Syu` and `omarchy-update` leave them alone. Kernel updates arrive with guest-image updates, which also carry matching modules onto existing disks.
+- One-command migration to a real Omarchy installation is built into Settings > Recovery > Install Omarchy and `try-omarchy-export`; see [the migration guide](MIGRATION.md). [Stopped-VM backup and restore](BACKUP.md), snapshots, rollback, disk growth, space reclaim, and installation moves are available from Settings or command-line options.
 
-Compatibility varies with Windows, CPU, GPU, and driver combinations. When reporting a problem, include those details and whether Try Omarchy selected GPU or CPU rendering.
+Compatibility varies with Windows, CPU, GPU, and driver combinations. When reporting a problem, include a diagnostics bundle from the tray and whether Try Omarchy selected GPU or CPU rendering.
 
 ## Games, Blender, and Godot
 
