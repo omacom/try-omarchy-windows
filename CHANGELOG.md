@@ -1,5 +1,32 @@
 # Changelog
 
+## v1.0.0 - 2026-12-19
+
+- **Automatic Windows HiDPI scaling:** The launcher passes each monitor's
+  Windows DPI scale to the guest (`tryomarchy.displays`) so Omarchy starts
+  scaled to match Windows automatically. Odd windowed resizes quantize cleanly
+  to keep the requested scale stable without flapping, while explicit choices in
+  Omarchy's display panel or `monitors.lua` continue to take precedence (#459).
+- **All displays fullscreen:** Choosing **All displays** in Settings > General
+  (or `-fullscreen-display all`) opens fullscreen Omarchy on every connected
+  Windows monitor, arranged to match Windows Display Settings across single-DPI
+  and mixed-DPI layouts. Multi-display fullscreen keeps peer monitors open
+  across startup, focus switches, Windows app switches, and `Ctrl+Alt+F`
+  toggles (#459).
+- **Per-Monitor v2 DPI-aware launcher:** `TryOmarchy.exe` embeds a Per-Monitor
+  v2 DPI manifest and scales all Win32 dialogs (Launcher, Settings, Choice,
+  Snapshots, Transfers, File Drop, USB Devices, and Add LAN forward) for crisp
+  text on 125%, 150%, and 200%+ displays. Legacy 96-DPI saved window placements
+  (both normal and maximized) upgrade cleanly to physical coordinates (#459).
+- **WinGet manifests and v1.0 documentation:** Added
+  `scripts/release/generate-winget-manifests.py` for `Omacom.TryOmarchy`,
+  refreshed the compatibility, desktop controls, user guide, release, and
+  README docs for v1.0, and updated the guest package lock (`google-chrome`
+  159.0.8154.112-1, `kmscon` 10.1.3-2, `pi-coding-agent` 1.10.0-1,
+  `playwright-cli` 0.1.27-1) (#459).
+- **Windows CI coverage:** Windows CI now runs the registry test suite and Go
+  race detector (`-race`) on every pull request (#437, #438).
+
 ## v0.18.1 - 2026-12-11
 
 - Theme changes no longer ask for a sudo password or pop a polkit prompt on
