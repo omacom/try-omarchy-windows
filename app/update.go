@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	currentVersion         = "v0.18.1"
+	currentVersion         = "v1.0.0"
 	defaultUpdateURL       = "https://github.com/omacom/try-omarchy-windows/releases/latest/download/update-v2.json"
 	legacyReleaseBase      = "https://github.com/tsouth89/try-omarchy-windows/releases/download/"
 	transferredReleaseBase = "https://github.com/omacom/try-omarchy-windows/releases/download/"

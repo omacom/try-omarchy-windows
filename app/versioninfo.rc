@@ -18,8 +18,8 @@
 1 24 "TryOmarchy.manifest"
 
 1 VERSIONINFO
-FILEVERSION 0, 18, 1, 0
-PRODUCTVERSION 0, 18, 1, 0
+FILEVERSION 1, 0, 0, 0
+PRODUCTVERSION 1, 0, 0, 0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -32,12 +32,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Omacom"
             VALUE "FileDescription", "Try Omarchy"
-            VALUE "FileVersion", "v0.18.1"
+            VALUE "FileVersion", "v1.0.0"
             VALUE "InternalName", "TryOmarchy"
             VALUE "LegalCopyright", "Copyright (c) 2026 Try Omarchy contributors"
             VALUE "OriginalFilename", "TryOmarchy.exe"
             VALUE "ProductName", "Try Omarchy"
-            VALUE "ProductVersion", "v0.18.1"
+            VALUE "ProductVersion", "v1.0.0"
         END
     END
     BLOCK "VarFileInfo"
