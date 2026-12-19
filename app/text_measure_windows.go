@@ -41,9 +41,15 @@ func measureText(hwnd, font uintptr, text string, width int32) (int32, int32) {
 // buttonWidthFor returns a width that fits every label in font, never less
 // than minimum, the width the English layout was designed with.
 func buttonWidthFor(font uintptr, minimum int32, labels ...string) int32 {
+	return buttonWidthForScale(uiScale(baseDPI), font, minimum, labels...)
+}
+
+func buttonWidthForScale(scale uiScale, font uintptr, minimum int32, labels ...string) int32 {
+	minimum = scale.px(minimum)
+	pad := scale.px(24)
 	for _, label := range labels {
 		w, _ := measureText(0, font, label, 0)
-		minimum = max(minimum, w+24)
+		minimum = max(minimum, w+pad)
 	}
 	return minimum
 }

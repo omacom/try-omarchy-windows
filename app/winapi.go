@@ -468,6 +468,7 @@ func enumTitleProc(hwnd, _ uintptr) uintptr {
 		if restored := state.repairTopology(userPlacement(hwnd), beingDragged(hwnd), enumTitleMonitorDetails, func(p *windowPlacement) bool {
 			return correctPlacement(hwnd, p)
 		}); restored != nil {
+			restored.DPI = newUIScale(placementMonitor(restored.Normal, enumTitleMonitorDetails).DPI).dpi()
 			restored.SavedAt = time.Now()
 			if saveDisplayPlacement(enumTitleDir, state.index, *restored) == nil {
 				state.last = restored
@@ -503,6 +504,7 @@ func enumTitleProc(hwnd, _ uintptr) uintptr {
 		now := userPlacement(hwnd)
 		switch nextPlacementStep(now, state.last, state.target, takeUserMoved(hwnd), beingDragged(hwnd), !guestFollowsWindow.Load()) {
 		case placementSave:
+			now.DPI = newUIScale(placementMonitor(now.Normal, enumTitleMonitorDetails).DPI).dpi()
 			now.SavedAt = time.Now()
 			if saveDisplayPlacement(enumTitleDir, state.index, *now) == nil {
 				state.last = now

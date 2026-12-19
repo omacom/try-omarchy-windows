@@ -98,21 +98,27 @@ func chooseLANForward(parent uintptr) (lanForwardChoice, error) {
 		}
 		lanDialogRegistered = true
 	}
+	s := newUIScale(dpiForWindow(parent))
 	title, _ := syscall.UTF16PtrFromString(uiText("lan.title"))
 	style := uintptr(wsCaption | wsSysmenu)
-	rect := [4]int32{0, 0, 430, 230}
-	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rect[0])), style, 0, 0)
+	rect := [4]int32{0, 0, s.px(430), s.px(230)}
+	adjustWindowRectForDPI(&rect, style, 0, s.dpi())
 	var bounds [4]int32
 	procGetWindowRect.Call(parent, uintptr(unsafe.Pointer(&bounds[0])))
-	state.window, _, err = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), style|wsVisible, uintptr(bounds[0]+24), uintptr(bounds[1]+32), uintptr(rect[2]-rect[0]), uintptr(rect[3]-rect[1]), parent, 0, instance, 0)
+	state.window, _, err = procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)), style|wsVisible, uintptr(bounds[0]+s.px(24)), uintptr(bounds[1]+s.px(32)), uintptr(rect[2]-rect[0]), uintptr(rect[3]-rect[1]), parent, 0, instance, 0)
 	if state.window == 0 {
 		return lanForwardChoice{}, err
 	}
 	procEnableWindow.Call(parent, 0)
 	defer procEnableWindow.Call(parent, 1)
-	font, _, _ := procGetStockObject.Call(defaultGuiFont)
+	font := createScaledUIFont(s.dpi(), 15, 400, "Segoe UI")
+	if font != 0 {
+		defer procDeleteObject.Call(font)
+	} else {
+		font, _, _ = procGetStockObject.Call(defaultGuiFont)
+	}
 	var controlErr error
-	control := func(class, label string, x, y, width, height int, style, id uintptr) uintptr {
+	control := func(class, label string, x, y, width, height int32, style, id uintptr) uintptr {
 		c, _ := syscall.UTF16PtrFromString(class)
 		text, _ := syscall.UTF16PtrFromString(label)
 		h, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(text)), wsVisible|wsChild|style, uintptr(x), uintptr(y), uintptr(width), uintptr(height), state.window, id, instance, 0)
@@ -123,30 +129,30 @@ func chooseLANForward(parent uintptr) (lanForwardChoice, error) {
 		guardWheel(h, class, style)
 		return h
 	}
-	control("STATIC", uiText("lan.adapter"), 16, 16, 398, 22, ssNoprefix, 0)
-	state.address = control("COMBOBOX", "", 16, 40, 398, 180, wsTabstop|wsVscroll|3, 4201)
+	control("STATIC", uiText("lan.adapter"), s.px(16), s.px(16), s.px(398), s.px(22), ssNoprefix, 0)
+	state.address = control("COMBOBOX", "", s.px(16), s.px(40), s.px(398), s.px(180), wsTabstop|wsVscroll|3, 4201)
 	for _, adapter := range adapters {
 		label, _ := syscall.UTF16PtrFromString(adapter.Name + " (" + adapter.Address + ")")
 		procSendMessageW.Call(state.address, 0x143, 0, uintptr(unsafe.Pointer(label)))
 	}
 	procSendMessageW.Call(state.address, 0x14e, 0, 0)
-	control("STATIC", uiText("lan.protocol"), 16, 84, 106, 22, ssNoprefix, 0)
-	control("STATIC", uiText("lan.windows_port"), 126, 84, 146, 22, ssNoprefix, 0)
-	control("STATIC", uiText("lan.omarchy_port"), 276, 84, 138, 22, ssNoprefix, 0)
-	state.protocol = control("COMBOBOX", "", 16, 108, 90, 120, wsTabstop|3, 4202)
+	control("STATIC", uiText("lan.protocol"), s.px(16), s.px(84), s.px(106), s.px(22), ssNoprefix, 0)
+	control("STATIC", uiText("lan.windows_port"), s.px(126), s.px(84), s.px(146), s.px(22), ssNoprefix, 0)
+	control("STATIC", uiText("lan.omarchy_port"), s.px(276), s.px(84), s.px(138), s.px(22), ssNoprefix, 0)
+	state.protocol = control("COMBOBOX", "", s.px(16), s.px(108), s.px(90), s.px(120), wsTabstop|3, 4202)
 	for _, value := range []string{"TCP", "UDP"} {
 		text, _ := syscall.UTF16PtrFromString(value)
 		procSendMessageW.Call(state.protocol, 0x143, 0, uintptr(unsafe.Pointer(text)))
 	}
 	procSendMessageW.Call(state.protocol, 0x14e, 0, 0)
-	state.host = control("EDIT", "8080", 126, 108, 120, 26, wsTabstop|wsBorder|esAutohscroll, 4203)
-	state.guest = control("EDIT", "80", 276, 108, 138, 26, wsTabstop|wsBorder|esAutohscroll, 4204)
-	control("STATIC", uiText("lan.note"), 16, 148, 398, 28, ssNoprefix, 0)
+	state.host = control("EDIT", "8080", s.px(126), s.px(108), s.px(120), s.px(26), wsTabstop|wsBorder|esAutohscroll, 4203)
+	state.guest = control("EDIT", "80", s.px(276), s.px(108), s.px(138), s.px(26), wsTabstop|wsBorder|esAutohscroll, 4204)
+	control("STATIC", uiText("lan.note"), s.px(16), s.px(148), s.px(398), s.px(28), ssNoprefix, 0)
 	addLabel, cancelLabel := uiText("lan.add"), uiText("lan.cancel")
-	cancelWidth := int(buttonWidthFor(font, 84, cancelLabel))
-	addWidth := int(buttonWidthFor(font, 84, addLabel))
-	control("BUTTON", addLabel, 414-cancelWidth-12-addWidth, 188, addWidth, 26, wsTabstop|bsDefpushbutton, 1)
-	control("BUTTON", cancelLabel, 414-cancelWidth, 188, cancelWidth, 26, wsTabstop, 2)
+	cancelWidth := buttonWidthForScale(s, font, 84, cancelLabel)
+	addWidth := buttonWidthForScale(s, font, 84, addLabel)
+	control("BUTTON", addLabel, s.px(414)-cancelWidth-s.px(12)-addWidth, s.px(188), addWidth, s.px(26), wsTabstop|bsDefpushbutton, 1)
+	control("BUTTON", cancelLabel, s.px(414)-cancelWidth, s.px(188), cancelWidth, s.px(26), wsTabstop, 2)
 	if controlErr != nil {
 		procDestroyWindow.Call(state.window)
 		return lanForwardChoice{}, controlErr

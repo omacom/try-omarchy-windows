@@ -44,11 +44,12 @@ type windowPlacementStruct struct {
 }
 
 func enumMonitorsProc(monitor, _ uintptr, rect *screenRect, _ uintptr) uintptr {
+	dpi := dpiForMonitor(monitor)
 	info := monitorInfoEx{Size: uint32(unsafe.Sizeof(monitorInfoEx{}))}
 	if ok, _, _ := procGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok != 0 {
-		enumMonitorDetails = append(enumMonitorDetails, hostMonitor{syscall.UTF16ToString(info.Device[:]), info.Bounds, info.Flags&1 != 0, info.Work})
+		enumMonitorDetails = append(enumMonitorDetails, hostMonitor{syscall.UTF16ToString(info.Device[:]), info.Bounds, info.Flags&1 != 0, info.Work, dpi})
 	} else {
-		enumMonitorDetails = append(enumMonitorDetails, hostMonitor{Bounds: *rect, Work: *rect})
+		enumMonitorDetails = append(enumMonitorDetails, hostMonitor{Bounds: *rect, Work: *rect, DPI: dpi})
 	}
 	return 1
 }
@@ -84,7 +85,7 @@ func hostMonitorForWindow(hwnd uintptr) (hostMonitor, bool) {
 	if ok, _, _ := procGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok == 0 {
 		return hostMonitor{}, false
 	}
-	host := hostMonitor{syscall.UTF16ToString(info.Device[:]), info.Bounds, info.Flags&1 != 0, info.Work}
+	host := hostMonitor{syscall.UTF16ToString(info.Device[:]), info.Bounds, info.Flags&1 != 0, info.Work, dpiForMonitor(monitor)}
 	if host.Bounds.width() <= 0 || host.Bounds.height() <= 0 {
 		return hostMonitor{}, false
 	}
@@ -99,7 +100,7 @@ func selectedHostMonitor(name string, monitors []hostMonitor) (int, hostMonitor)
 		if monitor.Primary {
 			primary = i
 		}
-		if name != "" && name == monitor.Name {
+		if name != "" && name != fullscreenDisplayAll && name == monitor.Name {
 			return i, monitor
 		}
 	}

@@ -61,6 +61,7 @@
   "settings.display.fullscreen": "Open fullscreen (Immersive)",
   "settings.display.fullscreen_display": "Fullscreen display",
   "settings.display.primary_automatic": "Primary display (automatic)",
+  "settings.display.all_displays": "All displays",
   "settings.display.monitor": "{name} ({width} x {height})",
   "settings.display.monitor_primary": "{name} ({width} x {height}) - primary",
   "settings.display.disconnected": "{name} (disconnected)",

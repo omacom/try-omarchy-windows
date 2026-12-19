@@ -15,6 +15,7 @@
 
 // LoadIconW(hInst, 1) in winkey.go resolves this group.
 1 ICON "icon.ico"
+1 24 "TryOmarchy.manifest"
 
 1 VERSIONINFO
 FILEVERSION 0, 18, 1, 0

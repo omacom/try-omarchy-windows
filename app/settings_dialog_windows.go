@@ -143,7 +143,8 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	runtime.LockOSThread()
 	brand := newWindowBrand()
 	defer brand.close()
-	brand.contentTop = 136
+	s := brand.scale
+	brand.contentTop = s.px(136)
 	guard, err := lockMoveStore(hostMoveStore())
 	if err != nil {
 		errorBox(uiTextWith("settings.error.open", map[string]string{"error": err.Error()}))
@@ -427,7 +428,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		case 0x0024: // WM_GETMINMAXINFO, dimensions include non-client frame.
 			if lParam != 0 {
 				limits := (*[10]int32)(unsafe.Pointer(lParam))
-				limits[6], limits[7] = 500, 340
+				limits[6], limits[7] = s.px(500), s.px(340)
 			}
 			return 0
 		case wmCommand:
@@ -814,22 +815,26 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		return false
 	}
 
-	const clientW, clientH = 560, 710
+	clientW, clientH := s.px(560), s.px(710)
 	rect := [4]int32{0, 0, clientW, clientH}
 	style := uintptr(wsCaption | wsSysmenu | wsVscroll | 0x02000000 | 0x00040000) // WS_THICKFRAME
-	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rect[0])), style, 0, 0)
+	adjustWindowRectForDPI(&rect, style, 0, s.dpi())
 	// AdjustWindowRectEx excludes the vertical scrollbar from its calculation.
-	scrollbarWidth, _, _ := procGetSystemMetrics.Call(2) // SM_CXVSCROLL
-	w, hgt := rect[2]-rect[0]+int32(scrollbarWidth), rect[3]-rect[1]
+	scrollbarWidth := systemMetricForDPI(2, s.dpi()) // SM_CXVSCROLL
+	w, hgt := rect[2]-rect[0]+scrollbarWidth, rect[3]-rect[1]
 	sx, _, _ := procGetSystemMetrics.Call(smCxscreen)
 	sy, _, _ := procGetSystemMetrics.Call(smCyscreen)
 	work := [4]int32{0, 0, int32(sx), int32(sy)}
 	procSystemParametersInfoW.Call(0x30, 0, uintptr(unsafe.Pointer(&work[0])), 0)
-	if available := work[3] - work[1] - 16; hgt > available {
+	if available := work[3] - work[1] - s.px(16); hgt > available {
 		hgt = available
 	}
+	if availableW := work[2] - work[0] - s.px(16); w > availableW {
+		w = availableW
+	}
+	scroll.scale = s
 	scroll.top = brand.contentTop
-	scroll.height = hgt - (rect[3] - rect[1] - clientH) - scroll.top - 104
+	scroll.height = hgt - (rect[3] - rect[1] - clientH) - scroll.top - s.px(104)
 	scroll.content = clientH
 	x := work[0] + (work[2]-work[0]-w)/2
 	yWindow := work[1] + (work[3]-work[1]-hgt)/2
@@ -863,13 +868,14 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		procSendMessageW.Call(control, wmSetfont, font, 1)
 		return control
 	}
-	headerIcon, _, _ = procLoadImageW.Call(hInst, 1, imageIcon, 44, 44, 0)
+	headerIconSize := s.px(44)
+	headerIcon, _, _ = procLoadImageW.Call(hInst, 1, imageIcon, uintptr(headerIconSize), uintptr(headerIconSize), 0)
 	defer procDestroyIcon.Call(headerIcon)
-	headerImage := addHeader("", 24, 22, 44, 44, 3)
+	headerImage := addHeader("", s.px(24), s.px(22), headerIconSize, headerIconSize, 3)
 	procSendMessageW.Call(headerImage, 0x0172, imageIcon, headerIcon)
-	heading := addHeader(uiText("brand.name"), 84, 20, 340, 34, ssNoprefix)
+	heading := addHeader(uiText("brand.name"), s.px(84), s.px(20), s.px(340), s.px(34), ssNoprefix)
 	procSendMessageW.Call(heading, wmSetfont, brand.heading, 1)
-	addHeader("WINDOWS  ·  "+currentVersion, 86, 57, 380, 24, ssNoprefix)
+	addHeader("WINDOWS  ·  "+currentVersion, s.px(86), s.px(57), s.px(380), s.px(24), ssNoprefix)
 	bodyControls := false
 	mk := func(class, label string, x, y, cx, cy int32, style, id uintptr) uintptr {
 		c, _ := syscall.UTF16PtrFromString(class)
@@ -891,10 +897,10 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	// The sizes below are what English needs. A longer translation makes its
 	// control taller or wider and moves the rows under it down, instead of
 	// being cut off.
-	const left, checkboxTextInset = 24, 20
+	left, checkboxTextInset := s.px(24), s.px(20)
 	measure := func(text string, width int32) (int32, int32) { return measureText(hwnd, font, text, width) }
 	// The label column is as wide as its longest label, within reason.
-	labelW := int32(150)
+	labelW := s.px(150)
 	for _, name := range []string{
 		uiText("settings.display.fullscreen_display"), uiText("settings.resources.profile"), uiText("settings.resources.memory"),
 		uiText("settings.resources.cpus"), uiText("settings.storage.capacity"), uiText("settings.storage.location"),
@@ -903,21 +909,23 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		uiText("settings.network.forwards"), uiText("settings.network.ssh_key"),
 	} {
 		width, _ := measure(name, 0)
-		labelW = max(labelW, min(width+8, 230))
+		labelW = max(labelW, min(width+s.px(8), s.px(230)))
 	}
-	fieldX := left + labelW + 10
-	fieldW := clientW - fieldX - 36
+	fieldX := left + labelW + s.px(10)
+	fieldW := clientW - fieldX - s.px(36)
 	// fieldLabel names a field in the label column and returns how much
 	// taller than cy its text needs to be.
 	fieldLabel := func(text string, y, cy int32) int32 {
+		cy = s.px(cy)
 		_, height := measure(text, labelW)
 		height = max(cy, height)
-		mk("STATIC", text, left, y+3, labelW, height, ssNoprefix, 0)
+		mk("STATIC", text, left, y+s.px(3), labelW, height, ssNoprefix, 0)
 		return height - cy
 	}
 	// note is a wrapped paragraph at least cy tall. It returns the y below
 	// it: y+advance for English, more for a longer translation.
 	note := func(text string, x, y, w, cy, advance int32) int32 {
+		cy, advance = s.px(cy), s.px(advance)
 		_, height := measure(text, w)
 		height = max(cy, height)
 		mk("STATIC", text, x, y, w, height, ssNoprefix, 0)
@@ -926,6 +934,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	// check is a checkbox across the rest of the row whose label wraps when
 	// it does not fit on one line. It returns how much taller than cy it is.
 	check := func(text string, x, y, cy int32, id uintptr) (uintptr, int32) {
+		cy = s.px(cy)
 		w := clientW - left - x
 		_, height := measure(text, w-checkboxTextInset)
 		style := uintptr(bsAutocheckbox | wsTabstop)
@@ -944,13 +953,14 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		id    uintptr
 	}
 	buttons := func(x, y, h, gap int32, row ...rowButton) ([]uintptr, int32) {
+		h, gap = s.px(h), s.px(gap)
 		handles := make([]uintptr, 0, len(row))
 		start, grow := x, int32(0)
 		for _, b := range row {
 			width, _ := measure(b.text, 0)
-			width = max(b.width, width+24)
+			width = max(s.px(b.width), width+s.px(24))
 			if x > start && x+width > clientW-left {
-				x, grow = start, grow+h+8
+				x, grow = start, grow+h+s.px(8)
 			}
 			handles = append(handles, mk("BUTTON", b.text, x, y+grow, width, h, wsTabstop, b.id))
 			x += width + gap
@@ -962,19 +972,20 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	// than three and one. It returns the buttons and how much lower the
 	// grid ends than one row.
 	grid := func(x, y, h, gap, width int32, cells ...rowButton) ([]uintptr, int32) {
+		h, gap = s.px(h), s.px(gap)
 		columns := max(1, min(int32(len(cells)), (clientW-left-x+gap)/(width+gap)))
 		rows := (int32(len(cells)) + columns - 1) / columns
 		columns = (int32(len(cells)) + rows - 1) / rows
 		handles := make([]uintptr, 0, len(cells))
 		for i, cell := range cells {
 			column, row := int32(i)%columns, int32(i)/columns
-			handles = append(handles, mk("BUTTON", cell.text, x+column*(width+gap), y+row*(h+8), width, h, wsTabstop, cell.id))
+			handles = append(handles, mk("BUTTON", cell.text, x+column*(width+gap), y+row*(h+s.px(8)), width, h, wsTabstop, cell.id))
 		}
-		return handles, (rows - 1) * (h + 8)
+		return handles, (rows - 1) * (h + s.px(8))
 	}
 	for i, label := range []string{uiText("settings.tab.general"), uiText("settings.tab.devices"), uiText("settings.tab.advanced"),
 		uiText("settings.tab.recovery"), uiText("settings.tab.apps")} {
-		mk("BUTTON", label, 16+int32(i)*106, 94, 102, 30, wsTabstop, settingsPageBase+uintptr(i))
+		mk("BUTTON", label, s.px(16+int32(i)*106), s.px(94), s.px(102), s.px(30), wsTabstop, settingsPageBase+uintptr(i))
 	}
 	common = append(common, scroll.controls...)
 	scroll.controls = nil
@@ -982,13 +993,14 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	y := scroll.top
 	section := func(label string) {
 		if y > scroll.top {
-			y += 16
+			y += s.px(16)
 		}
-		_, height := measure(label, clientW-32)
-		height = max(24, height)
-		h := mk("STATIC", label, left, y, clientW-32, height, ssNoprefix, 0)
+		minH := s.px(24)
+		_, height := measure(label, clientW-s.px(32))
+		height = max(minH, height)
+		h := mk("STATIC", label, left, y, clientW-s.px(32), height, ssNoprefix, 0)
 		brand.sectionControls[h] = true
-		y += 32 + height - 24
+		y += s.px(32) + height - minH
 	}
 	var grow int32
 	section(uiText("settings.section.display"))
@@ -996,9 +1008,9 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	if current.Fullscreen {
 		procSendMessageW.Call(hFull, bmSetcheck, bstChecked, 0)
 	}
-	y += 30 + grow
+	y += s.px(30) + grow
 	grow = fieldLabel(uiText("settings.display.fullscreen_display"), y, 20)
-	hFullscreenDisplay = mk("COMBOBOX", "", fieldX, y, fieldW, 180, 0x0003|wsVscroll|wsTabstop, settingsFullscreenDisplayID)
+	hFullscreenDisplay = mk("COMBOBOX", "", fieldX, y, fieldW, s.px(180), 0x0003|wsVscroll|wsTabstop, settingsFullscreenDisplayID)
 	addDisplay := func(label, name string) {
 		value, _ := syscall.UTF16PtrFromString(label)
 		procSendMessageW.Call(hFullscreenDisplay, 0x143, 0, uintptr(unsafe.Pointer(value))) // CB_ADDSTRING
@@ -1007,6 +1019,10 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	value, _ := syscall.UTF16PtrFromString(uiText("settings.display.primary_automatic"))
 	procSendMessageW.Call(hFullscreenDisplay, 0x143, 0, uintptr(unsafe.Pointer(value)))
 	selectedDisplay := 0
+	addDisplay(uiText("settings.display.all_displays"), fullscreenDisplayAll)
+	if current.FullscreenDisplay == fullscreenDisplayAll {
+		selectedDisplay = len(fullscreenChoices) - 1
+	}
 	for _, monitor := range fullscreenMonitors {
 		values := map[string]string{"name": monitor.Name, "width": strconv.Itoa(int(monitor.Bounds.width())), "height": strconv.Itoa(int(monitor.Bounds.height()))}
 		label := uiTextWith("settings.display.monitor", values)
@@ -1023,7 +1039,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		selectedDisplay = len(fullscreenChoices) - 1
 	}
 	procSendMessageW.Call(hFullscreenDisplay, 0x14e, uintptr(selectedDisplay), 0) // CB_SETCURSEL
-	y += 34 + grow
+	y += s.px(34) + grow
 	hStartAutomatically, grow = check(uiText("settings.display.start_automatically"), left, y, 22, settingsStartAutomaticallyID)
 	if launchPrefs.StartAutomatically {
 		procSendMessageW.Call(hStartAutomatically, bmSetcheck, bstChecked, 0)
@@ -1031,7 +1047,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	if portable {
 		procEnableWindow.Call(hStartAutomatically, 0)
 	}
-	y += 30 + grow
+	y += s.px(30) + grow
 	hLaunchAtSignIn, grow = check(uiText("settings.display.launch_at_sign_in"), left, y, 22, settingsLaunchAtSignInID)
 	if launchPrefs.LaunchAtSignIn {
 		procSendMessageW.Call(hLaunchAtSignIn, bmSetcheck, bstChecked, 0)
@@ -1039,15 +1055,15 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	if portable {
 		procEnableWindow.Call(hLaunchAtSignIn, 0)
 	}
-	y += 30 + grow
+	y += s.px(30) + grow
 	hAltTab, grow = check(uiText("settings.display.alt_tab"), left, y, 22, settingsAltTabID)
 	if !keyboardPrefs.AltTabToWindows {
 		procSendMessageW.Call(hAltTab, bmSetcheck, bstChecked, 0)
 	}
-	y += 30 + grow
+	y += s.px(30) + grow
 	section(uiText("settings.section.resources"))
 	grow = fieldLabel(uiText("settings.resources.profile"), y, 20)
-	hResourceProfile = mk("COMBOBOX", "", fieldX, y, fieldW, 130, 0x0003|wsVscroll|wsTabstop, settingsResourceProfileID)
+	hResourceProfile = mk("COMBOBOX", "", fieldX, y, fieldW, s.px(130), 0x0003|wsVscroll|wsTabstop, settingsResourceProfileID)
 	for i, label := range []string{uiText("settings.resources.balanced"), uiText("settings.resources.maximum"), uiText("settings.resources.manual")} {
 		t, _ := syscall.UTF16PtrFromString(label)
 		procSendMessageW.Call(hResourceProfile, 0x143, 0, uintptr(unsafe.Pointer(t))) // CB_ADDSTRING
@@ -1055,24 +1071,26 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 			procSendMessageW.Call(hResourceProfile, 0x14e, uintptr(i), 0) // CB_SETCURSEL
 		}
 	}
-	y += 34 + grow
+	y += s.px(34) + grow
 	manualStart = y
 	manualIndex := len(scroll.controls)
 	// A hint beside a short field; returns how much taller than a line it is.
 	hint := func(text string, y int32) int32 {
-		_, height := measure(text, fieldW-112)
-		height = max(20, height)
-		mk("STATIC", text, fieldX+112, y+3, fieldW-112, height, ssNoprefix, 0)
-		return height - 20
+		hintOffset := s.px(112)
+		minH := s.px(20)
+		_, height := measure(text, fieldW-hintOffset)
+		height = max(minH, height)
+		mk("STATIC", text, fieldX+hintOffset, y+s.px(3), fieldW-hintOffset, height, ssNoprefix, 0)
+		return height - minH
 	}
 	grow = fieldLabel(uiText("settings.resources.memory"), y, 20)
-	hMem = mk("EDIT", memoryGiBText(current.MemoryMiB), fieldX, y, 100, 24, wsBorder|wsTabstop|esAutohscroll, settingsMemID)
+	hMem = mk("EDIT", memoryGiBText(current.MemoryMiB), fieldX, y, s.px(100), s.px(24), wsBorder|wsTabstop|esAutohscroll, settingsMemID)
 	grow = max(grow, hint(uiText("settings.resources.memory_hint"), y))
-	y += 34 + grow
+	y += s.px(34) + grow
 	grow = fieldLabel(uiText("settings.resources.cpus"), y, 20)
-	hCPUs = mk("EDIT", strconv.Itoa(current.CPUs), fieldX, y, 100, 24, wsBorder|wsTabstop|esAutohscroll, settingsCPUsID)
+	hCPUs = mk("EDIT", strconv.Itoa(current.CPUs), fieldX, y, s.px(100), s.px(24), wsBorder|wsTabstop|esAutohscroll, settingsCPUsID)
 	grow = max(grow, hint(uiTextWith("settings.resources.cpus_hint", map[string]string{"count": strconv.Itoa(min(maximumGuestCPUs, hostSnapshot.LogicalCPUs))}), y))
-	y += 34 + grow
+	y += s.px(34) + grow
 	manualEnd = y
 	for _, c := range scroll.controls[manualIndex:] {
 		manualControls = append(manualControls, c.handle)
@@ -1101,7 +1119,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		return help + "\n" + uiTextWith("settings.resources.pc", pc)
 	}
 	// The help changes with the profile; make room for the longest.
-	resourceHelpHeight := int32(76)
+	resourceHelpHeight := s.px(76)
 	for _, profile := range profileValues {
 		_, height := measure(resourceHelp(profile), clientW-2*left)
 		resourceHelpHeight = max(resourceHelpHeight, height)
@@ -1121,11 +1139,11 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		}
 	}
 	updateResourceControls()
-	y += 8 + resourceHelpHeight
+	y += s.px(8) + resourceHelpHeight
 	section(uiText("settings.section.storage"))
 	grow = fieldLabel(uiText("settings.storage.capacity"), y, 20)
-	hDisk = mk("EDIT", strconv.Itoa(storage.DiskGiB), fieldX, y, 100, 24, wsBorder|wsTabstop|esAutohscroll, settingsDiskID)
-	y += 28 + grow
+	hDisk = mk("EDIT", strconv.Itoa(storage.DiskGiB), fieldX, y, s.px(100), s.px(24), wsBorder|wsTabstop|esAutohscroll, settingsDiskID)
+	y += s.px(28) + grow
 	y = note(uiText("settings.storage.capacity_help"), left, y, clientW-2*left, 36, 38)
 	var status []string
 	if disk, err := inspectInstallationDisk(dataDir); err == nil {
@@ -1136,21 +1154,21 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	}
 	y = note(strings.Join(status, " "), left, y, clientW-2*left, 20, 26)
 	grow = fieldLabel(uiText("settings.storage.location"), y, 20)
-	mk("EDIT", dataDir, fieldX, y, fieldW, 22, wsBorder|wsTabstop|esAutohscroll|0x0800, 0) // ES_READONLY; long paths remain selectable.
-	y += 24 + grow
+	mk("EDIT", dataDir, fieldX, y, fieldW, s.px(22), wsBorder|wsTabstop|esAutohscroll|0x0800, 0) // ES_READONLY; long paths remain selectable.
+	y += s.px(24) + grow
 	// The two-line label spans the folder field and the checkbox under it.
-	shareLabelBottom := y + 3 + 32 + fieldLabel(uiText("settings.storage.shared_folder"), y, 32)
+	shareLabelBottom := y + s.px(3) + s.px(32) + fieldLabel(uiText("settings.storage.shared_folder"), y, 32)
 	browseText := uiText("settings.storage.browse")
 	browseW, _ := measure(browseText, 0)
-	browseW = max(72, browseW+24)
-	hShare = mk("EDIT", current.Share, fieldX, y, fieldW-browseW-8, 24, wsBorder|wsTabstop|esAutohscroll, settingsShareID)
-	mk("BUTTON", browseText, fieldX+fieldW-browseW, y, browseW, 24, wsTabstop, settingsBrowseID)
-	y += 28
+	browseW = max(s.px(72), browseW+s.px(24))
+	hShare = mk("EDIT", current.Share, fieldX, y, fieldW-browseW-s.px(8), s.px(24), wsBorder|wsTabstop|esAutohscroll, settingsShareID)
+	mk("BUTTON", browseText, fieldX+fieldW-browseW, y, browseW, s.px(24), wsTabstop, settingsBrowseID)
+	y += s.px(28)
 	hShareOn, grow = check(uiText("settings.storage.share_allow"), fieldX, y, 22, settingsShareOnID)
 	if current.Share != "" && !current.ShareDisabled {
 		procSendMessageW.Call(hShareOn, bmSetcheck, bstChecked, 0)
 	}
-	y = max(y+34+grow, shareLabelBottom+8)
+	y = max(y+s.px(34)+grow, shareLabelBottom+s.px(8))
 	pages[0] = append(pages[0], scroll.controls...)
 	pageHeights[0] = y
 	scroll.controls = nil
@@ -1160,9 +1178,9 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	if !prefs.CameraDisabled {
 		procSendMessageW.Call(hCameraOn, bmSetcheck, bstChecked, 0)
 	}
-	y += 34 + grow
+	y += s.px(34) + grow
 	grow = fieldLabel(uiText("settings.camera.camera"), y, 24)
-	hCamera = mk("COMBOBOX", "", fieldX, y, fieldW, 180, 0x0003|wsVscroll|wsTabstop, settingsCameraID)
+	hCamera = mk("COMBOBOX", "", fieldX, y, fieldW, s.px(180), 0x0003|wsVscroll|wsTabstop, settingsCameraID)
 	addCamera := func(label string) {
 		t, _ := syscall.UTF16PtrFromString(label)
 		procSendMessageW.Call(hCamera, 0x143, 0, uintptr(unsafe.Pointer(t)))
@@ -1176,23 +1194,23 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		}
 	}
 	procSendMessageW.Call(hCamera, 0x14E, uintptr(selected), 0)
-	y += 38 + grow
+	y += s.px(38) + grow
 	cameraHelp := uiText("settings.camera.help")
 	if cameraErr != nil {
 		cameraHelp = uiText("settings.camera.list_error")
 	} else if len(cameras) == 0 {
 		cameraHelp = uiText("settings.camera.none")
 	}
-	y = note(cameraHelp, left, y, 450, 42, 50)
+	y = note(cameraHelp, left, y, s.px(450), 42, 50)
 	hMicrophoneOn, grow = check(uiText("settings.microphone.allow"), left, y, 24, settingsMicrophoneOnID)
 	if !prefs.MicrophoneDisabled {
 		procSendMessageW.Call(hMicrophoneOn, bmSetcheck, bstChecked, 0)
 	}
-	y += 34 + grow
-	y = note(uiText("settings.microphone.help"), left, y, 450, 42, 50)
+	y += s.px(34) + grow
+	y = note(uiText("settings.microphone.help"), left, y, s.px(450), 42, 50)
 	addAudioCombo := func(label string, id uintptr, names []string, value string) uintptr {
 		grow := fieldLabel(label, y, 24)
-		h := mk("COMBOBOX", "", fieldX, y, fieldW, 180, 0x0003|wsVscroll|wsTabstop, id)
+		h := mk("COMBOBOX", "", fieldX, y, fieldW, s.px(180), 0x0003|wsVscroll|wsTabstop, id)
 		selected := 0
 		for i, name := range append([]string{uiText("settings.sound.windows_default")}, names...) {
 			t, _ := syscall.UTF16PtrFromString(name)
@@ -1205,7 +1223,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		if !audioSupported {
 			procEnableWindow.Call(h, 0)
 		}
-		y += 38 + grow
+		y += s.px(38) + grow
 		return h
 	}
 	section(uiText("settings.section.sound"))
@@ -1215,7 +1233,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	if !prefs.VolumeSyncDisabled {
 		procSendMessageW.Call(hVolumeSync, bmSetcheck, bstChecked, 0)
 	}
-	y += 28 + grow
+	y += s.px(28) + grow
 	audioHelp := uiText("settings.sound.help")
 	if !audioSupported {
 		audioHelp = uiText("settings.sound.unsupported")
@@ -1226,17 +1244,17 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	} else if audioLive {
 		audioHelp = uiText("settings.sound.live")
 	}
-	y = note(audioHelp, left, y, 450, 42, 50)
+	y = note(audioHelp, left, y, s.px(450), 42, 50)
 	_, grow = buttons(left, y, 28, 0, rowButton{uiText("settings.sound.windows_devices"), 260, settingsSoundID})
-	y += 36 + grow
-	y = note(uiText("settings.sound.defaults_help"), left, y, 450, 42, 50)
+	y += s.px(36) + grow
+	y = note(uiText("settings.sound.defaults_help"), left, y, s.px(450), 42, 50)
 	_, grow = buttons(left, y, 28, 14,
 		rowButton{uiText("settings.sound.camera_privacy"), 210, settingsPrivacyID},
 		rowButton{uiText("settings.sound.microphone_privacy"), 224, settingsMicrophonePrivacyID})
-	y += 40 + grow
+	y += s.px(40) + grow
 	section(uiText("settings.section.usb"))
 	_, grow = buttons(left, y, 28, 0, rowButton{uiText("settings.usb.choose"), 260, settingsUSBSelectionID})
-	y += 36 + grow
+	y += s.px(36) + grow
 	y = note(uiText("settings.usb.help"), left, y, clientW-2*left, 42, 50)
 	pages[1] = append(pages[1], scroll.controls...)
 	pageHeights[1] = y
@@ -1244,9 +1262,9 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	y = scroll.top
 	section(uiText("settings.section.graphics"))
 	grow = fieldLabel(uiText("settings.graphics.displays"), y, 20)
-	hDisplays = mk("EDIT", strconv.Itoa(guestDisplayCount(current.Displays)), fieldX, y, 100, 24, wsBorder|wsTabstop|esAutohscroll, settingsDisplaysID)
+	hDisplays = mk("EDIT", strconv.Itoa(guestDisplayCount(current.Displays)), fieldX, y, s.px(100), s.px(24), wsBorder|wsTabstop|esAutohscroll, settingsDisplaysID)
 	grow = max(grow, hint(uiTextWith("settings.graphics.displays_hint", map[string]string{"max": strconv.Itoa(maximumGuestDisplays)}), y))
-	y += 34 + grow
+	y += s.px(34) + grow
 	grow = fieldLabel(uiText("settings.graphics.rendering"), y, 20)
 	// Radio buttons side by side, each as wide as its label.
 	renderX := fieldX
@@ -1262,9 +1280,9 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		{uiText("settings.graphics.cpu"), 60, bsAutoradiobutton, settingsRenderCPUID, &hRenderCPU},
 	} {
 		width, _ := measure(radio.text, 0)
-		width = max(radio.width, width+checkboxTextInset+4)
-		*radio.out = mk("BUTTON", radio.text, renderX, y, width, 22, radio.style, radio.id)
-		renderX += width + 6
+		width = max(s.px(radio.width), width+checkboxTextInset+s.px(4))
+		*radio.out = mk("BUTTON", radio.text, renderX, y, width, s.px(22), radio.style, radio.id)
+		renderX += width + s.px(6)
 	}
 	switch current.Render {
 	case renderGPU:
@@ -1275,7 +1293,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		procSendMessageW.Call(hRenderAuto, bmSetcheck, bstChecked, 0)
 	}
 	updateResourceControls()
-	y += 24 + grow
+	y += s.px(24) + grow
 	y = note(uiText("settings.graphics.rendering_help"), left, y, clientW-2*left, 36, 44)
 	graphics := uiText("settings.graphics.gpu_note")
 	if probe, err := loadRenderProbe(dataDir); err == nil && probe != nil {
@@ -1285,30 +1303,30 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	y = note(graphics, left, y, clientW-2*left, 76, 84)
 	section(uiText("settings.section.network"))
 	// The three-line label sits beside the taller field.
-	forwardsLabelBottom := y + 3 + 60 + fieldLabel(uiText("settings.network.forwards"), y, 60)
-	hFwd = mk("EDIT", strings.Join(current.Forwards, "\r\n"), fieldX, y, fieldW, 72,
+	forwardsLabelBottom := y + s.px(3) + s.px(60) + fieldLabel(uiText("settings.network.forwards"), y, 60)
+	hFwd = mk("EDIT", strings.Join(current.Forwards, "\r\n"), fieldX, y, fieldW, s.px(72),
 		wsBorder|wsTabstop|wsVscroll|esMultiline|esAutovscroll, settingsFwdID)
-	y = max(y+82, forwardsLabelBottom+8)
+	y = max(y+s.px(82), forwardsLabelBottom+s.px(8))
 	lanText := uiText("settings.network.add_lan")
 	lanW, _ := measure(lanText, 0)
-	lanW = max(120, lanW+24)
-	mk("BUTTON", lanText, left, y, lanW, 26, wsTabstop, settingsLANAddID)
-	hLANPublic, grow = check(uiText("settings.network.lan_public"), left+lanW+10, y, 22, settingsLANPublicID)
+	lanW = max(s.px(120), lanW+s.px(24))
+	mk("BUTTON", lanText, left, y, lanW, s.px(26), wsTabstop, settingsLANAddID)
+	hLANPublic, grow = check(uiText("settings.network.lan_public"), left+lanW+s.px(10), y, 22, settingsLANPublicID)
 	if current.LANPublic {
 		procSendMessageW.Call(hLANPublic, bmSetcheck, bstChecked, 0)
 	}
-	y += 32 + grow
+	y += s.px(32) + grow
 	grow = fieldLabel(uiText("settings.network.ssh_key"), y, 24)
-	hKey = mk("EDIT", current.SSHKey, fieldX, y, fieldW, 24, wsBorder|wsTabstop|esAutohscroll, settingsKeyID)
-	y = note(uiText("settings.network.ssh_key_help"), left, y+28+grow, clientW-2*left, 22, 30)
+	hKey = mk("EDIT", current.SSHKey, fieldX, y, fieldW, s.px(24), wsBorder|wsTabstop|esAutohscroll, settingsKeyID)
+	y = note(uiText("settings.network.ssh_key_help"), left, y+s.px(28)+grow, clientW-2*left, 22, 30)
 	hUpdateOn, grow = check(uiText("settings.network.automatic_updates"), left, y, 24, settingsUpdateOnID)
 	if !prefs.AutomaticUpdatesDisabled {
 		procSendMessageW.Call(hUpdateOn, bmSetcheck, bstChecked, 0)
 	}
-	y += 34 + grow
-	y = note(uiText("settings.network.linux_updates"), left, y, 450, 36, 42)
+	y += s.px(34) + grow
+	y = note(uiText("settings.network.linux_updates"), left, y, s.px(450), 36, 42)
 	_, grow = buttons(left, y, 28, 0, rowButton{uiText("settings.network.about"), 210, settingsAboutID})
-	y += 40 + grow
+	y += s.px(40) + grow
 	pages[2] = append(pages[2], scroll.controls...)
 	pageHeights[2] = y
 	scroll.controls = nil
@@ -1328,16 +1346,16 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	}
 	// Both rows share one width so their buttons line up; English fits four
 	// across.
-	recoveryW := int32(104)
+	recoveryW := s.px(104)
 	for _, cell := range append(append([]rowButton{}, recoveryRow...), installRow...) {
 		width, _ := measure(cell.text, 0)
-		recoveryW = max(recoveryW, width+16)
+		recoveryW = max(recoveryW, width+s.px(16))
 	}
 	recoveryButtons, grow := grid(left, y, 26, 8, recoveryW, recoveryRow...)
 	if portable {
 		procEnableWindow.Call(recoveryButtons[3], 0)
 	}
-	y += 30 + grow
+	y += s.px(30) + grow
 	help := uiText("settings.recovery.help")
 	if portable {
 		help = uiText("settings.recovery.help_portable")
@@ -1353,16 +1371,16 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	if portable || stateErr != nil || state.Retained == nil || !state.Retained.Booted || !pathsEqual(state.Retained.Destination, dataDir) {
 		procEnableWindow.Call(cleanupButton, 0)
 	}
-	y += 40 + grow
+	y += s.px(40) + grow
 	y = note(uiText("settings.recovery.install_help"), left, y, clientW-2*left, 20, 26)
 	_, grow = buttons(left, y, 26, 0, rowButton{uiText("settings.recovery.install"), 160, settingsInstallOmarchyID})
 	pages[3] = append(pages[3], scroll.controls...)
-	pageHeights[3] = y + 40 + grow
+	pageHeights[3] = y + s.px(40) + grow
 	scroll.controls = nil
 	y = scroll.top
 	section(uiText("settings.section.apps"))
 	y = note(uiText("settings.apps.help"), left, y, clientW-2*left, 48, 52)
-	hApprovedApps = mk("LISTBOX", "", left, y, clientW-2*left, 240, wsBorder|wsVscroll|wsTabstop|0x0001, settingsAppListID) // LBS_NOTIFY
+	hApprovedApps = mk("LISTBOX", "", left, y, clientW-2*left, s.px(240), wsBorder|wsVscroll|wsTabstop|0x0001, settingsAppListID) // LBS_NOTIFY
 	refreshApprovedApps = func() {
 		procSendMessageW.Call(hApprovedApps, 0x184, 0, 0) // LB_RESETCONTENT
 		for _, app := range approvedApps.Apps {
@@ -1375,22 +1393,22 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		}
 	}
 	refreshApprovedApps()
-	y += 250
+	y += s.px(250)
 	_, grow = buttons(left, y, 28, 10,
 		rowButton{uiText("settings.apps.add"), 190, settingsAppAddID},
 		rowButton{uiText("settings.apps.remove"), 160, settingsAppRemoveID})
-	y += 40 + grow
+	y += s.px(40) + grow
 	y = note(uiText("settings.apps.save_help"), left, y, clientW-2*left, 70, 76)
 	section(uiText("settings.section.files"))
 	y = note(uiText("settings.files.help"), left, y, clientW-2*left, 70, 76)
-	hFiles = mk("LISTBOX", "", left, y, clientW-2*left, 160, wsBorder|wsVscroll|wsTabstop|0x0001, settingsFileListID) // LBS_NOTIFY
-	y += 170
+	hFiles = mk("LISTBOX", "", left, y, clientW-2*left, s.px(160), wsBorder|wsVscroll|wsTabstop|0x0001, settingsFileListID) // LBS_NOTIFY
+	y += s.px(170)
 	grow = fieldLabel(uiText("settings.files.type"), y, 20)
-	hFileType = mk("COMBOBOX", "", fieldX, y, fieldW, 220, 0x0003|wsVscroll|wsTabstop, settingsFileTypeID)
-	y += 34 + grow
+	hFileType = mk("COMBOBOX", "", fieldX, y, fieldW, s.px(220), 0x0003|wsVscroll|wsTabstop, settingsFileTypeID)
+	y += s.px(34) + grow
 	grow = fieldLabel(uiText("settings.files.opener"), y, 20)
-	hFileOpener = mk("COMBOBOX", "", fieldX, y, fieldW, 220, 0x0003|wsVscroll|wsTabstop, settingsFileOpenerID)
-	y += 34 + grow
+	hFileOpener = mk("COMBOBOX", "", fieldX, y, fieldW, s.px(220), 0x0003|wsVscroll|wsTabstop, settingsFileOpenerID)
+	y += s.px(34) + grow
 	refreshFileOpeners = func() {
 		// A removed selection must not silently become the default opener.
 		procSendMessageW.Call(hFileOpener, 0x14B, 0, 0) // CB_RESETCONTENT
@@ -1437,7 +1455,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	_, grow = buttons(left, y, 28, 10,
 		rowButton{uiText("settings.files.add"), 150, settingsFileAddID},
 		rowButton{uiText("settings.files.remove"), 160, settingsFileRemoveID})
-	y += 40 + grow
+	y += s.px(40) + grow
 	y = note(uiText("settings.files.save_help"), left, y, clientW-2*left, 48, 54)
 	section(uiText("settings.section.links"))
 	if portable {
@@ -1445,7 +1463,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	} else {
 		y = note(uiText("settings.links.help"), left, y, clientW-2*left, 48, 52)
 	}
-	hLinks = mk("LISTBOX", "", left, y, clientW-2*left, 160, wsBorder|wsVscroll|wsTabstop|0x0001, settingsLinkListID) // LBS_NOTIFY
+	hLinks = mk("LISTBOX", "", left, y, clientW-2*left, s.px(160), wsBorder|wsVscroll|wsTabstop|0x0001, settingsLinkListID) // LBS_NOTIFY
 	refreshLinks = func() {
 		procSendMessageW.Call(hLinks, 0x184, 0, 0) // LB_RESETCONTENT
 		for _, scheme := range linkRows {
@@ -1461,7 +1479,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		}
 	}
 	refreshLinks()
-	y += 170
+	y += s.px(170)
 	linkButtons, grow := buttons(left, y, 28, 10,
 		rowButton{uiText("settings.links.allow"), 150, settingsLinkAllowID},
 		rowButton{uiText("settings.links.revoke"), 150, settingsLinkRevokeID})
@@ -1470,7 +1488,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 			procEnableWindow.Call(h, 0)
 		}
 	}
-	y += 40 + grow
+	y += s.px(40) + grow
 	pages[4] = append(pages[4], scroll.controls...)
 	pageHeights[4] = y
 	scroll.controls = nil
@@ -1479,17 +1497,18 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 	if launcher {
 		footerText, saveText, cancelText = uiText("launcher.launch_hint"), uiText("launcher.launch"), uiText("launcher.close")
 	}
-	mk("STATIC", footerText, left, 0, clientW-48, 40, ssNoprefix, 0)
+	mk("STATIC", footerText, left, 0, clientW-2*left, s.px(40), ssNoprefix, 0)
 	// The footer's buttons keep their English widths unless a translation
 	// needs more; layout() places Save and Cancel from the right edge.
 	footerWidth := func(text string, minimum int32) int32 {
 		width, _ := measure(text, 0)
-		return max(minimum, width+24)
+		return max(s.px(minimum), width+s.px(24))
 	}
 	helpW, saveW, cancelW := footerWidth(uiText("settings.help"), 100), footerWidth(saveText, 154), footerWidth(cancelText, 100)
-	mk("BUTTON", uiText("settings.help"), left, 46, helpW, 36, wsTabstop, settingsHelpID)
-	mk("BUTTON", saveText, clientW-24-cancelW-8-saveW, 46, saveW, 36, bsDefpushbutton|wsTabstop, settingsSaveID)
-	mk("BUTTON", cancelText, clientW-24-cancelW, 46, cancelW, 36, wsTabstop, settingsCancelID)
+	footerBtnY, footerBtnH := s.px(46), s.px(36)
+	mk("BUTTON", uiText("settings.help"), left, footerBtnY, helpW, footerBtnH, wsTabstop, settingsHelpID)
+	mk("BUTTON", saveText, clientW-left-cancelW-s.px(8)-saveW, footerBtnY, saveW, footerBtnH, bsDefpushbutton|wsTabstop, settingsSaveID)
+	mk("BUTTON", cancelText, clientW-left-cancelW, footerBtnY, cancelW, footerBtnH, wsTabstop, settingsCancelID)
 	brand.primary, _, _ = user32.NewProc("GetDlgItem").Call(hwnd, settingsSaveID)
 	footer = append([]settingsScrollControl{}, scroll.controls...)
 	scroll.controls = nil
@@ -1497,10 +1516,10 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 		var client [4]int32
 		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client)))
 		width, height := client[2], client[3]
-		scroll.height = max(int32(1), height-scroll.top-104)
+		scroll.height = max(int32(1), height-scroll.top-s.px(104))
 		procSetWindowPos.Call(scroll.viewport, 0, 0, uintptr(scroll.top), uintptr(width), uintptr(scroll.height), 0x0004|0x0010)
 		scroll.controls = append(scroll.controls[:0], pages[currentPage]...)
-		scroll.content = pageHeights[currentPage] + 12
+		scroll.content = pageHeights[currentPage] + s.px(12)
 		manual := selectedProfile() == resourceManual
 		if currentPage == 0 {
 			for _, handle := range manualControls {
@@ -1520,27 +1539,29 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 				c.y -= manualEnd - manualStart
 			}
 		}
+		tabPad := s.px(16)
+		tabGap := s.px(4)
 		for i, c := range common {
-			x := int32(16) + int32(i)*(width-32)/5
-			procSetWindowPos.Call(c.handle, 0, uintptr(x), uintptr(c.y), uintptr((width-32)/5-4), uintptr(c.h), 0x0004|0x0010)
+			x := tabPad + int32(i)*(width-2*tabPad)/5
+			procSetWindowPos.Call(c.handle, 0, uintptr(x), uintptr(c.y), uintptr((width-2*tabPad)/5-tabGap), uintptr(c.h), 0x0004|0x0010)
 		}
 		for i, c := range footer {
 			x, w := c.x, c.w
 			if i == 0 {
-				w = width - 32
+				w = width - s.px(32)
 			}
 			if i == 2 {
-				x = width - 24 - footer[3].w - 8 - c.w
+				x = width - left - footer[3].w - s.px(8) - c.w
 			}
 			if i == 3 {
-				x = width - 24 - c.w
+				x = width - left - c.w
 			}
-			procSetWindowPos.Call(c.handle, 0, uintptr(x), uintptr(height-100+c.y), uintptr(w), uintptr(c.h), 0x0004|0x0010)
+			procSetWindowPos.Call(c.handle, 0, uintptr(x), uintptr(height-s.px(100)+c.y), uintptr(w), uintptr(c.h), 0x0004|0x0010)
 		}
 		for i := range scroll.controls {
 			c := &scroll.controls[i]
-			if c.x+c.w >= clientW-48 {
-				c.w = max(int32(20), width-48-c.x)
+			if c.x+c.w >= clientW-2*left {
+				c.w = max(s.px(20), width-2*left-c.x)
 			}
 		}
 		scroll.move(scroll.offset)
@@ -1558,7 +1579,7 @@ func runLauncherSettings(path, dataDir string, portable, launcher bool, beforeRe
 			procShowWindow.Call(c.handle, swShow)
 			scroll.controls = append(scroll.controls, c)
 		}
-		scroll.content = pageHeights[index] + 12
+		scroll.content = pageHeights[index] + s.px(12)
 		scroll.offset = 0
 		layout()
 		procRedrawWindow.Call(hwnd, 0, 0, 0x185)

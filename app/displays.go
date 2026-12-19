@@ -7,7 +7,24 @@ import (
 	"strings"
 )
 
-const maximumGuestDisplays = 16
+const (
+	maximumGuestDisplays = 16
+	// fullscreenDisplayAll puts a fullscreen guest display on every connected
+	// Windows monitor, arranged to match Windows Display Settings.
+	fullscreenDisplayAll = "all"
+)
+
+// guestDisplayOutput describes the physical dimensions, desktop position and
+// Windows DPI of one guest output for the current boot.
+type guestDisplayOutput struct {
+	Width, Height int
+	X, Y          int32
+	DPI           uint32
+}
+
+func isAllDisplaysFullscreen(fullscreen bool, fullscreenDisplay string) bool {
+	return fullscreen && fullscreenDisplay == fullscreenDisplayAll
+}
 
 // guestDisplayDeviceID names the GPU of a guest with several displays. Each
 // display's tablet binds to one of its heads.
@@ -33,16 +50,14 @@ func displayDevice(cfg *config, hostmem uint64) string {
 		}
 		return "virtio-gpu-pci,id=gpu0"
 	}
-	width, height := cfg.displayWidth, cfg.displayHeight
-	if width < 640 || width > 8192 {
-		width = 1920
-	}
-	if height < 480 || height > 8192 {
-		height = 1080
-	}
+	width, height := clampDisplaySize(cfg.displayWidth, cfg.displayHeight)
 	outputs := make([]map[string]any, guestDisplayCount(cfg.displays))
 	for i := range outputs {
-		outputs[i] = map[string]any{"name": fmt.Sprintf("Omarchy %d", i+1), "xres": width, "yres": height}
+		ow, oh := width, height
+		if i < len(cfg.displayOutputs) {
+			ow, oh = clampDisplaySize(cfg.displayOutputs[i].Width, cfg.displayOutputs[i].Height)
+		}
+		outputs[i] = map[string]any{"name": fmt.Sprintf("Omarchy %d", i+1), "xres": ow, "yres": oh}
 	}
 	device := map[string]any{"driver": "virtio-gpu-pci", "id": guestDisplayDeviceID, "max_outputs": len(outputs), "outputs": outputs}
 	if cfg.useGpu {
@@ -144,4 +159,110 @@ func initialDisplayPlacement(index int, monitors []screenRect) *windowPlacement 
 	// Extra virtual displays on one physical monitor remain independently usable.
 	offset := int32(24 * (1 + index%5))
 	return &windowPlacement{Normal: screenRect{monitor.Left + offset, monitor.Top + offset, monitor.Right - 24, monitor.Bottom - 24}}
+}
+
+func clampDisplaySize(width, height int) (int, int) {
+	if width < 640 || width > 8192 {
+		width = 1920
+	}
+	if height < 480 || height > 8192 {
+		height = 1080
+	}
+	return width, height
+}
+
+// planGuestDisplayOutputs resolves the effective guest display count and each
+// output's physical size, position and Windows DPI for one boot.
+func planGuestDisplayOutputs(fullscreen bool, fullscreenDisplay string, configuredDisplays int, monitors []hostMonitor, placement *windowPlacement, fallbackW, fallbackH int, multiDisplayRuntime bool) (int, []guestDisplayOutput) {
+	if len(monitors) == 0 {
+		w, h := clampDisplaySize(fallbackW, fallbackH)
+		count := guestDisplayCount(configuredDisplays)
+		if !multiDisplayRuntime {
+			count = 1
+		}
+		outputs := make([]guestDisplayOutput, count)
+		for i := range outputs {
+			outputs[i] = guestDisplayOutput{Width: w, Height: h, DPI: baseDPI}
+		}
+		return count, outputs
+	}
+
+	if isAllDisplaysFullscreen(fullscreen, fullscreenDisplay) {
+		count := 1
+		if multiDisplayRuntime {
+			count = min(len(monitors), maximumGuestDisplays)
+		}
+		outputs := make([]guestDisplayOutput, count)
+		for i := range count {
+			m := monitors[i]
+			w, h := clampDisplaySize(int(m.Bounds.width()), int(m.Bounds.height()))
+			outputs[i] = guestDisplayOutput{Width: w, Height: h, X: m.Bounds.Left, Y: m.Bounds.Top, DPI: newUIScale(m.DPI).dpi()}
+		}
+		return count, outputs
+	}
+
+	count := guestDisplayCount(configuredDisplays)
+	if !multiDisplayRuntime {
+		count = 1
+	}
+	outputs := make([]guestDisplayOutput, count)
+	if fullscreen {
+		first := 0
+		for i, m := range monitors {
+			if m.Primary {
+				first = i
+			}
+			if fullscreenDisplay != "" && m.Name == fullscreenDisplay {
+				first = i
+				break
+			}
+		}
+		for i := range count {
+			m := monitors[(first+i)%len(monitors)]
+			w, h := clampDisplaySize(int(m.Bounds.width()), int(m.Bounds.height()))
+			outputs[i] = guestDisplayOutput{Width: w, Height: h, X: m.Bounds.Left, Y: m.Bounds.Top, DPI: newUIScale(m.DPI).dpi()}
+		}
+		return count, outputs
+	}
+
+	conW, conH := windowedConsoleSize(placement, monitors)
+	conW, conH = clampDisplaySize(conW, conH)
+	primaryMon := monitors[0]
+	if placement != nil {
+		if m := placementMonitor(placement.screenPlacement(monitors).Normal, monitors); m.Bounds.width() > 0 {
+			primaryMon = m
+		}
+	}
+	outputs[0] = guestDisplayOutput{Width: conW, Height: conH, X: primaryMon.Bounds.Left, Y: primaryMon.Bounds.Top, DPI: newUIScale(primaryMon.DPI).dpi()}
+	for i := 1; i < count; i++ {
+		m := monitors[i%len(monitors)]
+		w, h := clampDisplaySize(int(m.Work.width()), int(m.Work.height()))
+		outputs[i] = guestDisplayOutput{Width: w, Height: h, X: m.Bounds.Left, Y: m.Bounds.Top, DPI: newUIScale(m.DPI).dpi()}
+	}
+	return count, outputs
+}
+
+// hostDisplaysCmdline encodes the host's Windows display scale (and, for
+// multi-monitor fullscreen, physical monitor layout) as a kernel command-line
+// parameter read by omarchy-native-display-sync.
+func hostDisplaysCmdline(outputs []guestDisplayOutput, includeLayout bool) string {
+	if len(outputs) == 0 {
+		return ""
+	}
+	if len(outputs) == 1 {
+		if newUIScale(outputs[0].DPI).dpi() <= baseDPI {
+			return ""
+		}
+		return " tryomarchy.displays=" + dpiScaleString(outputs[0].DPI)
+	}
+	parts := make([]string, len(outputs))
+	for i, out := range outputs {
+		scale := dpiScaleString(out.DPI)
+		if includeLayout && out.Width > 0 && out.Height > 0 {
+			parts[i] = fmt.Sprintf("%s@%d,%d,%dx%d", scale, out.X, out.Y, out.Width, out.Height)
+		} else {
+			parts[i] = scale
+		}
+	}
+	return " tryomarchy.displays=" + strings.Join(parts, "/")
 }

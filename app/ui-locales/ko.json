@@ -61,6 +61,7 @@
   "settings.display.fullscreen": "전체 화면으로 열기(몰입 모드)",
   "settings.display.fullscreen_display": "전체 화면 디스플레이",
   "settings.display.primary_automatic": "주 디스플레이(자동)",
+  "settings.display.all_displays": "모든 디스플레이",
   "settings.display.monitor": "{name} ({width} x {height})",
   "settings.display.monitor_primary": "{name} ({width} x {height}) - 주 디스플레이",
   "settings.display.disconnected": "{name}(연결 끊김)",

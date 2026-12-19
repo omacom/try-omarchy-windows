@@ -32,6 +32,7 @@ func chooseActionCancelable(cancel <-chan struct{}, title, body string, textHeig
 		// Let Go retire this UI thread on return, including any pending messages.
 		brand := newWindowBrand()
 		defer brand.close()
+		s := brand.scale
 		var selected int
 		var dialogErr error
 		defer func() { done <- result{selected, dialogErr} }()
@@ -84,11 +85,12 @@ func chooseActionCancelable(cancel <-chan struct{}, title, body string, textHeig
 		work := [4]int32{}
 		procSystemParametersInfoW.Call(0x30, 0, uintptr(unsafe.Pointer(&work)), 0)
 		frame := [4]int32{}
-		procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&frame)), style, 0, 0)
-		width := min(int32(520), work[2]-work[0]-32-(frame[2]-frame[0]))
-		bodyHeight := min(textHeight, work[3]-work[1]-32-(frame[3]-frame[1])-24-int32(40*len(labels)))
-		bodyHeight = max(int32(56), bodyHeight)
-		height := bodyHeight + 24 + int32(40*len(labels))
+		adjustWindowRectForDPI(&frame, style, 0, s.dpi())
+		rowStep := s.px(40)
+		width := min(s.px(520), work[2]-work[0]-s.px(32)-(frame[2]-frame[0]))
+		bodyHeight := min(s.px(textHeight), work[3]-work[1]-s.px(32)-(frame[3]-frame[1])-s.px(24)-rowStep*int32(len(labels)))
+		bodyHeight = max(s.px(56), bodyHeight)
+		height := bodyHeight + s.px(24) + rowStep*int32(len(labels))
 		w, h := width+frame[2]-frame[0], height+frame[3]-frame[1]
 		titlePtr, _ := syscall.UTF16PtrFromString(title)
 		// Stay above a maximized QEMU window until answered. The dialog is
@@ -113,11 +115,12 @@ func chooseActionCancelable(cancel <-chan struct{}, title, body string, textHeig
 		}
 		brand.window(hwnd)
 
+		marginX := s.px(20)
 		add := func(kind, label string, y, height int32, style, id uintptr) uintptr {
 			k, _ := syscall.UTF16PtrFromString(kind)
 			t, _ := syscall.UTF16PtrFromString(label)
 			control, _, err := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(k)), uintptr(unsafe.Pointer(t)),
-				wsChild|wsVisible|style, 20, uintptr(y), uintptr(width-40), uintptr(height), hwnd, id, instance, 0)
+				wsChild|wsVisible|style, uintptr(marginX), uintptr(y), uintptr(width-2*marginX), uintptr(height), hwnd, id, instance, 0)
 			if control == 0 {
 				dialogErr = fmt.Errorf("create choice control: %w", err)
 				return 0
@@ -127,7 +130,7 @@ func chooseActionCancelable(cancel <-chan struct{}, title, body string, textHeig
 		}
 		// Read-only multiline text remains selectable and scrollable when a
 		// long path, translation, or large system font needs more room.
-		add("EDIT", strings.ReplaceAll(body, "\n", "\r\n"), 16, bodyHeight-24,
+		add("EDIT", strings.ReplaceAll(body, "\n", "\r\n"), s.px(16), bodyHeight-s.px(24),
 			esMultiline|esAutovscroll|wsVscroll|wsTabstop|0x0800, 3000)
 		var first uintptr
 		for i, label := range labels {
@@ -135,7 +138,7 @@ func chooseActionCancelable(cancel <-chan struct{}, title, body string, textHeig
 			if i == 0 {
 				buttonStyle |= bsDefpushbutton
 			}
-			button := add("BUTTON", label, bodyHeight+int32(i)*40, 32, buttonStyle, uintptr(3001+i))
+			button := add("BUTTON", label, bodyHeight+int32(i)*rowStep, s.px(32), buttonStyle, uintptr(3001+i))
 			if i == 0 {
 				first = button
 				brand.primary = button
