@@ -397,3 +397,14 @@ drawn in the same place now. `test-sdl-fullscreen-window.py` runs the guest
 area for each side, a second monitor and sizes that are not the launcher's,
 and the draw without OpenGL; `test-sdl-scanout.py` the OpenGL frames,
 `test-sdl-input.py` the pointer and `test-sdl-cursor.py` the cursor size.
+
+`0035-draw-a-guest-rounded-to-its-display-scale-unscaled.patch` handles a
+guest that takes a few pixels less than its window so that a display scale
+such as 1.25 divides it evenly. QEMU used to shrink the window to that size,
+which cost a few more pixels with every scale and pulled a maximized window
+off the screen edges, and in full screen it stretched the guest over the
+difference, which looks soft. A guest less than 64 pixels short of its window
+now leaves the window alone, is drawn at its own size in the middle, and takes
+over from the picture held through a full screen switch with its first frame.
+Pointer position and cursor size go by the drawn part. `test-sdl-scanout.py`
+and `test-sdl-fullscreen-window.py` cover it.

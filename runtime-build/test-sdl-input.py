@@ -37,7 +37,8 @@ static SDL_Window *SDL_GetWindowFromID(uint32_t id) {return id==11?&window:NULL;
 static void SDL_GetWindowSize(SDL_Window *w,int *x,int *y) {*x=w?w->w:0;*y=w?w->h:0;}
 /* The part of the window the guest is shown in: all of it, or the one set here. */
 static SDL_Rect shown;
-static void sdl2_guest_area(struct sdl2_console *s,SDL_Rect *area) {
+static void sdl2_drawn_area(struct sdl2_console *s,int w,int h,SDL_Rect *area) {
+    assert(w==s->surface->w && h==s->surface->h);
     *area=shown.w?shown:(SDL_Rect){0,0,s->real_window->w,s->real_window->h};
 }
 static int SDL_GetMouseState(void *x,void *y) {return 0;}
@@ -84,6 +85,11 @@ int main(void) {
     shown=(SDL_Rect){0,0,640,400};
     ev.motion.x=639;handle_mousemotion(&ev);assert(last_x==639);
     ev.motion.x=640;handle_mousemotion(&ev);assert(last_x==639);
+    /* A guest a few pixels smaller than its window, drawn in the middle. */
+    window=(SDL_Window){645,409};shown=(SDL_Rect){2,4,640,400};
+    ev.motion.x=52;ev.motion.y=29;handle_mousemotion(&ev);assert(last_x==50 && last_y==25);
+    ev.button.x=644;ev.button.y=408;handle_mousebutton(&ev);assert(last_x==639 && last_y==399);
+    ev.motion.x=0;ev.motion.y=0;handle_mousemotion(&ev);assert(last_x==0 && last_y==0);
     return 0;
 }
 '''
