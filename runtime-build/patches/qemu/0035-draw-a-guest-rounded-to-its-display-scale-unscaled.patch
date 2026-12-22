@@ -1,0 +1,208 @@
+diff --git a/include/ui/sdl2.h b/include/ui/sdl2.h
+index 55dd14f..b933dbb 100644
+--- a/include/ui/sdl2.h
++++ b/include/ui/sdl2.h
+@@ -86,6 +86,8 @@ void sdl2_window_destroy(struct sdl2_console *scon);
+ void sdl2_window_resize(struct sdl2_console *scon);
+ void sdl2_poll_events(struct sdl2_console *scon);
+ void sdl2_guest_area(struct sdl2_console *scon, SDL_Rect *area);
++bool sdl2_guest_rounded(int given_w, int given_h, int w, int h);
++void sdl2_drawn_area(struct sdl2_console *scon, int w, int h, SDL_Rect *area);
+ void sdl2_window_presented(struct sdl2_console *scon, int w, int h);
+ 
+ void sdl2_process_key(struct sdl2_console *scon,
+diff --git a/ui/sdl2-2d.c b/ui/sdl2-2d.c
+index 77ec299..8859b0f 100644
+--- a/ui/sdl2-2d.c
++++ b/ui/sdl2-2d.c
+@@ -70,7 +70,7 @@ void sdl2_2d_update(DisplayChangeListener *dcl,
+                       surface_data(surf) + surface_data_offset,
+                       surface_stride(surf));
+     SDL_GetWindowSize(scon->real_window, &ww, &wh);
+-    sdl2_guest_area(scon, &area);
++    sdl2_drawn_area(scon, surface_width(surf), surface_height(surf), &area);
+     whole = area.w == ww && area.h == wh;
+     /* SDL fits the guest into the whole window (the logical size set in
+      * sdl2_2d_switch). A guest area that is a part of the window is drawn
+diff --git a/ui/sdl2-gl.c b/ui/sdl2-gl.c
+index ee31d74..0bf0b71 100644
+--- a/ui/sdl2-gl.c
++++ b/ui/sdl2-gl.c
+@@ -84,10 +84,12 @@ static void sdl2_gl_present_scanout(struct sdl2_console *scon, egl_fb *fb,
+     SDL_GL_MakeCurrent(scon->real_window, scon->winctx);
+     SDL_GL_SetSwapInterval(0);
+     SDL_GetWindowSize(scon->real_window, &ww, &wh);
+-    sdl2_guest_area(scon, &area);
++    sdl2_drawn_area(scon, fb->width, fb->height, &area);
+     /* OpenGL counts lines from the bottom of the window. */
+     egl_fb_setup_default(&scon->win_fb, area.w, area.h,
+                          area.x, wh - area.y - area.h);
++    /* What the guest leaves uncovered. */
++    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+     egl_fb_blit(&scon->win_fb, fb, flip);
+     SDL_GL_SwapWindow(scon->real_window);
+     sdl2_window_presented(scon, ww, wh);
+@@ -101,7 +103,8 @@ static void sdl2_gl_render_surface(struct sdl2_console *scon)
+     SDL_GL_MakeCurrent(scon->real_window, scon->winctx);
+ 
+     SDL_GetWindowSize(scon->real_window, &ww, &wh);
+-    sdl2_guest_area(scon, &area);
++    sdl2_drawn_area(scon, surface_width(scon->surface),
++                    surface_height(scon->surface), &area);
+     surface_gl_setup_viewport(scon->gls, scon->surface, area.w, area.h);
+     if (area.w != ww || area.h != wh) {
+         GLint view[4];
+@@ -325,7 +328,14 @@ void sdl2_gl_scanout_flush(DisplayChangeListener *dcl,
+     if (scon->held_frame.framebuffer) {
+         const QemuUIInfo *target = dpy_get_ui_info(scon->dcl.con);
+ 
+-        if (scon->w != (int)target->width || scon->h != (int)target->height) {
++        /* The new size may be rounded down to fit the display scale, but a
++         * frame that still has the held one's size is not at the new size. */
++        if ((scon->w != (int)target->width ||
++             scon->h != (int)target->height) &&
++            (!sdl2_guest_rounded(target->width, target->height,
++                                 scon->w, scon->h) ||
++             (scon->w == scon->held_frame.width &&
++              scon->h == scon->held_frame.height))) {
+             return;
+         }
+         SDL_GL_MakeCurrent(scon->real_window, scon->winctx);
+diff --git a/ui/sdl2.c b/ui/sdl2.c
+index fcdeb98..39493ec 100644
+--- a/ui/sdl2.c
++++ b/ui/sdl2.c
+@@ -185,6 +185,20 @@ void sdl2_window_destroy(struct sdl2_console *scon)
+     scon->real_window = NULL;
+ }
+ 
++/*
++ * Whether a w x h guest has the size it was given, less the few pixels it
++ * leaves out so that a display scale such as 1.25 divides it into whole
++ * logical pixels.
++ */
++bool sdl2_guest_rounded(int given_w, int given_h, int w, int h)
++{
++    /* More than any display scale the guest offers makes it leave out. */
++    const int limit = 64;
++
++    return w > 0 && h > 0 && given_w >= w && given_w - w < limit &&
++           given_h >= h && given_h - h < limit;
++}
++
+ /*
+  * The guest takes the size the window gives it a second or more later, and
+  * a busy guest can show sizes a round of full screen or more out of date,
+@@ -196,6 +210,7 @@ void sdl2_window_destroy(struct sdl2_console *scon)
+  * asks the guest for now, until the user asks for the guest's size with
+  * Ctrl+Alt+0 or the window goes full screen again. Which sizes the guest has
+  * shown says nothing about what is still on its way, so they do not end it.
++ * The guest may have rounded a full screen size down to fit its display scale.
+  */
+ static bool sdl2_full_screen_size(struct sdl2_console *scon, int w, int h,
+                                   bool record)
+@@ -204,8 +219,11 @@ static bool sdl2_full_screen_size(struct sdl2_console *scon, int w, int h,
+     int i;
+ 
+     for (i = 0; i < scon->full_screen_sizes; i++) {
+-        if (scon->full_screen_size[i][0] == w &&
+-            scon->full_screen_size[i][1] == h) {
++        int full_w = scon->full_screen_size[i][0];
++        int full_h = scon->full_screen_size[i][1];
++
++        if ((full_w == w && full_h == h) ||
++            (!record && sdl2_guest_rounded(full_w, full_h, w, h))) {
+             return true;
+         }
+     }
+@@ -224,6 +242,8 @@ static bool sdl2_full_screen_size(struct sdl2_console *scon, int w, int h,
+ 
+ void sdl2_window_resize(struct sdl2_console *scon)
+ {
++    SDL_Rect area;
++
+     if (!scon->real_window) {
+         return;
+     }
+@@ -247,6 +267,16 @@ void sdl2_window_resize(struct sdl2_console *scon)
+         }
+     }
+ 
++    /* The guest rounded the window's size down to fit its display scale.
++     * Following it would shrink the window a little with every scale, and
++     * pull a maximized window off the edges of the screen. */
++    sdl2_guest_area(scon, &area);
++    if (dpy_ui_info_supported(scon->dcl.con) &&
++        sdl2_guest_rounded(area.w, area.h, surface_width(scon->surface),
++                           surface_height(scon->surface))) {
++        return;
++    }
++
+     SDL_SetWindowSize(scon->real_window,
+                       surface_width(scon->surface),
+                       surface_height(scon->surface));
+@@ -302,6 +332,22 @@ void sdl2_guest_area(struct sdl2_console *scon, SDL_Rect *area)
+     area->h = display.h;
+ }
+ 
++/*
++ * Where in the window a w x h guest is drawn: over its whole area, or at its
++ * own size in the middle of it if it only left a few pixels out. Stretched
++ * over those too it is resampled on every line and looks soft.
++ */
++void sdl2_drawn_area(struct sdl2_console *scon, int w, int h, SDL_Rect *area)
++{
++    sdl2_guest_area(scon, area);
++    if (sdl2_guest_rounded(area->w, area->h, w, h)) {
++        area->x += (area->w - w) / 2;
++        area->y += (area->h - h) / 2;
++        area->w = w;
++        area->h = h;
++    }
++}
++
+ void sdl2_window_presented(struct sdl2_console *scon, int w, int h)
+ {
+     win_cloak_presented(scon, w, h);
+@@ -389,18 +435,18 @@ static void sdl_cursor_rebuild(struct sdl2_console *scon)
+     if (!c || !scon->real_window || !scon->surface) {
+         return;
+     }
+-    sdl2_guest_area(scon, &area);
+-    ww = area.w;
+-    wh = area.h;
+     gw = surface_width(scon->surface);
+     gh = surface_height(scon->surface);
+ #ifdef CONFIG_OPENGL
+     if (scon->opengl && scon->scanout_mode) {
+-        /* egl_fb_blit stretches the complete scanout to the guest area. */
++        /* egl_fb_blit stretches the complete scanout to the drawn area. */
+         gw = scon->guest_fb.width;
+         gh = scon->guest_fb.height;
+     }
+ #endif
++    sdl2_drawn_area(scon, gw, gh, &area);
++    ww = area.w;
++    wh = area.h;
+     if (ww <= 0 || wh <= 0 || gw <= 0 || gh <= 0) {
+         return;
+     }
+@@ -887,7 +933,7 @@ static void handle_mousemotion(SDL_Event *ev)
+     }
+     surf_w = surface_width(scon->surface);
+     surf_h = surface_height(scon->surface);
+-    sdl2_guest_area(scon, &area);
++    sdl2_drawn_area(scon, surf_w, surf_h, &area);
+     x = sdl2_guest_position(ev->motion.x, area.x, area.w, surf_w);
+     y = sdl2_guest_position(ev->motion.y, area.y, area.h, surf_h);
+     dx = (int64_t)ev->motion.xrel * surf_w / area.w;
+@@ -915,7 +961,8 @@ static void handle_mousebutton(SDL_Event *ev)
+     if (scr_w <= 0 || scr_h <= 0) {
+         return;
+     }
+-    sdl2_guest_area(scon, &area);
++    sdl2_drawn_area(scon, surface_width(scon->surface),
++                    surface_height(scon->surface), &area);
+     x = sdl2_guest_position(bev->x, area.x, area.w,
+                             surface_width(scon->surface));
+     y = sdl2_guest_position(bev->y, area.y, area.h,

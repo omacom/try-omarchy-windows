@@ -92,6 +92,9 @@ static SDL_Rect shown;
 static void sdl2_guest_area(struct sdl2_console *s,SDL_Rect *area) {
  *area=shown.w?shown:(SDL_Rect){0,0,s->real_window->w,s->real_window->h};
 }
+static void sdl2_drawn_area(struct sdl2_console *s,int w,int h,SDL_Rect *area) {
+ sdl2_guest_area(s,area);
+}
 static SDL_Surface *SDL_CreateRGBSurface(int f,int w,int h,int d,
  uint32_t r,uint32_t g,uint32_t b,uint32_t a) {
  assert(d==32 && r==0xff0000 && g==0x00ff00 && b==0xff && a==0xff000000);

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "name": "winq-emu-alpha10-source-r30",
+  "name": "winq-emu-alpha10-source-r32",
   "sourceDateEpoch": 1777269494,
   "qemu": {
     "repository": "https://github.com/cmspam/winq-emu-qemu.git",
@@ -145,6 +145,10 @@
       {
         "file": "patches/qemu/0034-show-the-guest-unscaled-in-a-grown-full-screen-window.patch",
         "sha256": "9f445bae8dffe5045d4c9a558d9a561049e9270639cc834f542a2c371589a095"
+      },
+      {
+        "file": "patches/qemu/0035-draw-a-guest-rounded-to-its-display-scale-unscaled.patch",
+        "sha256": "bec928fbb663bf74518e923fa3b0e5c658377f4f2efffcf4d7d15e1bec2d8017"
       }
     ]
   },

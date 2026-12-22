@@ -1,0 +1,26 @@
+From 7fb615bdc64605b68c4a2b4e3669b9678685d77d Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 15:01:23 +0000
+Subject: [PATCH] Refresh the guest package lock
+
+omarchy-themes-backgrounds 2026.12.01-1 -> 2026.12.21-1
+---
+ guest/packages.lock.json | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/guest/packages.lock.json b/guest/packages.lock.json
+index 23974fb..80f63d2 100644
+--- a/guest/packages.lock.json
++++ b/guest/packages.lock.json
+@@ -480,7 +480,7 @@
+     "omarchy-keyring": "20261203-2",
+     "omarchy-nvim": "2026.9.21-8",
+     "omarchy-screensaver": "1.3.1-1",
+-    "omarchy-themes-backgrounds": "2026.12.01-1",
++    "omarchy-themes-backgrounds": "2026.12.21-1",
+     "omarchy-themes-loops": "2026.11.30-1",
+     "omasnap": "1.27.0-1",
+     "omaview": "0.1.2-1",
+-- 
+2.56.1
+

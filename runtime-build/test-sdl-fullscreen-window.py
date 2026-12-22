@@ -25,7 +25,7 @@ assert create.index('scon->fullscreen_start = gui_fullscreen;') < create.index('
 # A guest size the window had while full screen is remembered as SDL
 # reports the window resized (the RESIZED handler), and sdl2_window_resize
 # does not follow the guest back to it after the window left full screen.
-resize = section(source, 'static bool sdl2_full_screen_size(', 'static void sdl2_redraw(')
+resize = section(source, 'bool sdl2_guest_rounded(', 'static void sdl2_redraw(')
 toggle = section(source, 'static void sdl2_resize_guest(', 'static int get_mod_state(')
 # Ctrl+Alt+F still goes through toggle_full_screen.
 keys = section(source, 'case SDL_SCANCODE_F:', 'break;')
@@ -209,6 +209,7 @@ static void win_cloak_presented(struct sdl2_console *scon, int w, int h) { (void
 static void win_pinch_create(struct sdl2_console *scon) { (void)scon; }
 static void sdl_update_caption(struct sdl2_console *scon) { (void)scon; }
 static void *SDL_CreateRenderer(SDL_Window *w, int index, int flags) { (void)index; (void)flags; return w; }
+void sdl2_guest_area(struct sdl2_console *scon, SDL_Rect *area);
 ''' + create + resize + toggle + r'''
 /* SDL reports that the window was resized. */
 static void reported(struct sdl2_console *scon)
@@ -243,6 +244,14 @@ static bool shown(struct sdl2_console *scon, int x, int y, int w, int h)
     sdl2_guest_area(scon, &area);
     return area.x == x && area.y == y && area.w == w && area.h == h &&
            asked.width == (unsigned)w && asked.height == (unsigned)h;
+}
+/* A w x h guest is drawn at its own size at x,y in the window. */
+static bool drawn_at(struct sdl2_console *scon, int x, int y, int w, int h)
+{
+    SDL_Rect area;
+
+    sdl2_drawn_area(scon, w, h, &area);
+    return area.x == x && area.y == y && area.w == w && area.h == h;
 }
 /* QEMU's own sdl2_window_create, after the last window was destroyed. */
 static void create(struct sdl2_console *scon, SDL_Window *w, int display)
@@ -613,7 +622,69 @@ int main(void)
     reported(&scon);
     assert(shown(&scon, 0, 0, 1920, 1081));
 
-    puts("ok - full screen starts are resizable and leave full screen inside the usable area; windowed starts keep their size, also when the guest is late; a grown full screen window shows the guest unscaled");
+    /* A guest that leaves a few pixels out so its display scale divides it:
+     * the window keeps its size, whatever scales are picked one after the
+     * other, still asks for all of it, and shows the guest unscaled in the
+     * middle. */
+    gui_fullscreen = 0;
+    surface = (DisplaySurface){1280, 800};
+    create(&scon, &win, 0);
+    user_resizes(&win, 1920, 1009);
+    reported(&scon);
+    before = win.now;
+    static const int rounded[][2] = {{1920, 1000}, {1914, 1008}, {1920, 1008}, {1918, 1008}, {1920, 1009}};
+    for (size_t i = 0; i < ARRAY_SIZE(rounded); i++) {
+        guest_resizes(&scon, rounded[i][0], rounded[i][1]);
+        reported(&scon);
+        assert(same(win.now, before) && same(win.windowed, before));
+        assert(asked.width == 1920 && asked.height == 1009);
+        assert(drawn_at(&scon, (1920 - rounded[i][0]) / 2, (1009 - rounded[i][1]) / 2,
+                        rounded[i][0], rounded[i][1]));
+    }
+    /* In full screen too, inside the monitor's part of a grown window. */
+    toggle_full_screen(&scon);
+    launcher_grows(&scon);
+    assert(drawn_at(&scon, 3, 1, 1914, 1080) && drawn_at(&scon, 0, 1, 1920, 1080));
+    assert(asked.width == 1920 && asked.height == 1080);
+    toggle_full_screen(&scon);
+    reported(&scon);
+    /* A late full screen size, rounded for a scale such as 1.75, does not
+     * grow the window after it left full screen. */
+    user_resizes(&win, 1440, 900);
+    reported(&scon);
+    before = win.now;
+    toggle_full_screen(&scon);
+    launcher_grows(&scon);
+    toggle_full_screen(&scon);
+    reported(&scon);
+    guest_resizes(&scon, 1918, 1078);
+    assert(same(win.now, before) && same(win.windowed, before));
+    guest_resizes(&scon, 1428, 896);
+    assert(same(win.now, before));
+    /* Any other size is still followed. */
+    guest_resizes(&scon, 1700, 1000);
+    assert(win.now.w == 1700 && win.now.h == 1000);
+    user_resizes(&win, 1920, 1009);
+    reported(&scon);
+    /* A guest larger than the window, or much smaller, is one the window
+     * follows, and that fills it until it does. */
+    SDL_Rect area;
+    assert(!drawn_at(&scon, 0, 0, 1920, 1010));
+    sdl2_drawn_area(&scon, 1856, 1009, &area);
+    assert(same(area, (SDL_Rect){0, 0, 1920, 1009}));
+    assert(drawn_at(&scon, 31, 0, 1857, 1009));
+    guest_resizes(&scon, 1856, 1009);
+    assert(win.now.w == 1856 && win.now.h == 1009);
+    guest_resizes(&scon, 1857, 1009);
+    assert(win.now.w == 1857);
+    /* Without ui-info the guest cannot follow the window, so the window
+     * follows it to the pixel. */
+    ui_info = false;
+    guest_resizes(&scon, 1850, 1000);
+    assert(win.now.w == 1850 && win.now.h == 1000);
+    ui_info = true;
+
+    puts("ok - full screen starts are resizable and leave full screen inside the usable area; windowed starts keep their size, also when the guest is late; a grown full screen window shows the guest unscaled; a guest rounded to its display scale leaves the window alone and is drawn unscaled");
     return 0;
 }
 '''
@@ -650,7 +721,11 @@ static void SDL_UpdateTexture(int texture, SDL_Rect *r, uint8_t *data, int strid
     (void)texture; (void)r; (void)data; (void)stride;
 }
 static void SDL_GetWindowSize(int id, int *w, int *h) { (void)id; *w = window.w; *h = window.h; }
-static void sdl2_guest_area(struct sdl2_console *scon, SDL_Rect *area) { (void)scon; *area = guest_area; }
+static void sdl2_drawn_area(struct sdl2_console *scon, int w, int h, SDL_Rect *area)
+{
+    assert(w == scon->surface->w && h == scon->surface->h);
+    *area = guest_area;
+}
 static void SDL_RenderGetLogicalSize(int renderer, int *w, int *h)
 {
     (void)renderer;
@@ -734,6 +809,13 @@ int main(void)
     sdl2_2d_update(&scon.dcl, 0, 0, 16, 16);
     assert(copied_whole && logical_w == 1024 && logical_h == 768 && logical_sets == 3);
     assert(presented_w == 1280 && presented_h == 800);
+    /* A guest a few pixels smaller than its window is drawn at its own size
+     * where it was placed, not fitted to the window. */
+    surface = (DisplaySurface){1920, 1000};
+    window = (SDL_Rect){0, 0, 1920, 1009};
+    guest_area = (SDL_Rect){0, 4, 1920, 1000};
+    sdl2_2d_update(&scon.dcl, 0, 0, 16, 16);
+    assert(copied_to(0, 4, 1920, 1000) && logical_w == 0);
     /* No texture, nothing drawn. */
     scon.texture = 0;
     presents = 0;

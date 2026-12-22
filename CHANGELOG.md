@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Every display scale in a window:** Omarchy's display panel offers 1x,
+  1.25x, 1.5x, 1.6x, 1.75x, 2x, 3x and 4x whatever the size of the window. It
+  used to offer only the scales that divide the window's size evenly, which for
+  most windows left 1x, or 1x and 2x. The scale hotkeys and a scale set in
+  `~/.config/hypr/monitors.lua` follow the same rule.
+- **Sharp at any scale:** When Omarchy leaves out a few pixels to fit a scale,
+  the picture is now drawn at its own size instead of being stretched, and the
+  window keeps its size instead of shrinking by those pixels.
+
 ## v1.0.0 - 2026-12-19
 
 - **Automatic Windows HiDPI scaling:** The launcher passes each monitor's

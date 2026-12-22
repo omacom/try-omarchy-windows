@@ -74,8 +74,12 @@ static void egl_fb_blit(egl_fb *dst, egl_fb *src, bool flip)
 static void SDL_GL_SetSwapInterval(int interval) {}
 static void SDL_GL_SwapWindow(int window) { assert(window); presents++; }
 static void SDL_GetWindowSize(int id, int *w, int *h) { *w = window.w; *h = window.h; }
-static void sdl2_guest_area(struct sdl2_console *s, SDL_Rect *area)
+static int drawn_for_w, drawn_for_h;
+static void glClearColor(float r, float g, float b, float a) { assert(!r && !g && !b); }
+static void sdl2_drawn_area(struct sdl2_console *s, int w, int h, SDL_Rect *area)
 {
+    drawn_for_w = w;
+    drawn_for_h = h;
     *area = shown.w ? shown : window;
 }
 static int presented_w, presented_h;
@@ -114,6 +118,11 @@ static int surface_height(DisplaySurface *s) { return s->height; }
 static void graphic_hw_update(int con) {}
 static void sdl2_poll_events(struct sdl2_console *s) {}
 void sdl2_gl_redraw(struct sdl2_console *s);
+/* As sdl2.c has it; test-sdl-fullscreen-window.py runs that one. */
+static bool sdl2_guest_rounded(int gw, int gh, int w, int h)
+{
+    return gw >= w && gw - w < 64 && gh >= h && gh - h < 64;
+}
 ''' + frame + surface_draw.replace('sdl2_gl_render_surface(', 'sdl2_gl_render_surface_real(') + r'''
 static void sdl2_gl_render_surface(struct sdl2_console *s)
 {
@@ -196,6 +205,15 @@ int main(void) {
     shown = (SDL_Rect){1, 0, 1920, 1080};
     sdl2_gl_redraw(&s);
     assert(drawn.x == 1 && drawn.y == 0 && drawn.w == 1920 && drawn.h == 1080);
+    /* A guest that left a few pixels out to fit its display scale is placed
+     * by the size of the picture that is drawn, a held one included. */
+    window = (SDL_Rect){0, 0, 1920, 1009};
+    shown = (SDL_Rect){0, 4, 1920, 1000};
+    s.guest_fb = (egl_fb){8, 1920, 1000, 99};
+    sdl2_gl_redraw(&s);
+    assert(drawn_for_w == 1920 && drawn_for_h == 1000);
+    assert(drawn.x == 0 && drawn.y == 5 && drawn.w == 1920 && drawn.h == 1000);
+    s.guest_fb = (egl_fb){8, 1920, 1080, 99};
     /* The software surface (a text console, the boot screen) goes to the
      * same place. */
     {
@@ -209,6 +227,7 @@ int main(void) {
         sdl2_gl_redraw(&text);
         assert(frame_drawn == -2 && drawn.x == 0 && drawn.y == 0 &&
                drawn.w == 1920 && drawn.h == 1080);
+        assert(drawn_for_w == 1920 && drawn_for_h == 1080);
         shown = (SDL_Rect){0, 0, 1920, 1080};
         sdl2_gl_redraw(&text);
         assert(drawn.x == 0 && drawn.y == 1 && drawn.w == 1920 && drawn.h == 1080);
@@ -223,6 +242,26 @@ int main(void) {
     }
     window = (SDL_Rect){0, 0, 1920, 1080};
     shown = (SDL_Rect){0};
+
+    /* A guest that rounds the new size down to fit its display scale takes
+     * over from the held picture with its first frame, not at the deadline.
+     * A late frame at the old size, close to the new one or not, does not. */
+    s.guest_fb = (egl_fb){8, 1920, 1049, 50};
+    s.w = 1920;
+    s.h = 1049;
+    sdl2_gl_hold_frame(&s);
+    s.guest_fb.picture = 51;
+    sdl2_gl_scanout_flush(&s.dcl, 0, 0, 1920, 1049);
+    assert(s.held_frame.framebuffer);
+    s.w = 1280;
+    s.h = 720;
+    sdl2_gl_scanout_flush(&s.dcl, 0, 0, 1280, 720);
+    assert(s.held_frame.framebuffer);
+    s.guest_fb = (egl_fb){9, 1918, 1078, 52};
+    s.w = 1918;
+    s.h = 1078;
+    sdl2_gl_scanout_flush(&s.dcl, 0, 0, 1918, 1078);
+    assert(!s.held_frame.framebuffer && frame_drawn == 52);
 
     /* A genuinely unplugged secondary still closes at the deadline. */
     sdl2_gl_hold_frame(&s);

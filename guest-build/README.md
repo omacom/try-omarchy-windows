@@ -812,3 +812,13 @@ Compatibility revision 61 delivers the QEMU CPU cursor-buffer profile while
 preserving user configurations. The matching host cursor work and Windows SDL
 acceptance remain separate. Real pacman transaction tests cover preservation,
 Arch release/version bumps and a coordinated Hyprland SONAME change.
+
+Patch 0229, with compatibility revision 90 and runtime `4.6.0-9`, makes every
+display scale work in a window. Hyprland only takes a scale that divides the
+mode into whole logical pixels, and the mode is the window's size, so the
+display panel used to offer 1, or 1 and 2, for most windows. Display sync now
+leaves out the few pixels in the way (at most 15 on each axis) for a scale
+picked in the panel, stepped to with the hotkeys or set in `monitors.lua`, and
+the panel offers 1, 1.25, 1.5, 1.6, 1.75, 2, 3 and 4 at any size. It needs QEMU
+patch 0035, which draws the smaller picture unscaled and leaves the window at
+its own size.
