@@ -822,3 +822,13 @@ picked in the panel, stepped to with the hotkeys or set in `monitors.lua`, and
 the panel offers 1, 1.25, 1.5, 1.6, 1.75, 2, 3 and 4 at any size. It needs QEMU
 patch 0035, which draws the smaller picture unscaled and leaves the window at
 its own size.
+
+Patch 0230, with compatibility revision 91 and runtime `4.6.1-1`, moves the
+guest to Omarchy 4.6.1 (upstream `v4.6.1`, `9cf54d39`). The packages, mirrorlist
+and themes list are unchanged from 4.6.0. The nine new migrations and the three
+changed ones are for physical hardware the guest does not have or for Btrfs
+disks, so they change nothing here. The notification privacy backport applies
+as before to a changed `Service.qml` and has new digests. Omarchy's new
+NetworkManager script, which resyncs the clock when a connection comes up, is
+left out: the virtual network link stays up while Windows sleeps, and the
+launcher already sends the guest the host's time.

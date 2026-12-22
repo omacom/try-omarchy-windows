@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Omarchy 4.6.1:** New installs start on it, and existing ones get it with
+  **Update > Omarchy**. It asks for your password again if it expires during a
+  long update, repairs a damaged package signing keyring, keeps the Bluetooth
+  list steady while searching, fixes the media skip display, and hides an idle
+  mouse pointer over a focused game.
 - **Every display scale in a window:** Omarchy's display panel offers 1x,
   1.25x, 1.5x, 1.6x, 1.75x, 2x, 3x and 4x whatever the size of the window. It
   used to offer only the scales that divide the window's size evenly, which for
