@@ -69,11 +69,11 @@ index ee31d74..0bf0b71 100644
          }
          SDL_GL_MakeCurrent(scon->real_window, scon->winctx);
 diff --git a/ui/sdl2.c b/ui/sdl2.c
-index fcdeb98..a8bd758 100644
+index fcdeb98..39493ec 100644
 --- a/ui/sdl2.c
 +++ b/ui/sdl2.c
-@@ -222,8 +222,24 @@ static bool sdl2_full_screen_size(struct sdl2_console *scon, int w, int h,
-     return false;
+@@ -185,6 +185,20 @@ void sdl2_window_destroy(struct sdl2_console *scon)
+     scon->real_window = NULL;
  }
  
 +/*
@@ -90,6 +90,33 @@ index fcdeb98..a8bd758 100644
 +           given_h >= h && given_h - h < limit;
 +}
 +
+ /*
+  * The guest takes the size the window gives it a second or more later, and
+  * a busy guest can show sizes a round of full screen or more out of date,
+@@ -196,6 +210,7 @@ void sdl2_window_destroy(struct sdl2_console *scon)
+  * asks the guest for now, until the user asks for the guest's size with
+  * Ctrl+Alt+0 or the window goes full screen again. Which sizes the guest has
+  * shown says nothing about what is still on its way, so they do not end it.
++ * The guest may have rounded a full screen size down to fit its display scale.
+  */
+ static bool sdl2_full_screen_size(struct sdl2_console *scon, int w, int h,
+                                   bool record)
+@@ -204,8 +219,11 @@ static bool sdl2_full_screen_size(struct sdl2_console *scon, int w, int h,
+     int i;
+ 
+     for (i = 0; i < scon->full_screen_sizes; i++) {
+-        if (scon->full_screen_size[i][0] == w &&
+-            scon->full_screen_size[i][1] == h) {
++        int full_w = scon->full_screen_size[i][0];
++        int full_h = scon->full_screen_size[i][1];
++
++        if ((full_w == w && full_h == h) ||
++            (!record && sdl2_guest_rounded(full_w, full_h, w, h))) {
+             return true;
+         }
+     }
+@@ -224,6 +242,8 @@ static bool sdl2_full_screen_size(struct sdl2_console *scon, int w, int h,
+ 
  void sdl2_window_resize(struct sdl2_console *scon)
  {
 +    SDL_Rect area;
@@ -97,7 +124,7 @@ index fcdeb98..a8bd758 100644
      if (!scon->real_window) {
          return;
      }
-@@ -247,6 +263,16 @@ void sdl2_window_resize(struct sdl2_console *scon)
+@@ -247,6 +267,16 @@ void sdl2_window_resize(struct sdl2_console *scon)
          }
      }
  
@@ -114,7 +141,7 @@ index fcdeb98..a8bd758 100644
      SDL_SetWindowSize(scon->real_window,
                        surface_width(scon->surface),
                        surface_height(scon->surface));
-@@ -302,6 +328,22 @@ void sdl2_guest_area(struct sdl2_console *scon, SDL_Rect *area)
+@@ -302,6 +332,22 @@ void sdl2_guest_area(struct sdl2_console *scon, SDL_Rect *area)
      area->h = display.h;
  }
  
@@ -137,7 +164,7 @@ index fcdeb98..a8bd758 100644
  void sdl2_window_presented(struct sdl2_console *scon, int w, int h)
  {
      win_cloak_presented(scon, w, h);
-@@ -389,18 +431,18 @@ static void sdl_cursor_rebuild(struct sdl2_console *scon)
+@@ -389,18 +435,18 @@ static void sdl_cursor_rebuild(struct sdl2_console *scon)
      if (!c || !scon->real_window || !scon->surface) {
          return;
      }
@@ -160,7 +187,7 @@ index fcdeb98..a8bd758 100644
      if (ww <= 0 || wh <= 0 || gw <= 0 || gh <= 0) {
          return;
      }
-@@ -887,7 +929,7 @@ static void handle_mousemotion(SDL_Event *ev)
+@@ -887,7 +933,7 @@ static void handle_mousemotion(SDL_Event *ev)
      }
      surf_w = surface_width(scon->surface);
      surf_h = surface_height(scon->surface);
@@ -169,7 +196,7 @@ index fcdeb98..a8bd758 100644
      x = sdl2_guest_position(ev->motion.x, area.x, area.w, surf_w);
      y = sdl2_guest_position(ev->motion.y, area.y, area.h, surf_h);
      dx = (int64_t)ev->motion.xrel * surf_w / area.w;
-@@ -915,7 +957,8 @@ static void handle_mousebutton(SDL_Event *ev)
+@@ -915,7 +961,8 @@ static void handle_mousebutton(SDL_Event *ev)
      if (scr_w <= 0 || scr_h <= 0) {
          return;
      }

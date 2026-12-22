@@ -406,5 +406,7 @@ off the screen edges, and in full screen it stretched the guest over the
 difference, which looks soft. A guest less than 64 pixels short of its window
 now leaves the window alone, is drawn at its own size in the middle, and takes
 over from the picture held through a full screen switch with its first frame.
+A full screen size rounded like that and arriving late does not grow a window
+that has already left full screen.
 Pointer position and cursor size go by the drawn part. `test-sdl-scanout.py`
 and `test-sdl-fullscreen-window.py` cover it.

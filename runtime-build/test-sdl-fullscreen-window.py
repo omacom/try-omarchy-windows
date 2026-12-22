@@ -25,7 +25,7 @@ assert create.index('scon->fullscreen_start = gui_fullscreen;') < create.index('
 # A guest size the window had while full screen is remembered as SDL
 # reports the window resized (the RESIZED handler), and sdl2_window_resize
 # does not follow the guest back to it after the window left full screen.
-resize = section(source, 'static bool sdl2_full_screen_size(', 'static void sdl2_redraw(')
+resize = section(source, 'bool sdl2_guest_rounded(', 'static void sdl2_redraw(')
 toggle = section(source, 'static void sdl2_resize_guest(', 'static int get_mod_state(')
 # Ctrl+Alt+F still goes through toggle_full_screen.
 keys = section(source, 'case SDL_SCANCODE_F:', 'break;')
@@ -647,6 +647,24 @@ int main(void)
     assert(drawn_at(&scon, 3, 1, 1914, 1080) && drawn_at(&scon, 0, 1, 1920, 1080));
     assert(asked.width == 1920 && asked.height == 1080);
     toggle_full_screen(&scon);
+    reported(&scon);
+    /* A late full screen size, rounded for a scale such as 1.75, does not
+     * grow the window after it left full screen. */
+    user_resizes(&win, 1440, 900);
+    reported(&scon);
+    before = win.now;
+    toggle_full_screen(&scon);
+    launcher_grows(&scon);
+    toggle_full_screen(&scon);
+    reported(&scon);
+    guest_resizes(&scon, 1918, 1078);
+    assert(same(win.now, before) && same(win.windowed, before));
+    guest_resizes(&scon, 1428, 896);
+    assert(same(win.now, before));
+    /* Any other size is still followed. */
+    guest_resizes(&scon, 1700, 1000);
+    assert(win.now.w == 1700 && win.now.h == 1000);
+    user_resizes(&win, 1920, 1009);
     reported(&scon);
     /* A guest larger than the window, or much smaller, is one the window
      * follows, and that fills it until it does. */

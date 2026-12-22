@@ -148,7 +148,7 @@
       },
       {
         "file": "patches/qemu/0035-draw-a-guest-rounded-to-its-display-scale-unscaled.patch",
-        "sha256": "62e087fa756298560dc3f76c3e547d965066d209329f256b052f3bb3861c1f14"
+        "sha256": "bec928fbb663bf74518e923fa3b0e5c658377f4f2efffcf4d7d15e1bec2d8017"
       }
     ]
   },
