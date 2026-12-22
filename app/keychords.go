@@ -19,6 +19,15 @@ type altTabForwarder struct {
 	tabDown, altDown bool
 }
 
+// forwardsAltTab reports whether a Tab change in the focused Omarchy window
+// belongs to the guest. Left Alt+Tab does. Right Alt+Tab and Ctrl+Alt+Tab go to
+// the Windows task switcher, which is the way out of a full screen Omarchy.
+// Where right Alt is AltGr, Windows adds a Ctrl to it, so it already counts as
+// Ctrl+Alt+Tab there. A Tab the guest saw go down stays with it.
+func forwardsAltTab(tabDown, toWindows, altChord, ctrl, leftAlt, rightAlt bool) bool {
+	return tabDown || !toWindows && altChord && !ctrl && (leftAlt || !rightAlt)
+}
+
 // tab returns the guest keys for a Tab change and whether the host should
 // swallow it. When forward is false, focus has left Omarchy, so anything
 // still held in the guest is released and Tab goes to Windows.

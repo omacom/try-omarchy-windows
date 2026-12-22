@@ -113,15 +113,16 @@ func hookCallback(nCode, wParam, lParam uintptr) uintptr {
 			}
 		}
 		// Windows consumes Alt+Tab before SDL can deliver the chord to the
-		// guest. Forward it while the VM has focus (see altTabForwarder),
-		// unless Settings leaves Alt+Tab to Windows.
+		// guest. Forward it while the VM has focus (see altTabForwarder and
+		// forwardsAltTab), unless Settings leaves Alt+Tab to Windows.
 		if vk == vkTab {
 			pid := qemuPid.Load()
 			control, _, _ := procGetAsyncKeyState.Call(vkControl)
-			// Ctrl+Alt+Tab is Windows' keyboard-only escape to its task
-			// switcher. A plain Ctrl+Alt release would conflict with AltGr.
+			leftAlt, _, _ := procGetAsyncKeyState.Call(vkLMenu)
+			rightAlt, _, _ := procGetAsyncKeyState.Call(0xA5)
 			forward := pid != 0 && foregroundPid() == pid &&
-				(altTab.tabDown || !altTabToWindows.Load() && control&0x8000 == 0 && (wParam == wmSyskeydown || wParam == wmSyskeyup))
+				forwardsAltTab(altTab.tabDown, altTabToWindows.Load(), wParam == wmSyskeydown || wParam == wmSyskeyup,
+					control&0x8000 != 0, leftAlt&0x8000 != 0, rightAlt&0x8000 != 0)
 			keys, swallow := altTab.tab(forward, wParam == wmKeydown || wParam == wmSyskeydown)
 			sendKeys(keys)
 			if swallow {

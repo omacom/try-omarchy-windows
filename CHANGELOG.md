@@ -10,6 +10,9 @@
 - **Sharp at any scale:** When Omarchy leaves out a few pixels to fit a scale,
   the picture is now drawn at its own size instead of being stretched, and the
   window keeps its size instead of shrinking by those pixels.
+- **Right Alt+Tab switches to Windows:** With Omarchy focused, left Alt+Tab
+  still switches windows inside Omarchy, and right Alt+Tab now opens the Windows
+  task switcher, so there is an easy way out of full screen (#460).
 
 ## v1.0.0 - 2026-12-19
 

@@ -33,6 +33,33 @@ func TestClassifyCtrlAltEnd(t *testing.T) {
 	}
 }
 
+func TestForwardsAltTab(t *testing.T) {
+	tests := []struct {
+		name                                                  string
+		tabDown, toWindows, altChord, ctrl, leftAlt, rightAlt bool
+		want                                                  bool
+	}{
+		{name: "left Alt+Tab goes to Omarchy", altChord: true, leftAlt: true, want: true},
+		{name: "right Alt+Tab goes to Windows", altChord: true, rightAlt: true},
+		{name: "AltGr+Tab goes to Windows", altChord: true, ctrl: true, rightAlt: true},
+		{name: "Ctrl+Alt+Tab goes to Windows", altChord: true, ctrl: true, leftAlt: true},
+		{name: "both Alts stay with Omarchy", altChord: true, leftAlt: true, rightAlt: true, want: true},
+		// A remote desktop or a remapping tool can send an Alt with no side.
+		{name: "an Alt with no side goes to Omarchy", altChord: true, want: true},
+		{name: "plain Tab is left to the window", leftAlt: false},
+		{name: "Settings sends every Alt+Tab to Windows", toWindows: true, altChord: true, leftAlt: true},
+		{name: "a Tab Omarchy saw go down is released there", tabDown: true, toWindows: true, altChord: true, rightAlt: true, want: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := forwardsAltTab(test.tabDown, test.toWindows, test.altChord, test.ctrl, test.leftAlt, test.rightAlt)
+			if got != test.want {
+				t.Fatalf("forwardsAltTab() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestAltTabForwarderKeepsAltHeldAcrossTabs(t *testing.T) {
 	var f altTabForwarder
 	var got []forwardedKey
