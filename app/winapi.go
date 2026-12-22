@@ -521,7 +521,13 @@ func enumTitleProc(hwnd, _ uintptr) uintptr {
 			return 1
 		}
 		now := userPlacement(hwnd)
-		switch nextPlacementStep(now, state.last, state.target, takeUserMoved(hwnd), beingDragged(hwnd), !guestFollowsWindow.Load()) {
+		held, target := !guestFollowsWindow.Load(), state.target
+		if guestNetworkOff() {
+			// The guest cannot say that it is shutting down, so a new size
+			// may be QEMU's own: neither remember it nor undo it for now.
+			held, target = true, nil
+		}
+		switch nextPlacementStep(now, state.last, target, takeUserMoved(hwnd), beingDragged(hwnd), held) {
 		case placementSave:
 			now.DPI = newUIScale(placementMonitor(now.Normal, enumTitleMonitorDetails).DPI).dpi()
 			now.SavedAt = time.Now()

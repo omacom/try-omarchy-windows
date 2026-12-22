@@ -19,6 +19,7 @@ const (
 type compositorHealth struct {
 	mu                                                           sync.Mutex
 	armed, connected, ready, suspended, stopping, reported, busy bool
+	offline                                                      bool
 	grace, lastOK, lastTick                                      time.Time
 }
 
@@ -28,6 +29,7 @@ func (h *compositorHealth) boot(now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.armed, h.connected, h.ready, h.stopping, h.reported, h.busy = false, false, false, false, false, false
+	h.offline = false
 	h.grace, h.lastOK, h.lastTick = now.Add(compositorBootGrace), now, now
 }
 func (h *compositorHealth) userspaceReady() { h.mu.Lock(); h.ready = true; h.mu.Unlock() }
@@ -90,6 +92,17 @@ func (h *compositorHealth) power(now time.Time, suspended bool) {
 	h.extendGrace(now.Add(compositorResumeGrace))
 	h.lastTick = now
 }
+
+// network records that the guest's network was connected or disconnected.
+// Heartbeats travel over it, so silence means nothing while it is off, nor
+// after it is back until the guest's agent has reconnected and sent one.
+func (h *compositorHealth) network(connected bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.offline = !connected
+	h.armed = false
+	h.reported = false
+}
 func (h *compositorHealth) stop() { h.mu.Lock(); h.stopping = true; h.mu.Unlock() }
 func (h *compositorHealth) extendGrace(until time.Time) {
 	if until.After(h.grace) {
@@ -105,7 +118,7 @@ func (h *compositorHealth) stalled(now time.Time, qemuHealthy bool) bool {
 		h.extendGrace(now.Add(compositorResumeGrace))
 	}
 	h.lastTick = now
-	if !h.armed || !h.ready || h.suspended || h.stopping || h.reported || !qemuHealthy {
+	if !h.armed || !h.ready || h.suspended || h.offline || h.stopping || h.reported || !qemuHealthy {
 		return false
 	}
 	since := h.lastOK

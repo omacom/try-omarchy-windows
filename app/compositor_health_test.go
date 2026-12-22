@@ -176,3 +176,46 @@ func TestCompositorHealthWaitsForPackageUpdate(t *testing.T) {
 		t.Fatal("busy report counted without an agent connection")
 	}
 }
+
+func TestCompositorHealthIgnoresSilenceWithTheNetworkOff(t *testing.T) {
+	now := time.Unix(1000, 0)
+	h := &compositorHealth{}
+	h.boot(now)
+	h.userspaceReady()
+	h.connect(now)
+	h.heartbeat(now, true)
+	advance := func(seconds int) bool {
+		result := false
+		for i := 0; i < seconds; i++ {
+			now = now.Add(time.Second)
+			if h.stalled(now, true) {
+				result = true
+			}
+		}
+		return result
+	}
+	h.network(false)
+	h.heartbeat(now, true) // one that was already on its way
+	h.disconnect(now)
+	if advance(1000) {
+		t.Fatal("alert while the network is off")
+	}
+	// The guest's agent can take a while to reconnect.
+	h.network(true)
+	if advance(1000) {
+		t.Fatal("alert before the agent reconnected")
+	}
+	h.connect(now)
+	h.heartbeat(now, true)
+	if advance(89) || !advance(1) {
+		t.Fatal("stall after the network came back not detected")
+	}
+	h.network(false)
+	h.boot(now)
+	h.userspaceReady()
+	h.connect(now)
+	h.heartbeat(now, true)
+	if !advance(180) {
+		t.Fatal("a new boot inherited the disconnected network")
+	}
+}

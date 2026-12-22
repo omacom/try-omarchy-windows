@@ -62,4 +62,9 @@ func guestAgentConnected() {
 	}
 }
 
-func guestAgentDisconnected() { guestFollowsWindow.Store(false) }
+func guestAgentDisconnected() {
+	// With its network off, the guest is still up and following the window.
+	if !guestNetworkOff() {
+		guestFollowsWindow.Store(false)
+	}
+}

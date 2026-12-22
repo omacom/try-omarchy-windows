@@ -73,6 +73,13 @@ Do not upload the guest disk or a full backup.
   at idle and when an app starts and stops recording.
 - [ ] Resize, fullscreen, and movement between monitors with different scaling.
 - [ ] Guest reboot, poweroff, relaunch, Windows sleep, and resume.
+- [ ] **Disconnect network** in the tray: Omarchy shows no connection and web
+  pages fail, while the shared folder and sound still work and the window can
+  still be resized. Leave it for 15 minutes, copying text in Windows meanwhile;
+  no display recovery prompt appears. After **Reconnect network**, browsing and
+  the clipboard in both directions work again. Restart Omarchy while
+  disconnected; it comes back connected and the tray offers **Disconnect
+  network**.
 - [ ] At least one hour of use without the launcher exiting or input forwarding
   stopping. Report idle CPU after five minutes without animation.
 - [ ] RDP and VNC sessions, including Ctrl+Alt+G as the input fallback.
