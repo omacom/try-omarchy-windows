@@ -99,9 +99,20 @@ class MergeGateTests(unittest.TestCase):
         self.assertIn(("gh", "pr", "ready", "1", "--repo", "owner/repo"), commands)
         self.assertFalse(any(command[:3] == ("gh", "pr", "merge") for command in commands))
         self.assertIn(("gh", "workflow", "run", "ci.yml", "--repo", "owner/repo", "--ref", "omarchy-release/v4.5.0", "-f", "build_guest=true"), commands)
-        self.assertIn(("gh", "workflow", "run", "shell-canary.yml", "--repo", "owner/repo", "--ref", "omarchy-release/v4.5.0", "-f", "unfixed_palette=false"), commands)
+        self.assertIn(("gh", "workflow", "run", "shell-canary.yml", "--repo", "owner/repo", "--ref", "omarchy-release/v4.5.0"), commands)
         canary_watch = ("gh", "run", "watch", "13", "--repo", "owner/repo", "--exit-status", "--interval", "30")
         self.assertLess(commands.index(canary_watch), commands.index(("gh", "pr", "ready", "1", "--repo", "owner/repo")))
+
+    def test_dispatches_only_inputs_the_workflows_declare(self):
+        # GitHub refuses a dispatch that names an input the workflow lacks.
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        dispatches = [command for command in self.exercise_ready() if command[:3] == ("gh", "workflow", "run")]
+        self.assertEqual([command[3] for command in dispatches], ["ci.yml", "shell-canary.yml"])
+        for command in dispatches:
+            trigger = (workflows / command[3]).read_text().split("workflow_dispatch:", 1)[1].split("\npermissions:", 1)[0]
+            for flag, value in zip(command, command[1:]):
+                if flag == "-f":
+                    self.assertRegex(trigger, rf"(?m)^      {value.split('=')[0]}:$")
 
     def test_never_readies_failed_or_changed_candidates(self):
         for options in ({"live_sha": "changed"}, {"lock_ok": False}, {"jobs": self.jobs[:1]}, {"watch_fails": True}):

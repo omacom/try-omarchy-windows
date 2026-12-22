@@ -107,7 +107,7 @@ def wait_for_candidate_workflow(repo, ci, sha, required_job):
 
 def validate_and_ready(repo, pr, branch, sha, lock_ok=True):
     ci = dispatch_candidate_workflow(repo, branch, sha, "ci.yml", "-f", "build_guest=true")
-    canary = dispatch_candidate_workflow(repo, branch, sha, "shell-canary.yml", "-f", "unfixed_palette=false")
+    canary = dispatch_candidate_workflow(repo, branch, sha, "shell-canary.yml")
     wait_for_candidate_workflow(repo, ci, sha, "Guest image candidate")
     wait_for_candidate_workflow(repo, canary, sha, "Current packages and guest shell")
     if not lock_ok:
