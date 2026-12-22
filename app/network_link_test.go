@@ -14,9 +14,17 @@ import (
 	"time"
 )
 
+type networkReply int
+
+const (
+	replyDone networkReply = iota
+	replyRefused
+	replyLost // the command arrives, but the connection closes without an answer
+)
+
 // fakeNetworkQEMU answers on the tools control socket and records the commands
-// it was sent after the handshake. refuse makes it answer them with an error.
-func fakeNetworkQEMU(t *testing.T, record func(string), refuse bool) {
+// it was sent after the handshake.
+func fakeNetworkQEMU(t *testing.T, record func(string), reply networkReply) {
 	t.Helper()
 	dir, err := os.MkdirTemp(os.TempDir(), "tom-net-")
 	if err != nil {
@@ -58,7 +66,10 @@ func fakeNetworkQEMU(t *testing.T, record func(string), refuse bool) {
 					}
 					if request.Execute != "qmp_capabilities" {
 						record(request.Execute + " " + string(request.Arguments))
-						if refuse {
+						if reply == replyLost {
+							return
+						}
+						if reply == replyRefused {
 							fmt.Fprintf(conn, "{\"error\":{\"class\":\"GenericError\",\"desc\":\"refused\"},\"id\":%q}\n", request.ID)
 							continue
 						}
@@ -87,7 +98,7 @@ func runningGuest(t *testing.T, generation uint64) {
 func TestNetworkDisconnectHangsUpBeforeTheLinkGoesDown(t *testing.T) {
 	runningGuest(t, 7)
 	steps := make(chan string, 8)
-	fakeNetworkQEMU(t, func(command string) { steps <- command }, false)
+	fakeNetworkQEMU(t, func(command string) { steps <- command }, replyDone)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -124,7 +135,7 @@ func TestNetworkDisconnectHangsUpBeforeTheLinkGoesDown(t *testing.T) {
 
 func TestNetworkIsBackAfterAGuestReboot(t *testing.T) {
 	runningGuest(t, 7)
-	fakeNetworkQEMU(t, func(string) {}, false)
+	fakeNetworkQEMU(t, func(string) {}, replyDone)
 	if err := setGuestNetwork(context.Background(), false, func() {}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +148,7 @@ func TestNetworkIsBackAfterAGuestReboot(t *testing.T) {
 
 func TestNetworkStateFollowsARefusedCommand(t *testing.T) {
 	runningGuest(t, 7)
-	fakeNetworkQEMU(t, func(string) {}, true)
+	fakeNetworkQEMU(t, func(string) {}, replyRefused)
 	if err := setGuestNetwork(context.Background(), false, func() {}); err == nil {
 		t.Fatal("a refused disconnect was reported as done")
 	}
@@ -151,6 +162,19 @@ func TestNetworkStateFollowsARefusedCommand(t *testing.T) {
 	}
 	if !guestNetworkOff() || !guestCompositorHealth.offline {
 		t.Fatal("a refused reconnect marked the network as back")
+	}
+}
+
+func TestNetworkStaysReconnectableWhenTheReplyIsLost(t *testing.T) {
+	runningGuest(t, 7)
+	fakeNetworkQEMU(t, func(string) {}, replyLost)
+	for _, connect := range []bool{false, true} {
+		if err := setGuestNetwork(context.Background(), connect, func() {}); err == nil {
+			t.Fatalf("connect=%v: a lost reply was reported as done", connect)
+		}
+		if !guestNetworkOff() || !guestCompositorHealth.offline {
+			t.Fatalf("connect=%v: a lost reply left no way to reconnect", connect)
+		}
 	}
 }
 

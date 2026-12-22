@@ -222,6 +222,7 @@
   "tray.network.off_title": "Omarchy's network is off",
   "tray.network.off": "The clipboard, file drops, and links and apps opened between Windows and Omarchy pause too. The shared folder, sound and camera still work. Choose Reconnect network in the tray, or restart Omarchy, to turn it back on.",
   "tray.network.disconnect_failed": "Omarchy's network could not be disconnected.\n\n{error}",
+  "tray.network.disconnect_unconfirmed": "Omarchy's network may be off, but this could not be confirmed. Choose Reconnect network in the tray to make sure it is on.\n\n{error}",
   "tray.network.connect_failed": "Omarchy's network could not be reconnected.\n\n{error}",
   "tray.reclaim.confirm": "Give deleted Omarchy files' space back to Windows?\n\nOmarchy will prepare up to 8 GiB of free space per pass. This temporarily uses Windows disk space while keeping a 4 GiB reserve. The disk file on Windows shrinks the next time Omarchy shuts down.",
   "tray.reclaim.started": "Preparing free space. Keep Omarchy running. Choose Reclaim status from the tray to check when it is ready to shut down.",

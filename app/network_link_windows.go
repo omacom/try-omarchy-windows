@@ -31,6 +31,9 @@ func switchGuestNetwork(connect bool) {
 	case err != nil && connect:
 		logf("network: could not reconnect: %v", err)
 		errorBox(uiTextWith("tray.network.connect_failed", map[string]string{"error": err.Error()}))
+	case err != nil && guestNetworkOff():
+		logf("network: disconnecting was not confirmed: %v", err)
+		errorBox(uiTextWith("tray.network.disconnect_unconfirmed", map[string]string{"error": err.Error()}))
 	case err != nil:
 		logf("network: could not disconnect: %v", err)
 		errorBox(uiTextWith("tray.network.disconnect_failed", map[string]string{"error": err.Error()}))

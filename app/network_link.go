@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 )
@@ -48,7 +49,13 @@ func setGuestNetwork(ctx context.Context, connected bool, hangUp func()) error {
 	}
 	// Taking the netdev's link down takes the card's down with it.
 	err = client.Call(ctx, "set_link", map[string]any{"name": "n0", "up": connected}, nil)
-	if connected == (err == nil) { // back on, or never went off
+	// Without an answer the link may be down all the same. Leaving the network
+	// marked off then keeps Reconnect network in the tray, which is safe to
+	// choose either way.
+	var refused *qmpCommandError
+	backOn := connected && err == nil
+	neverOff := !connected && errors.As(err, &refused)
+	if backOn || neverOff {
 		networkOffGeneration.Store(0)
 		guestCompositorHealth.network(true)
 	}
