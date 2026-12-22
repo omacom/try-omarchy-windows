@@ -40,8 +40,10 @@ one display. It has no Settings control; start with `-disable-pinch` to keep
 ordinary two-finger input. See [trackpad pinch](PINCH-ZOOM.md).
 
 Holding Alt and tapping Tab cycles windows inside Omarchy the same way it does
-on a Linux PC. Turn off **Send Alt+Tab to Omarchy** in Settings > General to
-keep Alt+Tab for the Windows task switcher; it applies while Omarchy runs.
+on a Linux PC. Use the right Alt key instead, **Right Alt+Tab**, to switch to
+your Windows apps, in full screen too. Turn off **Send Alt+Tab to Omarchy** in
+Settings > General to keep every Alt+Tab for the Windows task switcher; it
+applies while Omarchy runs.
 The Omarchy window's title bar follows the Windows light or dark app theme. To
 approve `sudo` with Windows Hello instead of the guest password, see
 [Windows Hello for guest sudo](WINDOWS-HELLO.md).
