@@ -832,3 +832,18 @@ as before to a changed `Service.qml` and has new digests. Omarchy's new
 NetworkManager script, which resyncs the clock when a connection comes up, is
 left out: the virtual network link stays up while Windows sleeps, and the
 launcher already sends the guest the host's time.
+
+Patch 0231, with compatibility revision 92 and runtime `4.6.2-1`, moves the
+guest to Omarchy 4.6.2 (upstream `v4.6.2`, `ce72105d`). The packages, mirrorlist
+and themes list are unchanged from 4.6.1. Three of the 25 new migrations run
+here: the pacman keyring repair, `~/.local/bin` ahead of the system commands
+over SSH, and Superwhisper's microphone setting. Nineteen are for physical
+hardware. The other three set memory limits and zram, which the launcher and the
+guest already manage. Several of the skipped ones wait for files from Omarchy's
+settings package, which the guest does not have, and would hold up every later
+migration. The new sudo rule that lets the speed test stop a Wi-Fi scan is
+included; the captive portal DNS and Wi-Fi power save scripts are not, because
+Windows owns the network. The night light backport shares upstream's new
+argument check, so `--temperature` still works and `--help` prints usage. The
+notification, night light and `omarchy refresh pacman` backports have new
+digests.
