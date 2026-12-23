@@ -1,0 +1,832 @@
+From e75a97d8dcee653a688bdb91ec5539f4e538da78 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 19:40:15 -0500
+Subject: [PATCH] Upgrade Omarchy to v4.6.2
+
+---
+ guest/migrations.review                       | 33 +++++--
+ guest/packages.lock.json                      |  2 +-
+ guest/patches/omarchy/virtio-nightlight.patch | 37 +++++---
+ guest/scripts/finalize-rootfs.sh              |  3 +-
+ guest/scripts/materialize-omarchy.sh          |  6 +-
+ guest/spec.json                               | 26 +++---
+ .../bin/omarchy-apply-pacman                  |  0
+ .../bin/omarchy-hyprland-animations-off       |  0
+ .../bin/omarchy-refresh-pacman                |  5 ++
+ .../bin/omarchy-reinstall-pkgs                |  0
+ .../bin/omarchy-toggle-animations             |  0
+ .../bin/omarchy-toggle-nightlight             | 86 +++++++++++++++++++
+ .../default/hypr/looknfeel.lua                |  0
+ .../install/helpers/pacman.sh                 |  0
+ .../user/first-run/enable-user-units.sh       |  0
+ guest/tests/test_aquamarine_contract.py       |  2 +-
+ guest/tests/test_battery_details.py           |  2 +-
+ guest/tests/test_clipboard_pull.py            |  2 +-
+ guest/tests/test_compositor_health.py         |  2 +-
+ guest/tests/test_cpu_animations.py            |  4 +-
+ guest/tests/test_desktop_drawn.py             |  2 +-
+ guest/tests/test_ghostty_gl.py                |  2 +-
+ guest/tests/test_guest_qol.py                 |  2 +-
+ guest/tests/test_kernel_headers_hold.py       |  2 +-
+ guest/tests/test_live_update.py               |  2 +-
+ guest/tests/test_native_nightlight.py         | 53 +++++++++++-
+ guest/tests/test_notification_privacy.py      |  2 +-
+ guest/tests/test_privilege_policies.py        |  2 +-
+ guest/tests/test_qt612_palette.py             |  2 +-
+ guest/tests/test_refresh_pacman.py            |  8 +-
+ guest/tests/test_snapper_guest.py             |  2 +-
+ guest/tests/test_terminal_bell.py             |  2 +-
+ guest/tests/test_url_schemes.py               |  2 +-
+ guest/tests/test_windows_volume_sync.py       |  2 +-
+ guest/tests/verify.py                         |  2 +-
+ 35 files changed, 238 insertions(+), 59 deletions(-)
+ rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-apply-pacman (100%)
+ rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-hyprland-animations-off (100%)
+ rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-refresh-pacman (96%)
+ rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-reinstall-pkgs (100%)
+ rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-toggle-animations (100%)
+ create mode 100755 guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-nightlight
+ rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/default/hypr/looknfeel.lua (100%)
+ rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/install/helpers/pacman.sh (100%)
+ rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/install/user/first-run/enable-user-units.sh (100%)
+
+diff --git a/guest/migrations.review b/guest/migrations.review
+index 6c723c8..d1d9508 100644
+--- a/guest/migrations.review
++++ b/guest/migrations.review
+@@ -317,7 +317,7 @@
+ 1795284903	28a0c1d32f634efe9c005c42fe4353b8ead88914867abccc7dbb310d4a7c937b	hardware
+ 1795285870	3e08b776a3c39a2526e1826b230d00d36c375bb0b8e1c4575e64d8aa287f67f4	hardware
+ 1795294173	de176fc6778effe3ed715f8aa922411695fefa3a5b2eec0f2ba3c182aad2d01e	run
+-1795318856	559ed11ca9d1dcb21b3a2f4cfcc2907cd8ee68e056b60e549f6fed532f152b70	adapted
++1795318856	f73f24bf4ca4b51eecc95614ae697bf797dcec54ccc8e53ae3d808d7064de721	adapted
+ 1795337583	bc0609dfe8064c3ea023ccf834b414e45e9195449f00ee68c53bf043f4d46255	hardware
+ 1795348551	297749706ace027ff1c21e90b4003d5c4c6207d8c802116e8af5038bd6e0d2a3	hardware
+ 1795354093	616e95d30473690a445733b62c5fc68b25315ab11937f94ab10c41dabcc82a60	hardware
+@@ -327,7 +327,7 @@
+ 1795376239	87475e6c813fdb7f085b2b5b58094c4f78611a3d5b30deeb2e68a39d03b7ffb3	run
+ 1795380483	0b87eeaf72fa322f1f248ccda2f546a2e6cc6289c2dbb491ff37478e49aef70c	run
+ 1795430592	8c3088d8ea87256f030ba6888dac01d6bf80af0b725a4ae6f8e6562d92be7117	hardware
+-1795441383	b9960b9dd0d1fc3208f35011bd211f680342acd1a536d5c3ebe8b56270bd35ca	adapted
++1795441383	3da72d8e7d4cd82e04cf56e60ce42d9c6539a5d20900a62dc7eaa9b81d1bb36d	adapted
+ 1795441583	b9a5ceb6dfa6ede82aaec9111fb7b5c4e11004187b481bc637c04325c0999bc1	skip
+ 1795450903	f26ede8608c285629241f36f68467ce80838080a830dbeda65e6b2019ccaaa5b	hardware
+ 1795507470	3d4fab79eb0c9ee72e5275d861e3363aa27e10baaf7088aff52b191809ab9d44	run
+@@ -349,14 +349,12 @@
+ 1795709363	711448d8ff849e1cb5b8c8f965e6d2bc896d9c8ec16964562be6f2a195b944d8	hardware
+ 1795719018	e981c43fb1d335f33cfb8feb7291eef164305c0192e1b595a3526f56f0b8d146	skip
+ 1795725833	6ebae396908a8f72c3dbed3f7c4ef544189722cff6ecb4d981629d1dc20e3b67	hardware
+-1795726341	a92ad35ff8ebbe047deffd003003a26eb765c551243cce2719f9b8278f931a0a	hardware
+ 1795743653	97059bc285cfa947ddde37563d069f29e0e5fce951d185bd5711a4d087fcb237	run
+ 1795756159	5989c46728cbec22f814a8fffa5f7a2bb237678fdf8936496365e2bdb3f3707d	skip
+ 1795770783	f2cf0917929cb0c7f7582aa9a4252970073574222239edb189608d94a5ea4b4c	skip
+ 1795772620	091ec52d430f9f026ccbb29715d1f3217592277c70c89ab9ef1299c57a894083	hardware
+ 1795775300	4c66e97064c960b5708fe5bc520cd9c5df4fabb3075814ef7090aa06816809ef	skip
+ 1795775400	3dcba836a54bf45e7d9e0033bf59a04c165bd9d8e03132aefa08189913725552	hardware
+-1795775500	6ceb7b5e423cf127c04bb212cbc8e7d651fc6ff62928b2d59f862daf40f1779f	hardware
+ 1795777042	c3898129212467d21a4e6773d6c0b25a33e5adf62d6b6c60bae2eac39c575503	run
+ 1795778751	c9d006e28da5d8d70a376f1070fc7e02c69ba0f3dbcdd83a488050b06e396ee0	run
+ 1795784791	6ffe24da45393d3e0829828b33fb8b287d9a026707001baa22b9e5d5e9224989	skip
+@@ -368,7 +366,7 @@
+ 1795789868	09f02a5bf8349ad4fb6f154e176b2ada92476cdc4c9514208bac1bcf9ab5b2a3	hardware
+ 1795790700	b748622719d2adc8d09f3ea9e60f3cd6541b1683f843abdec3f21288fafff385	skip
+ 1795791370	a2647efeb6b8ae7017db0ffa2d318a8098218da31eae9bcbfe93d92418f300f7	run
+-1795791705	a22595ae35df4714f590a8594dc61461c82ad1e01e0ff78e5a9c166e7bad2025	hardware
++1795791705	5763a318888af76415dbe9362bd14bc00d05d20e0d69199a72f8b7bbab3082e0	hardware
+ 1795792977	a12faeea3d9fc02092bf03dc6fea064b0fd01504fc1e5f5cf31515920d22cc8d	hardware
+ 1795797352	637ae76f387a9907b969dc5d267d07f9826781565e52c3aeec17202a9639eff0	run
+ 1795799308	ce895dd8f14da11de0a306a57303690b46b631288004b9a01fae0fe8dc05c830	run
+@@ -381,6 +379,7 @@
+ 1795870000	e859927b63d253833ce91d6b96dfb5a77657c9899a3f2f69a11c2ce7854cd61b	hardware
+ 1795870526	b5eb186b6c392d44aa5df948c8dbeecd810f8c4e4fde7a3c18c30bd9d135a7ba	run
+ 1795872650	710e9d1a8f867cecf298eaa95de318d46acd4c527b0f8440895199481dc241e0	adapted
++1795943076	d557ea23fe151612a64f60376c2f48d8cc48a6c26db0aee3c58ff6520bc560f0	run
+ 1795944847	38ac9622518d7bd6b944c5035eb0eec263432504d5a0571313a86360d975c3f8	skip
+ 1795944906	0f88b62e4ae0cd365c7db49b937463d8760785f58ebfc88894c8dc67fa872562	skip
+ 1795945139	6285e53ff3f9415ab940f9bc9b2d41098dede7b0815ca4d595ec840ade4ad6a4	hardware
+@@ -397,6 +396,7 @@
+ 1796067194	a40ce5733d4156054ea208a13e7b2a01248ca3edcde6e229dcf7b692562912c6	hardware
+ 1796068910	80ef30bed5bea66a184c8d07e75d95e3d3bc2670f049078d5d23958defed7e5e	run
+ 1796068911	4deea5c1c84d23f2aabd5c376e97ce915251cfa0c5dc8721762d51a774c7c178	run
++1796092766	9f374b112b27306d5d2733c205c31eb0457bb14edca4c42bdfa792bfb077413c	hardware
+ 1796121281	2468eb62a25f37f9ce6bde34c07af9cc0aee3446b9272ad37aead9805848e718	run
+ 1796123140	9881ead309c6370c99b8fdbc199ff732594954335e4067b63dde0595ae48320f	run
+ 1796124612	51b67695a66fcb8160e6ea06cb8fdf19229aa035ae2ffc59fe096a4217a704c0	run
+@@ -407,6 +407,8 @@
+ 1796163594	58415ff480c9359893abb8f704c56e7b4279a25be8e398491131c923919c8907	run
+ 1796165559	26c5be566ee62eac928c5c0affe0aed64c9de508fe995932b84be18689156f29	hardware
+ 1796190364	b02ee29127834f53aa056698ce09c3bf32a08870dce97658f4669ffc4235aeeb	hardware
++1796196139	0f12532e23e55158f3e32d475398cd3d7ce972b69fc80a98a33c4b250c45820b	hardware
++1796201588	62adc5143b4f63a0c07ce0560ad377583a1bda32d39d7c1c3d9974591066ed86	hardware
+ 1796207640	c758221982bd1aed92f899b697ef005d4392d2e081f46033bc28426a7a32dec4	skip
+ 1796213685	ce06e615371e241964c480d3471cd96a81cc63baf4fde169e6910dbe02dbe373	run
+ 1796217165	9c4b4d8bf21104070431b59f6ff431124d93d91c95e172a199693d85db770613	hardware
+@@ -414,19 +416,40 @@
+ 1796229600	de336e1b7b15e3fdda2796dea75503c026c87d9a672ca97cfd3b07a78fd1265d	hardware
+ 1796232342	822e97ab49d6d68cddf375883d33706f03a2a5f4de9c7ffe194a701497748027	hardware
+ 1796247972	5d29f33b0b78a042622b71d60dd01aaf7ae7796f8ed61fcbf1120d969020f2b5	hardware
++1796257650	ff1a81966ec845cd1dd3fce4ec317b430676629ae13189f202b4c453c449a106	hardware
+ 1796274360	253fbadf1f37d3c883dd2d700c639acafd593820288c344bcc847b1f00afb41f	hardware
+ 1796287624	b2555aa4f4c413a6570a8984a503a1de3d1463ac79b3ac0152f26711db03a095	hardware
+ 1796291500	5e51d63412b56f065ca09d8bb432e6d407be0babb7af497b50ed690908118a9c	hardware
+ 1796291601	81f9d7ef411a81755177c54378fcdc522ac1898189833b0c15cbd5b646c5264f	hardware
+ 1796292212	f2cb95b4122008ce0510fcefcfb85ec7cf4390ac0bf3994dd3d0848261ae4d0b	hardware
++1796295003	52f8d26adddc97de0c60faec9a0fd1ad87d2a436405044f59ff1e21abf94c3d2	hardware
+ 1796296710	8b920eaa040c34922eb6aafc294c6e41895b033b0a8fe83a32f991e72f41c9c5	skip
+ 1796300946	4d5937023f398c31194b33b83d314ea4abe710e7e0323905aeb9812da9f98d84	hardware
++1796310905	5dfd26f5bcc9136f5919b220ba7dc8dad579866d4a1407ce7d1f19578c30c20a	hardware
+ 1796346000	72e9b0135a8f7973cc80d277057778b4d36546b85def45fa486c4e3ad6e27c30	hardware
+ 1796347250	e2c268940fbce008f4eb6705d6b0a2b56a62ca2a6cc70b949aa4e98e520abb42	hardware
++1796372352	426eb998e6b54958b24e5c30755974a3835d08265b1afcbbb1645c31f25bab9e	hardware
+ 1796372353	5264d8823325f04c41a4b99f8fe07bde99a9e764ee0ed7b50971ed9226584a0b	hardware
+ 1796379325	3f775006b58decdb8370c4c9f440733b7fb612ae7d3a3cb7d02b3103900eb4b6	hardware
+ 1796559010	e636e6d5564ca2e796e0e99a61454b7d0e298dfcf474fb8dd363c89c453b8b5f	hardware
+ 1796567651	0e1bd2942c500b2f4f227adc8cfdfa7c4e0ad016f3dd1bdf790ba65e0e0ca4f5	hardware
++1796567652	e6a83d3dcaa69f9624472068c1588e9275d6d86c6b3dab671cde32fa8d6cfc69	hardware
+ 1796583325	19d2a40619c881859ee2778289d16c11fd329389e7547c8dc1ff8fb7803cc86d	hardware
+ 1796591343	38f88141d9381bd05fc6f60cd24febe5b169a4554d5bd39204c828404e020ffe	hardware
+ 1796627673	d3537df597039f550d3e5cd3cc284d8a45274adf39e61aeeb0877ab75ae534be	hardware
++1796658668	3ff9728e69898e7dc3af386fe45bffd886f6f9236e4c4c2e61fd983db78a07f4	hardware
++1796852927	8fc554f8484c75c7a84e601b90373fe292e2c6db47cd1236cb108565b7d27e02	hardware
++1796858936	a2ac4f63c6ea5070d07dd353689f22de4ed863aed5435d3b16e3affa98227ae4	hardware
++1796950673	d5888e151935d376a3324d42d6eea534961124ac329972dbbdd17c153237f59a	hardware
++1797103172	151ab12c81e70a7087bbaea61ba2004c2be8046e4f0a6db7967b5ff35e55670b	memory
++1797109732	3bf8c659d36a80bb8522978e6092233b7f8e988d3525aa7200514a44f72ca44c	hardware
++1797182527	66d273fc0b148df15c4d5ecd227ee0147464b71ac49da56422240ad2ba39b851	run
++1797234598	6a5bd9a3931a2d8dfcd535b348e636c5652b76b1d7fdee89d96f518f5fcea7e6	hardware
++1797244131	61d33287361b2810e0b9b1511fbf30fd05ff3e780f876ee389ce337949c811bf	hardware
++1797245132	f7c8ada8ad96b3e60823b8251d9304c581aee44441d4c3946e8d416edea2e0ec	memory
++1797249403	39c6b33f07617f6e81a95adfec047e86a4fde2f60689649a93d78c9f0395d371	run
++1797258304	255bd3baf7677e69bf289dc71b9c36353860e493b4cac27b3313a17f44e52017	hardware
++1797278469	750bab9ded4d5fe8440da7debf0b4b4b7470a1345fe1e9f2acc24dd62e5cd45d	memory
++1797578202	252f682a58424ed8cd0038f9759310fd4e3064d6282a5d657f1d8735f74ec72d	hardware
++1797591414	b26b10d68bc9370723585547617a4663cd70920e6556d9c4405934450c62cf0e	hardware
++1797807424	941be1acfc3bd73e0c23e6eb45f2b65cc28fc8923e16edd57e7a208b20bce6d9	hardware
+diff --git a/guest/packages.lock.json b/guest/packages.lock.json
+index 80f63d2..657da4d 100644
+--- a/guest/packages.lock.json
++++ b/guest/packages.lock.json
+@@ -516,7 +516,7 @@
+     "perl-error": "0.17031-1",
+     "perl-mailtools": "2.22-3",
+     "perl-timedate": "2.35-1",
+-    "pi-coding-agent": "1.10.0-1",
++    "pi-coding-agent": "1.11.0-1",
+     "pinentry": "1.3.3-1",
+     "pipewire": "1:1.6.12-1",
+     "pipewire-alsa": "1:1.6.12-1",
+diff --git a/guest/patches/omarchy/virtio-nightlight.patch b/guest/patches/omarchy/virtio-nightlight.patch
+index 93703a0..7e567f0 100644
+--- a/guest/patches/omarchy/virtio-nightlight.patch
++++ b/guest/patches/omarchy/virtio-nightlight.patch
+@@ -1,8 +1,8 @@
+ diff --git i/bin/omarchy-toggle-nightlight w/bin/omarchy-toggle-nightlight
+-index aea827c..61cc534 100755
++index 0e9218f..f36fa37 100755
+ --- i/bin/omarchy-toggle-nightlight
+ +++ w/bin/omarchy-toggle-nightlight
+-@@ -1,9 +1,21 @@
++@@ -1,7 +1,7 @@
+  #!/bin/bash
+  
+  # omarchy:summary=Toggle nightlight screen temperature
+@@ -10,22 +10,33 @@ index aea827c..61cc534 100755
+ +# omarchy:args=[--status | --temperature 4000|6500]
+  # omarchy:examples=omarchy toggle nightlight
+  
++ ON_TEMP=4000
++@@ -32,15 +32,21 @@ status_json() {
++ }
++ 
++ if (( $# == 1 )) && [[ $1 == "-h" || $1 == "--help" ]]; then
++-  echo "Usage: omarchy-toggle-nightlight [--status]"
+++  echo "Usage: omarchy-toggle-nightlight [--status | --temperature 4000|6500]"
++   exit 0
++ fi
++ 
++-if (( $# > 1 )) || { (( $# > 0 )) && [[ ${1:-} != "--status" ]]; }; then
++-  echo "Usage: omarchy-toggle-nightlight [--status]" >&2
+++if (( $# > 0 )) && ! { (( $# == 1 )) && [[ $1 == "--status" ]]; } &&
+++  ! { (( $# == 2 )) && [[ $1 == "--temperature" && $2 =~ ^(4000|6500)$ ]]; }; then
+++  echo "Usage: omarchy-toggle-nightlight [--status | --temperature 4000|6500]" >&2
++   exit 1
++ fi
++ 
+ +# The Windows guest has no DRM CTM. Keep the command and shell on one backend.
+ +case " $(cat /proc/cmdline) " in
+ +  *" omarchy.qemu=1 "*) exec omarchy-native-nightlight "$@" ;;
+ +esac
+ +
+-+if (( $# > 0 )) && [[ ${1:-} != --status ]]; then
+-+  if (( $# != 2 )) || [[ $1 != --temperature || ! $2 =~ ^(4000|6500)$ ]]; then
+-+    echo "Usage: omarchy-toggle-nightlight [--status | --temperature 4000|6500]" >&2
+-+    exit 2
+-+  fi
+-+fi
+-+
+- ON_TEMP=4000
+- OFF_TEMP=6500
+- IDENTITY_TEMP=6000
+-@@ -49,7 +61,9 @@ fi
++ if [[ ${1:-} == "--status" ]]; then
++   status_json
++   exit 0
++@@ -59,7 +65,9 @@ fi
+  # Query the current temperature
+  CURRENT_TEMP=$(current_temp)
+  
+diff --git a/guest/scripts/finalize-rootfs.sh b/guest/scripts/finalize-rootfs.sh
+index 85c0336..de2419d 100755
+--- a/guest/scripts/finalize-rootfs.sh
++++ b/guest/scripts/finalize-rootfs.sh
+@@ -341,7 +341,8 @@ tar --sort=name --mtime="@$source_date_epoch" --owner=0 --group=0 --numeric-owne
+ # Revision 90 fits the window mode to any display scale and offers every scale in
+ # the display panel, with runtime 4.6.0-9.
+ # Revision 91 moves the runtime to Omarchy 4.6.1 (4.6.1-1).
+-compat_revision=91
++# Revision 92 moves the runtime to Omarchy 4.6.2 (4.6.2-1).
++compat_revision=92
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >/usr/share/try-omarchy/compat-version
+ printf '%s:%s\n' "$compat_revision" "$kernel_release" >"/usr/lib/modules/$kernel_release/.tryomarchy-complete"
+ mkdir -p /var/lib/try-omarchy
+diff --git a/guest/scripts/materialize-omarchy.sh b/guest/scripts/materialize-omarchy.sh
+index d5ba19a..f586e48 100755
+--- a/guest/scripts/materialize-omarchy.sh
++++ b/guest/scripts/materialize-omarchy.sh
+@@ -495,8 +495,9 @@ TRY_OMARCHY_SYNC_ROOT="$root" TRY_OMARCHY_SYNC_FACTORY=1 "$root/usr/lib/try-omar
+ # mount-rate drop-ins (the launcher supplies kernel and boot; the host manages
+ # disk, memory and network), the mpv hardware decoding default (the guest
+ # wraps mpv for CPU rendering), NetworkManager's connectivity probe (QEMU's
+-# user network has no captive portal) and its clock resync when a connection
+-# comes up (the virtual network link stays up while Windows sleeps).
++# user network has no captive portal), its clock resync when a connection
++# comes up (the virtual network link stays up while Windows sleeps), and its
++# captive portal DNS and Wi-Fi power save scripts (Windows owns the network).
+ managed_configs=(
+   sudoers.d/omarchy-theme-browser
+   sudoers.d/omarchy-theme-splash
+@@ -507,6 +508,7 @@ managed_configs=(
+   sudoers.d/omarchy-sudo-timeout
+   sudoers.d/omarchy-sudo-no-lecture
+   sudoers.d/omarchy-chromium-claude
++  sudoers.d/omarchy-network-speedtest
+   tmpfiles.d/omarchy-nopasswd-sudo.conf
+   tmpfiles.d/omarchy-chromium.conf
+   xdg/kitty/kitty.conf
+diff --git a/guest/spec.json b/guest/spec.json
+index fb38f90..4888df4 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -23,10 +23,10 @@
+   },
+   "upstream": {
+     "repository": "https://github.com/omacom/omarchy",
+-    "commit": "9cf54d3968224fa84cb3e8e8c326b62a0f6f4a6c",
+-    "tree": "a0aaa6ea5e8ee6b6713694ea67df34e67936e171",
+-    "treeSha256": "e7df7c324e74e57d039107a4bd2b199fea5c30f9718ae25dd2929a47f39b355e",
+-    "version": "4.6.1",
++    "commit": "ce72105dcd52e2708d291c824a55683700d11928",
++    "tree": "664bf150b64448132fc51eae5ce44183b305de5d",
++    "treeSha256": "11d4cf759cf518c37a9a05c7ea38f9cd0e086f432a0d3f76f285d43190ef7fda",
++    "version": "4.6.2",
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+@@ -156,13 +156,13 @@
+         "targets": [
+           {
+             "path": "shell/plugins/notifications/Service.qml",
+-            "beforeSha256": "cd1ff1aa00111936d233daf84bbd6ab6a388d4b80d14a2d04c0e7c6dc3088349",
+-            "afterSha256": "410e493a835cd38ca58016fdbcfa4b8307fbf6d3b490e08dd760ba4bdbde161a"
++            "beforeSha256": "8e92610c93fdef137f6648fe5975724e662851920ecaf318349c5d667e8348e7",
++            "afterSha256": "c0a44783d87ccf9b018b6e46321d704c5bf4304cd15f5e23a369f514518878bc"
+           },
+           {
+             "path": "shell/shell.qml",
+-            "beforeSha256": "a4b943244aa023c10f1af4dc933d86903e7b2adc2540326b9031f6b64a8608f2",
+-            "afterSha256": "cfbe8aab4d8995d7a11279b524f1d68445fc05e1ac5aa6dfd5e9f80c1313db07"
++            "beforeSha256": "d22b2b4e2a6b66f6b6212e8bd675bffd2d3b5f93ba162393be5e221eb6b86bf0",
++            "afterSha256": "b8bcdb698a11e99603695885d4b3ebf6038f0fe0717741cb61d8647adf64bfec"
+           },
+           {
+             "path": "shell/services/AuthServiceStore.js",
+@@ -247,12 +247,12 @@
+         "description": "Apply manual night light through a screen shader on the Windows virtio GPU, preserving custom shaders and serialized toggle intent. Adopt only the two unowned compatibility-delivered backend files during runtime upgrades, with failed-retry recovery.",
+         "reference": "https://github.com/omacom/try-omarchy/commit/54a222371eddb9d2c5286f0431302fd16bea9054",
+         "patch": "patches/omarchy/virtio-nightlight.patch",
+-        "patchSha256": "33eb1637a05898fe70e1a735f61717f1a7df75bbd4ede50e50db9e9cd0fa0158",
++        "patchSha256": "44f76110ce9df8c9003f73361265e996621f9a78eca1cbf06c9a32b73ca531c7",
+         "targets": [
+           {
+             "path": "bin/omarchy-toggle-nightlight",
+-            "beforeSha256": "a85bfb9279e5a00067d1d292aef2cb7dd8b3d8f0a047a29a6113881020831d62",
+-            "afterSha256": "5bc1dff64033c4e8ffe61ef9ebc147ed927d5a730ad283e56231a7f04d7ca723"
++            "beforeSha256": "95c1654d88d9065d3dbf93319e6cc191c691176a1afeaddd3cbc8a19cd917b4a",
++            "afterSha256": "0d0a5848010f121fd9dd87b918091c1a743a035fe30778d7a977c73dda65c3cb"
+           },
+           {
+             "path": "shell/plugins/services/nightlight/Service.qml",
+@@ -294,8 +294,8 @@
+         "targets": [
+           {
+             "path": "bin/omarchy-refresh-pacman",
+-            "beforeSha256": "6d6fd0c9ebae65ec198b5b0e2aa4febd5949ea78be2ea2dffa4a425e69217be1",
+-            "afterSha256": "0f538ad84fd3876114363fb6ffb4ef7302ba4abe96ca6d812014eb861adbbf76"
++            "beforeSha256": "dcb634d47552f3a48e580a1999aa0dd888f568836deb27a565235e2a1cfd194c",
++            "afterSha256": "c6fa4d42184007050effcb945cd520584451b72b64687ebaedf3c63ce8a9865f"
+           },
+           {
+             "path": "bin/omarchy-reinstall-pkgs",
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-apply-pacman b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-apply-pacman
+similarity index 100%
+rename from guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-apply-pacman
+rename to guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-apply-pacman
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-hyprland-animations-off b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-hyprland-animations-off
+similarity index 100%
+rename from guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-hyprland-animations-off
+rename to guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-hyprland-animations-off
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-refresh-pacman b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-refresh-pacman
+similarity index 96%
+rename from guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-refresh-pacman
+rename to guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-refresh-pacman
+index 3146e40..ba05b61 100755
+--- a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-refresh-pacman
++++ b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-refresh-pacman
+@@ -5,6 +5,11 @@
+ 
+ set -e
+ 
++if (( $# > 1 )); then
++  echo "Usage: omarchy refresh pacman [stable|rc|edge]" >&2
++  exit 2
++fi
++
+ channel="${1:-}"
+ if [[ -n $channel && $channel != "stable" && $channel != "rc" && $channel != "edge" ]]; then
+   echo "Invalid channel: $channel" >&2
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-reinstall-pkgs b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-reinstall-pkgs
+similarity index 100%
+rename from guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-reinstall-pkgs
+rename to guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-reinstall-pkgs
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-toggle-animations b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-animations
+similarity index 100%
+rename from guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-toggle-animations
+rename to guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-animations
+diff --git a/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-nightlight b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-nightlight
+new file mode 100755
+index 0000000..0e9218f
+--- /dev/null
++++ b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-nightlight
+@@ -0,0 +1,86 @@
++#!/bin/bash
++
++# omarchy:summary=Toggle nightlight screen temperature
++# omarchy:args=[--status]
++# omarchy:examples=omarchy toggle nightlight
++
++ON_TEMP=4000
++OFF_TEMP=6500
++IDENTITY_TEMP=6000
++
++current_temp() {
++  local output
++
++  output=$(hyprctl hyprsunset temperature 2>/dev/null) || return
++  [[ $output =~ [0-9]+ ]] && printf '%s\n' "${BASH_REMATCH[0]}"
++}
++
++status_json() {
++  local temp enabled temp_json=null
++
++  temp=$(current_temp)
++  if [[ -n $temp ]]; then
++    temp_json=$((10#$temp))
++  fi
++  if [[ -n $temp ]] && (( temp_json < IDENTITY_TEMP )); then
++    enabled=true
++  else
++    enabled=false
++  fi
++
++  printf '{"enabled":%s,"temperature":%s}\n' "$enabled" "$temp_json"
++}
++
++if (( $# == 1 )) && [[ $1 == "-h" || $1 == "--help" ]]; then
++  echo "Usage: omarchy-toggle-nightlight [--status]"
++  exit 0
++fi
++
++if (( $# > 1 )) || { (( $# > 0 )) && [[ ${1:-} != "--status" ]]; }; then
++  echo "Usage: omarchy-toggle-nightlight [--status]" >&2
++  exit 1
++fi
++
++if [[ ${1:-} == "--status" ]]; then
++  status_json
++  exit 0
++fi
++
++# Ensure hyprsunset is running. One a few seconds old may still be booting,
++# such as one started at login, so it counts as just started too.
++STARTING=false
++if ! omarchy-runs-hyprsunset; then
++  setsid uwsm-app -- hyprsunset &
++  STARTING=true
++elif (( $(ps -o etimes= -p "$(pgrep -nx hyprsunset)" 2>/dev/null || echo 0) < 3 )); then
++  STARTING=true
++fi
++
++# Query the current temperature
++CURRENT_TEMP=$(current_temp)
++
++if [[ -n $CURRENT_TEMP ]] && (( CURRENT_TEMP < IDENTITY_TEMP )); then
++  TARGET_TEMP=$OFF_TEMP
++else
++  TARGET_TEMP=$ON_TEMP
++fi
++
++# A freshly-started hyprsunset applies its default temperature at the end of
++# its boot, overriding anything set before then — so resend until it sticks. One
++# that has finished starting applies it at once, so it needs no wait.
++for _ in {1..10}; do
++  hyprctl hyprsunset temperature $TARGET_TEMP >/dev/null 2>&1
++  if [[ $STARTING == "false" && $(current_temp) == "$TARGET_TEMP" ]]; then
++    break
++  fi
++  sleep 0.2
++  [[ $(current_temp) == "$TARGET_TEMP" ]] && break
++done
++
++# Even 6500K tints the screen, so off also resets to the identity matrix;
++# hyprsunset keeps reporting 6500K, which --status reads as off
++if (( TARGET_TEMP == OFF_TEMP )); then
++  hyprctl hyprsunset identity >/dev/null 2>&1
++fi
++
++omarchy-shell -q nightlight refresh
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua b/guest/tests/fixtures/omarchy-4.6.2/default/hypr/looknfeel.lua
+similarity index 100%
+rename from guest/tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua
+rename to guest/tests/fixtures/omarchy-4.6.2/default/hypr/looknfeel.lua
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/install/helpers/pacman.sh b/guest/tests/fixtures/omarchy-4.6.2/install/helpers/pacman.sh
+similarity index 100%
+rename from guest/tests/fixtures/omarchy-4.6.0/install/helpers/pacman.sh
+rename to guest/tests/fixtures/omarchy-4.6.2/install/helpers/pacman.sh
+diff --git a/guest/tests/fixtures/omarchy-4.6.0/install/user/first-run/enable-user-units.sh b/guest/tests/fixtures/omarchy-4.6.2/install/user/first-run/enable-user-units.sh
+similarity index 100%
+rename from guest/tests/fixtures/omarchy-4.6.0/install/user/first-run/enable-user-units.sh
+rename to guest/tests/fixtures/omarchy-4.6.2/install/user/first-run/enable-user-units.sh
+diff --git a/guest/tests/test_aquamarine_contract.py b/guest/tests/test_aquamarine_contract.py
+index 93a58ee..cb2e57b 100644
+--- a/guest/tests/test_aquamarine_contract.py
++++ b/guest/tests/test_aquamarine_contract.py
+@@ -86,7 +86,7 @@ class AquamarineContractTests(unittest.TestCase):
+         runtime = (GUEST / 'scripts/register-omarchy-runtime.sh').read_text()
+         self.assertIn('depend = aquamarine>={version}', runtime)
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+         self.assertIn('ln -f /usr/share/try-omarchy/repo/*.pkg.tar.zst', finalizer)
+         self.assertIn('usr/share/try-omarchy/skel-fragments/hypr-monitors-qemu.append.lua', finalizer)
+         repo = (GUEST / 'scripts/register-local-repository.sh').read_text()
+diff --git a/guest/tests/test_battery_details.py b/guest/tests/test_battery_details.py
+index aec9bb3..763a066 100644
+--- a/guest/tests/test_battery_details.py
++++ b/guest/tests/test_battery_details.py
+@@ -204,7 +204,7 @@ class BatteryDetailsFlowTests(unittest.TestCase):
+     def test_compatibility_delivery_and_dkms_version(self):
+         overlay = GUEST / "factory-overlay"
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=91", finalize)
++        self.assertIn("compat_revision=92", finalize)
+         self.assertIn("usr/src/try-omarchy-battery-1.1.0", finalize)
+         self.assertIn("usr/local/lib/try-omarchy/update-battery-dkms", finalize)
+         self.assertIn('PACKAGE_VERSION="1.1.0"', (MODULE_SOURCE.parent / "dkms.conf").read_text())
+diff --git a/guest/tests/test_clipboard_pull.py b/guest/tests/test_clipboard_pull.py
+index 4027bbd..150c6cc 100644
+--- a/guest/tests/test_clipboard_pull.py
++++ b/guest/tests/test_clipboard_pull.py
+@@ -71,4 +71,4 @@ class ClipboardPullTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn('usr/local/bin/clipboard-bridge', paths)
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+diff --git a/guest/tests/test_compositor_health.py b/guest/tests/test_compositor_health.py
+index 109fbae..9cfa6f8 100644
+--- a/guest/tests/test_compositor_health.py
++++ b/guest/tests/test_compositor_health.py
+@@ -55,7 +55,7 @@ class CompositorHealthTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_health_files(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+         for name in ['agent', 'compositor-health']:
+             self.assertIn('  usr/local/lib/try-omarchy/' + name, finalizer)
+         self.assertTrue(HELPER.stat().st_mode & 0o111)
+diff --git a/guest/tests/test_cpu_animations.py b/guest/tests/test_cpu_animations.py
+index 842c974..57173d8 100644
+--- a/guest/tests/test_cpu_animations.py
++++ b/guest/tests/test_cpu_animations.py
+@@ -10,7 +10,7 @@ import unittest
+ 
+ GUEST = Path(__file__).resolve().parents[1]
+ PATCH = GUEST / 'patches/omarchy/cpu-animations-toggle.patch'
+-UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.6.0'
++UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.6.2'
+ UPSTREAM_TOGGLE = UPSTREAM / 'bin/omarchy-toggle-animations'
+ FRAGMENT = GUEST / 'fragments/hypr-monitors-qemu.append.lua'
+ FLAG = '.local/state/omarchy/toggles/animations-without-gpu'
+@@ -54,7 +54,7 @@ echo "$enabled" >"$STATE"
+ 
+ 
+ class BackportTests(unittest.TestCase):
+-    def test_backport_is_reviewed_against_omarchy_4_6_0(self):
++    def test_backport_is_reviewed_against_omarchy_4_6_2(self):
+         entry = backport()
+         self.assertEqual(entry['patchSha256'], digest(PATCH))
+         targets = {target['path']: target for target in entry['targets']}
+diff --git a/guest/tests/test_desktop_drawn.py b/guest/tests/test_desktop_drawn.py
+index aa1c9c4..e0f9ed0 100644
+--- a/guest/tests/test_desktop_drawn.py
++++ b/guest/tests/test_desktop_drawn.py
+@@ -296,7 +296,7 @@ class AgentTests(unittest.TestCase):
+ 
+     def test_existing_disks_receive_the_probe(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for name in ['agent', 'desktop-drawn']:
+             self.assertIn('usr/local/lib/try-omarchy/' + name, paths)
+diff --git a/guest/tests/test_ghostty_gl.py b/guest/tests/test_ghostty_gl.py
+index ddebdd9..9fe09fe 100644
+--- a/guest/tests/test_ghostty_gl.py
++++ b/guest/tests/test_ghostty_gl.py
+@@ -316,7 +316,7 @@ class GhosttyWiringTests(unittest.TestCase):
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         for path in (HELPER, WRAPPER, PROBE, PROBE_UNIT, DROP_IN, HOOK):
+             self.assertIn(str(path.relative_to(OVERLAY)), paths)
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+         for path in (HELPER, WRAPPER, PROBE):
+             self.assertTrue(os.access(path, os.X_OK), path)
+ 
+diff --git a/guest/tests/test_guest_qol.py b/guest/tests/test_guest_qol.py
+index a80067f..97445e8 100644
+--- a/guest/tests/test_guest_qol.py
++++ b/guest/tests/test_guest_qol.py
+@@ -225,7 +225,7 @@ class GuestQolTests(unittest.TestCase):
+     def test_compatibility_delivers_guarded_payload_once_per_revision(self):
+         finalize = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalize.split("compat_paths=(", 1)[1].split(")", 1)[0]
+-        self.assertIn("compat_revision=91", finalize)
++        self.assertIn("compat_revision=92", finalize)
+         for path in ("usr/local/bin/omarchy-native-screensaver-text", "usr/local/lib/try-omarchy/install-guest-qol", "usr/share/try-omarchy/guest-qol", "usr/local/bin/omarchy-windows-audio-bridge"):
+             self.assertIn(path, paths)
+         self.assertNotIn("etc/fonts/conf.d/30-try-omarchy.conf", paths)
+diff --git a/guest/tests/test_kernel_headers_hold.py b/guest/tests/test_kernel_headers_hold.py
+index 8c6e29e..cfed5b7 100644
+--- a/guest/tests/test_kernel_headers_hold.py
++++ b/guest/tests/test_kernel_headers_hold.py
+@@ -133,7 +133,7 @@ class HoldTests(unittest.TestCase):
+         finalize = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalize.split('compat_paths=(', 1)[1].split(')', 1)[0].split()
+         self.assertIn('usr/local/lib/try-omarchy/hold-kernel-headers', paths)
+-        self.assertIn('compat_revision=91', finalize)
++        self.assertIn('compat_revision=92', finalize)
+         self.assertTrue(os.access(HOLD, os.X_OK))
+ 
+ 
+diff --git a/guest/tests/test_live_update.py b/guest/tests/test_live_update.py
+index 83b02d0..f3f82d0 100644
+--- a/guest/tests/test_live_update.py
++++ b/guest/tests/test_live_update.py
+@@ -359,7 +359,7 @@ watch(99, 'start', state)
+ 
+     def test_delivery_and_best_effort_hook(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+         for path in ['usr/local/lib/try-omarchy/live-update', 'etc/pacman.d/hooks/00-try-omarchy-live-update.hook', 'etc/pacman.d/hooks/zz-try-omarchy-live-update.hook']:
+             self.assertIn(path, finalizer)
+         pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
+diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
+index bcd045a..f368e07 100644
+--- a/guest/tests/test_native_nightlight.py
++++ b/guest/tests/test_native_nightlight.py
+@@ -1,5 +1,6 @@
+ """Exercise the VM night-light state transitions across the Hyprland IPC boundary."""
+ 
++import hashlib
+ import json
+ import importlib.util
+ import os
+@@ -209,10 +210,60 @@ class PersistentNightlightTests(unittest.TestCase):
+                            env=dict(os.environ, PATH=f'{commands}:{os.environ["PATH"]}', TEST_CMDLINE=f'root=/dev/vda {token} quiet', TEST_LOG=str(log)), check=True, capture_output=True)
+             self.assertEqual('native' in log.read_text(), native)
+ 
++    def test_shipped_patch_checks_arguments_before_either_backend(self):
++        name = 'bin/omarchy-toggle-nightlight'
++        stage = self.root / 'shipped'
++        (stage / 'bin').mkdir(parents=True)
++        shutil.copy2(GUEST / 'tests/fixtures/omarchy-4.6.2' / name, stage / name)
++        subprocess.run(['git', 'apply', '--no-index', f'--include={name}',
++                        str(GUEST / 'patches/omarchy/virtio-nightlight.patch')], cwd=stage, check=True)
++        targets = [target for backport in json.loads((GUEST / 'spec.json').read_text())['authenticity']['backports']
++                   if backport['id'] == 'virtio-nightlight' for target in backport['targets'] if target['path'] == name]
++        self.assertEqual([target['afterSha256'] for target in targets],
++                         [hashlib.sha256((stage / name).read_bytes()).hexdigest()])
++        commands = self.root / 'bin'
++        commands.mkdir()
++        log = self.root / 'calls'
++        for command, body in {
++            'cat': 'printf "%s\\n" "$TEST_CMDLINE"',
++            'omarchy-native-nightlight': 'echo "native $*" >> "$TEST_LOG"',
++            'hyprctl': 'echo "hardware $*" >> "$TEST_LOG"; echo 4000',
++            'omarchy-runs-hyprsunset': 'exit 0', 'pgrep': 'echo 1', 'ps': 'echo 60', 'sleep': 'exit 0',
++            'omarchy-shell': 'exit 0', 'notify-send': 'exit 0',
++        }.items():
++            (commands / command).write_text('#!/bin/sh\n' + body + '\n')
++            (commands / command).chmod(0o755)
++
++        def run(token, *arguments):
++            log.write_text('')
++            result = subprocess.run(['bash', str(stage / name), *arguments], text=True, capture_output=True,
++                                    env=dict(os.environ, PATH=f'{commands}:{os.environ["PATH"]}',
++                                             TEST_CMDLINE=f'root=/dev/vda {token}', TEST_LOG=str(log)))
++            return result, log.read_text().splitlines()
++
++        for arguments in ([], ['--status'], ['--temperature', '4000'], ['--temperature', '6500']):
++            result, calls = run('omarchy.qemu=1', *arguments)
++            self.assertEqual((result.returncode, calls), (0, ['native ' + ' '.join(arguments)]), arguments)
++            result, calls = run('quiet', *arguments)
++            self.assertEqual(result.returncode, 0, result.stderr)
++            self.assertTrue(calls and all(call.startswith('hardware hyprsunset') for call in calls), calls)
++            if arguments[:1] == ['--temperature']:
++                self.assertIn('hardware hyprsunset temperature ' + arguments[1], calls)
++        for token in ('omarchy.qemu=1', 'quiet'):
++            for help_flag in ('-h', '--help'):
++                result, calls = run(token, help_flag)
++                self.assertEqual((result.returncode, calls), (0, []))
++                self.assertIn('--temperature 4000|6500', result.stdout)
++            for arguments in (['bogus'], ['--status', 'x'], ['--temperature'], ['--temperature', '5000'],
++                              ['--temperature', '4000', 'x']):
++                result, calls = run(token, *arguments)
++                self.assertEqual((result.returncode, calls), (1, []), arguments)
++                self.assertIn('Usage:', result.stderr)
++
+     def test_delivery_revision_and_runtime_ownership(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
+         for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
+             self.assertIn(path, finalizer)
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+         self.assertIn('previous_revision < 55', catch_up)
+diff --git a/guest/tests/test_notification_privacy.py b/guest/tests/test_notification_privacy.py
+index 5e9c66f..3437328 100644
+--- a/guest/tests/test_notification_privacy.py
++++ b/guest/tests/test_notification_privacy.py
+@@ -116,7 +116,7 @@ for (const state of [null, {screensaverStateKnown:false}, {screensaverStateKnown
+     def test_compatibility_overlay_and_catch_up_revision(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         catch_up = (GUEST / 'factory-overlay/usr/local/lib/try-omarchy/catch-up').read_text()
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+         self.assertIn('usr/share/try-omarchy/notifications', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-notifications', finalizer)
+         self.assertIn('previous_revision < 52', catch_up)
+diff --git a/guest/tests/test_privilege_policies.py b/guest/tests/test_privilege_policies.py
+index c82a8c7..7277010 100644
+--- a/guest/tests/test_privilege_policies.py
++++ b/guest/tests/test_privilege_policies.py
+@@ -161,7 +161,7 @@ class PrivilegePoliciesTests(unittest.TestCase):
+     def test_packaging_and_compat_contract(self):
+         finalize = FINALIZE.read_text()
+         materialize = MATERIALIZE.read_text()
+-        self.assertIn('compat_revision=91', finalize)
++        self.assertIn('compat_revision=92', finalize)
+         self.assertIn('usr/share/try-omarchy/sudoers-4.6', finalize)
+         self.assertIn('usr/local/lib/try-omarchy/repair-privilege-policies', finalize)
+         self.assertTrue(REPAIR.stat().st_mode & stat.S_IXUSR)
+diff --git a/guest/tests/test_qt612_palette.py b/guest/tests/test_qt612_palette.py
+index 7bfedd9..0fe521a 100644
+--- a/guest/tests/test_qt612_palette.py
++++ b/guest/tests/test_qt612_palette.py
+@@ -170,7 +170,7 @@ class Qt612PaletteTests(unittest.TestCase):
+     def test_compatibility_delivery_runs_after_older_repairs_and_before_login(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+         self.assertIn('usr/local/lib/try-omarchy/install-qt612-palette', paths)
+         self.assertIn('usr/share/try-omarchy/qt612-palette', paths)
+         self.assertEqual(self.build_spec['upstream']['packageRelease'], 1)
+diff --git a/guest/tests/test_refresh_pacman.py b/guest/tests/test_refresh_pacman.py
+index 798c9c7..0f3302e 100644
+--- a/guest/tests/test_refresh_pacman.py
++++ b/guest/tests/test_refresh_pacman.py
+@@ -26,7 +26,7 @@ OVERLAY = GUEST / 'factory-overlay'
+ LAYER = OVERLAY / 'usr/local/lib/try-omarchy/pacman-layer'
+ CATCH_UP = OVERLAY / 'usr/local/lib/try-omarchy/catch-up'
+ PATCH = GUEST / 'patches/omarchy/refresh-pacman-guest-layer.patch'
+-UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.6.0'
++UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.6.2'
+ LEGACY = GUEST / 'tests/fixtures/omarchy-4.5.0'
+ 
+ # Omarchy 4.5.0's default/pacman/pacman-stable.conf and mirrorlist-stable.
+@@ -98,7 +98,7 @@ def sections(config):
+ 
+ 
+ def patched(destination):
+-    """Omarchy 4.6.0's refresh and reinstall commands with the reviewed patch."""
++    """Omarchy 4.6.2's refresh and reinstall commands with the reviewed patch."""
+     (destination / 'bin').mkdir(parents=True, exist_ok=True)
+     for name in ('omarchy-refresh-pacman', 'omarchy-reinstall-pkgs'):
+         shutil.copy(UPSTREAM / 'bin' / name, destination / 'bin' / name)
+@@ -109,7 +109,7 @@ def patched(destination):
+ 
+ 
+ class BackportTests(unittest.TestCase):
+-    def test_patch_is_reviewed_against_omarchy_4_6_0(self):
++    def test_patch_is_reviewed_against_omarchy_4_6_2(self):
+         spec = json.loads((GUEST / 'spec.json').read_text())
+         entry = next(e for e in spec['authenticity']['backports'] if e['id'] == 'refresh-pacman-guest-layer')
+         self.assertEqual(entry['patch'], 'patches/omarchy/refresh-pacman-guest-layer.patch')
+@@ -174,7 +174,7 @@ class BackportTests(unittest.TestCase):
+         self.assertIn('usr/share/try-omarchy/refresh-pacman', paths)
+         self.assertIn('etc/systemd/system/try-omarchy-snapshot-sync.service', paths)
+         self.assertIn('etc/systemd/system/multi-user.target.wants/try-omarchy-snapshot-sync.service', paths)
+-        self.assertIn('compat_revision=91', finalize)
++        self.assertIn('compat_revision=92', finalize)
+         self.assertTrue(os.access(LAYER, os.X_OK))
+         configure = (GUEST / 'scripts/configure-rootfs.sh').read_text()
+         self.assertIn('install -m 0644 "$guest_dir/$mirrorlist_input" "$root/etc/pacman.d/mirrorlist"', configure)
+diff --git a/guest/tests/test_snapper_guest.py b/guest/tests/test_snapper_guest.py
+index 50c22ec..ac9d3c1 100644
+--- a/guest/tests/test_snapper_guest.py
++++ b/guest/tests/test_snapper_guest.py
+@@ -44,5 +44,5 @@ class GuestSnapperTests(unittest.TestCase):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
+         paths = finalizer.split('compat_paths=(', 1)[1].split(')', 1)[0]
+         self.assertIn(TARGET, paths)
+-        self.assertIn('compat_revision=91', finalizer)
++        self.assertIn('compat_revision=92', finalizer)
+         self.assertEqual(json.loads((GUEST / 'spec.json').read_text())['upstream']['packageRelease'], 1)
+diff --git a/guest/tests/test_terminal_bell.py b/guest/tests/test_terminal_bell.py
+index 7568157..09d2506 100644
+--- a/guest/tests/test_terminal_bell.py
++++ b/guest/tests/test_terminal_bell.py
+@@ -6,7 +6,7 @@ import subprocess
+ import unittest
+ 
+ GUEST = Path(__file__).resolve().parents[1]
+-UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua'
++UPSTREAM = GUEST / 'tests/fixtures/omarchy-4.6.2/default/hypr/looknfeel.lua'
+ 
+ 
+ def added_lua() -> str:
+diff --git a/guest/tests/test_url_schemes.py b/guest/tests/test_url_schemes.py
+index 488d411..e8923c3 100644
+--- a/guest/tests/test_url_schemes.py
++++ b/guest/tests/test_url_schemes.py
+@@ -398,7 +398,7 @@ class DeliveryTests(unittest.TestCase):
+     def test_revision_62_delivers_the_link_helper(self) -> None:
+         finalizer = (GUEST / "scripts/finalize-rootfs.sh").read_text()
+         paths = finalizer.split("compat_paths=(", 1)[1].split(")", 1)[0].split()
+-        self.assertIn("compat_revision=91", finalizer)
++        self.assertIn("compat_revision=92", finalizer)
+         self.assertIn("# Revision 62 opens links from Windows for approved URL schemes.", finalizer)
+         for path in ("usr/local/lib/try-omarchy/url-schemes", "usr/local/lib/try-omarchy/agent"):
+             self.assertIn(path, paths)
+diff --git a/guest/tests/test_windows_volume_sync.py b/guest/tests/test_windows_volume_sync.py
+index 86cf8fe..0fe42c3 100644
+--- a/guest/tests/test_windows_volume_sync.py
++++ b/guest/tests/test_windows_volume_sync.py
+@@ -285,7 +285,7 @@ class VolumeSyncTests(unittest.TestCase):
+ 
+     def test_revision_delivers_bridge_to_existing_disks(self):
+         finalize = (Path(__file__).resolve().parents[1] / "scripts/finalize-rootfs.sh").read_text()
+-        self.assertIn("compat_revision=91", finalize)
++        self.assertIn("compat_revision=92", finalize)
+         self.assertIn("usr/local/bin/omarchy-windows-audio-bridge", finalize)
+ 
+ 
+diff --git a/guest/tests/verify.py b/guest/tests/verify.py
+index 70cb7e9..b3c33cb 100755
+--- a/guest/tests/verify.py
++++ b/guest/tests/verify.py
+@@ -459,7 +459,7 @@ def main() -> None:
+         "system services run without watchdogs, which fire after Windows sleeps",
+     )
+     check(
+-        "compat_revision=91" in finalize_rootfs
++        "compat_revision=92" in finalize_rootfs
+         and "usr/local/bin/mpv" in compat_paths
+         and "usr/share/dkms/modules_to_force_install/try-omarchy" in compat_paths
+         and "usr/local/lib/try-omarchy/try-omarchy-import.pyz" in compat_paths
+-- 
+2.56.1
+
