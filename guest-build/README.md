@@ -834,8 +834,9 @@ left out: the virtual network link stays up while Windows sleeps, and the
 launcher already sends the guest the host's time.
 
 Patch 0231, with compatibility revision 92 and runtime `4.6.2-1`, moves the
-guest to Omarchy 4.6.2 (upstream `v4.6.2`, `ce72105d`). The packages, mirrorlist
-and themes list are unchanged from 4.6.1. Three of the 25 new migrations run
+guest to Omarchy 4.6.2 (upstream `v4.6.2`, `ce72105d`). The mirrorlist and
+themes list are unchanged from 4.6.1, and the package lock changes only
+`pi-coding-agent`, to 1.11.0. Three of the 25 new migrations run
 here: the pacman keyring repair, `~/.local/bin` ahead of the system commands
 over SSH, and Superwhisper's microphone setting. Nineteen are for physical
 hardware. The other three set memory limits and zram, which the launcher and the

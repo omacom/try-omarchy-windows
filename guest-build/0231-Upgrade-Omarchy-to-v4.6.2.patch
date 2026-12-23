@@ -1,10 +1,11 @@
-From fe71cdf3aaf9b923056e40aa6f77fd62de37bc7e Mon Sep 17 00:00:00 2001
+From 53fa838495fd4d522b730a39a58a0f6d95ec254e Mon Sep 17 00:00:00 2001
 From: Try Omarchy Release <actions@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 19:40:15 -0500
 Subject: [PATCH] Upgrade Omarchy to v4.6.2
 
 ---
  guest/migrations.review                       | 33 ++++++++++++++---
+ guest/packages.lock.json                      |  2 +-
  guest/patches/omarchy/virtio-nightlight.patch | 37 ++++++++++++-------
  guest/scripts/finalize-rootfs.sh              |  3 +-
  guest/scripts/materialize-omarchy.sh          |  6 ++-
@@ -37,7 +38,7 @@ Subject: [PATCH] Upgrade Omarchy to v4.6.2
  guest/tests/test_url_schemes.py               |  2 +-
  guest/tests/test_windows_volume_sync.py       |  2 +-
  guest/tests/verify.py                         |  2 +-
- 33 files changed, 100 insertions(+), 58 deletions(-)
+ 34 files changed, 101 insertions(+), 59 deletions(-)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-apply-pacman (100%)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-hyprland-animations-off (100%)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-refresh-pacman (96%)
@@ -159,6 +160,19 @@ index 6c723c8..d1d9508 100644
 +1797578202	252f682a58424ed8cd0038f9759310fd4e3064d6282a5d657f1d8735f74ec72d	hardware
 +1797591414	b26b10d68bc9370723585547617a4663cd70920e6556d9c4405934450c62cf0e	hardware
 +1797807424	941be1acfc3bd73e0c23e6eb45f2b65cc28fc8923e16edd57e7a208b20bce6d9	hardware
+diff --git a/guest/packages.lock.json b/guest/packages.lock.json
+index 80f63d2..657da4d 100644
+--- a/guest/packages.lock.json
++++ b/guest/packages.lock.json
+@@ -516,7 +516,7 @@
+     "perl-error": "0.17031-1",
+     "perl-mailtools": "2.22-3",
+     "perl-timedate": "2.35-1",
+-    "pi-coding-agent": "1.10.0-1",
++    "pi-coding-agent": "1.11.0-1",
+     "pinentry": "1.3.3-1",
+     "pipewire": "1:1.6.12-1",
+     "pipewire-alsa": "1:1.6.12-1",
 diff --git a/guest/patches/omarchy/virtio-nightlight.patch b/guest/patches/omarchy/virtio-nightlight.patch
 index 93703a0..7e567f0 100644
 --- a/guest/patches/omarchy/virtio-nightlight.patch
