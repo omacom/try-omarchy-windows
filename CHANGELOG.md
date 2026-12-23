@@ -19,6 +19,11 @@
 - **Right Alt+Tab switches to Windows:** With Omarchy focused, left Alt+Tab
   still switches windows inside Omarchy, and right Alt+Tab now opens the Windows
   task switcher, so there is an easy way out of full screen (#460).
+- **Disconnect the network from the tray:** **Disconnect network** unplugs
+  Omarchy from the network and **Reconnect network** plugs it back in, while
+  Omarchy keeps running. The shared folder, sound and camera carry on; the
+  clipboard, file drops and links between Windows and Omarchy use the same
+  connection, so they pause with it and come back by themselves (#378).
 
 ## v1.0.0 - 2026-12-19
 

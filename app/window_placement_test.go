@@ -99,6 +99,7 @@ func TestOnlyTheUsersMovesAreRemembered(t *testing.T) {
 	}{
 		{"unchanged", placed, placed, placed, false, false, true, placementKeep},
 		{"QEMU grew it while the guest boots", grown, placed, placed, false, false, true, placementRestore},
+		{"resized with the guest's network off", grown, placed, nil, false, false, true, placementKeep},
 		{"moved once the guest follows the window (Snap, tools)", grown, placed, placed, false, false, false, placementSave},
 		{"unchanged once the guest follows the window", placed, placed, placed, false, false, false, placementKeep},
 		{"the user dragged it", grown, placed, placed, true, false, true, placementSave},

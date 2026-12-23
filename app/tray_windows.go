@@ -52,6 +52,7 @@ const (
 	trayCommandRestartUpdate  = 3022
 	trayCommandInstallUpdate  = 3023
 	trayCommandDiskResume     = 3024
+	trayCommandNetwork        = 3025
 
 	nimAdd           = 0
 	nimDelete        = 2
@@ -318,6 +319,16 @@ func runTray(cfg trayLaunchConfig, ready chan<- uintptr, done chan<- struct{}) {
 			shareFlags |= mfGray
 		}
 		appendItem(shareFlags, trayCommandShare, uiText("tray.menu.share"))
+		networkFlags := uintptr(mfString)
+		if !guestNetworkSwitchable() {
+			networkFlags |= mfGray
+		}
+		networkOff := guestNetworkOff()
+		if networkOff {
+			appendItem(networkFlags, trayCommandNetwork, uiText("tray.menu.network_connect"))
+		} else {
+			appendItem(networkFlags, trayCommandNetwork, uiText("tray.menu.network_disconnect"))
+		}
 		appendItem(mfSeparator, 0, "")
 		appendItem(mfString, trayCommandSettings, uiText("tray.menu.settings"))
 		appendItem(mfString, trayCommandCameraStatus, uiText("tray.menu.camera"))
@@ -364,6 +375,8 @@ func runTray(cfg trayLaunchConfig, ready chan<- uintptr, done chan<- struct{}) {
 			}
 		case trayCommandShare:
 			openSharedFolder()
+		case trayCommandNetwork:
+			go switchGuestNetwork(networkOff)
 		case trayCommandTransfers:
 			showTrayTransfers()
 		case trayCommandDevices:

@@ -23,7 +23,7 @@ Releases are Authenticode-signed by **Brandon South** through Azure Artifact Sig
 
 After the first successful setup, Try Omarchy offers optional Start-menu and Desktop shortcuts. Start-menu installs include a separate settings shortcut. They point to a stable copy of the signed launcher in the chosen data folder, so the original download can be moved or deleted. Opening a newer downloaded release refreshes that stable copy.
 
-While Omarchy is running, the Try Omarchy tray icon can reopen its window, open the active shared folder, open Settings, create a diagnostics bundle, or request a clean shutdown.
+While Omarchy is running, the Try Omarchy tray icon can reopen its window, open the active shared folder, disconnect and reconnect its network, open Settings, create a diagnostics bundle, or request a clean shutdown.
 
 Settings can also make the primary Start-menu and Desktop shortcuts start
 Omarchy immediately. The separate Settings shortcut remains available.
@@ -244,6 +244,27 @@ command line replace the saved list for that session and do not change live. Key
 `omarchy-setup-security-sshd` inside the guest. A fresh disk (`-fresh`) gets a
 new host key, so remove the old `[127.0.0.1]:2222` entry from `known_hosts`
 if ssh complains.
+
+## Working offline
+
+**Disconnect network** in the Try Omarchy tray menu takes Omarchy off the
+network while it keeps running, as if you had unplugged a cable. Nothing inside
+Omarchy can reach the internet or your local network until you choose
+**Reconnect network**. Windows itself stays online. The item is available once
+Omarchy has finished starting.
+
+The shared folder, sound, camera and Windows Hello do not use the network and
+keep working. These use Omarchy's connection to Windows, so they pause too:
+
+- the clipboard and file drops, in both directions
+- links and files opened in the other system, and approved Windows apps
+- port forwards, including SSH
+- the Windows battery reading, and setting the clock after Windows sleeps
+- Reclaim disk space
+
+They come back by themselves within about a minute of reconnecting. A transfer
+that was under way has to be started again. Omarchy always starts connected, so
+restarting it also ends the disconnection.
 
 ## Taking your setup to a real Omarchy install
 

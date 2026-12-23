@@ -162,6 +162,21 @@ func (b *clipBridge) acceptPull(l net.Listener) {
 	}
 }
 
+// hangUp closes the guest's connection. Its clipboard bridge sees that at once
+// and keeps trying to reconnect.
+func (b *clipBridge) hangUp() {
+	b.mu.Lock()
+	conn := b.pullConn
+	cancel, outgoing := b.invalidatePreparationLocked()
+	b.pullConn = nil
+	b.lastSequenceKnown = false
+	b.mu.Unlock()
+	if conn != nil {
+		conn.Close()
+	}
+	b.cancelPreparation(cancel, outgoing)
+}
+
 // A late greeting may upgrade only the connection that sent it.
 func (b *clipBridge) finishTransferNegotiation(c net.Conn, capable bool) {
 	b.mu.Lock()

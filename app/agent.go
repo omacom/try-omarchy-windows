@@ -408,6 +408,16 @@ func (a *guestAgent) read(c net.Conn, r *bufio.Reader) {
 	c.Close()
 }
 
+// hangUp closes the guest's connection. Its agent sees that at once and keeps
+// trying to reconnect.
+func (a *guestAgent) hangUp() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.conn != nil {
+		a.conn.Close()
+	}
+}
+
 // sendTime tells the guest the host's clock. It is safe to call from any
 // goroutine and does nothing without a connected agent.
 func (a *guestAgent) sendTime(reason string) bool {
