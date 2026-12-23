@@ -1,20 +1,21 @@
-From 53fa838495fd4d522b730a39a58a0f6d95ec254e Mon Sep 17 00:00:00 2001
+From e75a97d8dcee653a688bdb91ec5539f4e538da78 Mon Sep 17 00:00:00 2001
 From: Try Omarchy Release <actions@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 19:40:15 -0500
 Subject: [PATCH] Upgrade Omarchy to v4.6.2
 
 ---
- guest/migrations.review                       | 33 ++++++++++++++---
+ guest/migrations.review                       | 33 +++++--
  guest/packages.lock.json                      |  2 +-
- guest/patches/omarchy/virtio-nightlight.patch | 37 ++++++++++++-------
+ guest/patches/omarchy/virtio-nightlight.patch | 37 +++++---
  guest/scripts/finalize-rootfs.sh              |  3 +-
- guest/scripts/materialize-omarchy.sh          |  6 ++-
- guest/spec.json                               | 26 ++++++-------
+ guest/scripts/materialize-omarchy.sh          |  6 +-
+ guest/spec.json                               | 26 +++---
  .../bin/omarchy-apply-pacman                  |  0
  .../bin/omarchy-hyprland-animations-off       |  0
- .../bin/omarchy-refresh-pacman                |  5 +++
+ .../bin/omarchy-refresh-pacman                |  5 ++
  .../bin/omarchy-reinstall-pkgs                |  0
  .../bin/omarchy-toggle-animations             |  0
+ .../bin/omarchy-toggle-nightlight             | 86 +++++++++++++++++++
  .../default/hypr/looknfeel.lua                |  0
  .../install/helpers/pacman.sh                 |  0
  .../user/first-run/enable-user-units.sh       |  0
@@ -28,22 +29,23 @@ Subject: [PATCH] Upgrade Omarchy to v4.6.2
  guest/tests/test_guest_qol.py                 |  2 +-
  guest/tests/test_kernel_headers_hold.py       |  2 +-
  guest/tests/test_live_update.py               |  2 +-
- guest/tests/test_native_nightlight.py         |  2 +-
+ guest/tests/test_native_nightlight.py         | 53 +++++++++++-
  guest/tests/test_notification_privacy.py      |  2 +-
  guest/tests/test_privilege_policies.py        |  2 +-
  guest/tests/test_qt612_palette.py             |  2 +-
- guest/tests/test_refresh_pacman.py            |  8 ++--
+ guest/tests/test_refresh_pacman.py            |  8 +-
  guest/tests/test_snapper_guest.py             |  2 +-
  guest/tests/test_terminal_bell.py             |  2 +-
  guest/tests/test_url_schemes.py               |  2 +-
  guest/tests/test_windows_volume_sync.py       |  2 +-
  guest/tests/verify.py                         |  2 +-
- 34 files changed, 101 insertions(+), 59 deletions(-)
+ 35 files changed, 238 insertions(+), 59 deletions(-)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-apply-pacman (100%)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-hyprland-animations-off (100%)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-refresh-pacman (96%)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-reinstall-pkgs (100%)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/bin/omarchy-toggle-animations (100%)
+ create mode 100755 guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-nightlight
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/default/hypr/looknfeel.lua (100%)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/install/helpers/pacman.sh (100%)
  rename guest/tests/fixtures/{omarchy-4.6.0 => omarchy-4.6.2}/install/user/first-run/enable-user-units.sh (100%)
@@ -370,6 +372,98 @@ diff --git a/guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-toggle-animations b/
 similarity index 100%
 rename from guest/tests/fixtures/omarchy-4.6.0/bin/omarchy-toggle-animations
 rename to guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-animations
+diff --git a/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-nightlight b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-nightlight
+new file mode 100755
+index 0000000..0e9218f
+--- /dev/null
++++ b/guest/tests/fixtures/omarchy-4.6.2/bin/omarchy-toggle-nightlight
+@@ -0,0 +1,86 @@
++#!/bin/bash
++
++# omarchy:summary=Toggle nightlight screen temperature
++# omarchy:args=[--status]
++# omarchy:examples=omarchy toggle nightlight
++
++ON_TEMP=4000
++OFF_TEMP=6500
++IDENTITY_TEMP=6000
++
++current_temp() {
++  local output
++
++  output=$(hyprctl hyprsunset temperature 2>/dev/null) || return
++  [[ $output =~ [0-9]+ ]] && printf '%s\n' "${BASH_REMATCH[0]}"
++}
++
++status_json() {
++  local temp enabled temp_json=null
++
++  temp=$(current_temp)
++  if [[ -n $temp ]]; then
++    temp_json=$((10#$temp))
++  fi
++  if [[ -n $temp ]] && (( temp_json < IDENTITY_TEMP )); then
++    enabled=true
++  else
++    enabled=false
++  fi
++
++  printf '{"enabled":%s,"temperature":%s}\n' "$enabled" "$temp_json"
++}
++
++if (( $# == 1 )) && [[ $1 == "-h" || $1 == "--help" ]]; then
++  echo "Usage: omarchy-toggle-nightlight [--status]"
++  exit 0
++fi
++
++if (( $# > 1 )) || { (( $# > 0 )) && [[ ${1:-} != "--status" ]]; }; then
++  echo "Usage: omarchy-toggle-nightlight [--status]" >&2
++  exit 1
++fi
++
++if [[ ${1:-} == "--status" ]]; then
++  status_json
++  exit 0
++fi
++
++# Ensure hyprsunset is running. One a few seconds old may still be booting,
++# such as one started at login, so it counts as just started too.
++STARTING=false
++if ! omarchy-runs-hyprsunset; then
++  setsid uwsm-app -- hyprsunset &
++  STARTING=true
++elif (( $(ps -o etimes= -p "$(pgrep -nx hyprsunset)" 2>/dev/null || echo 0) < 3 )); then
++  STARTING=true
++fi
++
++# Query the current temperature
++CURRENT_TEMP=$(current_temp)
++
++if [[ -n $CURRENT_TEMP ]] && (( CURRENT_TEMP < IDENTITY_TEMP )); then
++  TARGET_TEMP=$OFF_TEMP
++else
++  TARGET_TEMP=$ON_TEMP
++fi
++
++# A freshly-started hyprsunset applies its default temperature at the end of
++# its boot, overriding anything set before then — so resend until it sticks. One
++# that has finished starting applies it at once, so it needs no wait.
++for _ in {1..10}; do
++  hyprctl hyprsunset temperature $TARGET_TEMP >/dev/null 2>&1
++  if [[ $STARTING == "false" && $(current_temp) == "$TARGET_TEMP" ]]; then
++    break
++  fi
++  sleep 0.2
++  [[ $(current_temp) == "$TARGET_TEMP" ]] && break
++done
++
++# Even 6500K tints the screen, so off also resets to the identity matrix;
++# hyprsunset keeps reporting 6500K, which --status reads as off
++if (( TARGET_TEMP == OFF_TEMP )); then
++  hyprctl hyprsunset identity >/dev/null 2>&1
++fi
++
++omarchy-shell -q nightlight refresh
 diff --git a/guest/tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua b/guest/tests/fixtures/omarchy-4.6.2/default/hypr/looknfeel.lua
 similarity index 100%
 rename from guest/tests/fixtures/omarchy-4.6.0/default/hypr/looknfeel.lua
@@ -519,10 +613,72 @@ index 83b02d0..f3f82d0 100644
              self.assertIn(path, finalizer)
          pre = (GUEST / 'factory-overlay/etc/pacman.d/hooks/00-try-omarchy-live-update.hook').read_text()
 diff --git a/guest/tests/test_native_nightlight.py b/guest/tests/test_native_nightlight.py
-index bcd045a..7454024 100644
+index bcd045a..f368e07 100644
 --- a/guest/tests/test_native_nightlight.py
 +++ b/guest/tests/test_native_nightlight.py
-@@ -214,5 +214,5 @@ class PersistentNightlightTests(unittest.TestCase):
+@@ -1,5 +1,6 @@
+ """Exercise the VM night-light state transitions across the Hyprland IPC boundary."""
+ 
++import hashlib
+ import json
+ import importlib.util
+ import os
+@@ -209,10 +210,60 @@ class PersistentNightlightTests(unittest.TestCase):
+                            env=dict(os.environ, PATH=f'{commands}:{os.environ["PATH"]}', TEST_CMDLINE=f'root=/dev/vda {token} quiet', TEST_LOG=str(log)), check=True, capture_output=True)
+             self.assertEqual('native' in log.read_text(), native)
+ 
++    def test_shipped_patch_checks_arguments_before_either_backend(self):
++        name = 'bin/omarchy-toggle-nightlight'
++        stage = self.root / 'shipped'
++        (stage / 'bin').mkdir(parents=True)
++        shutil.copy2(GUEST / 'tests/fixtures/omarchy-4.6.2' / name, stage / name)
++        subprocess.run(['git', 'apply', '--no-index', f'--include={name}',
++                        str(GUEST / 'patches/omarchy/virtio-nightlight.patch')], cwd=stage, check=True)
++        targets = [target for backport in json.loads((GUEST / 'spec.json').read_text())['authenticity']['backports']
++                   if backport['id'] == 'virtio-nightlight' for target in backport['targets'] if target['path'] == name]
++        self.assertEqual([target['afterSha256'] for target in targets],
++                         [hashlib.sha256((stage / name).read_bytes()).hexdigest()])
++        commands = self.root / 'bin'
++        commands.mkdir()
++        log = self.root / 'calls'
++        for command, body in {
++            'cat': 'printf "%s\\n" "$TEST_CMDLINE"',
++            'omarchy-native-nightlight': 'echo "native $*" >> "$TEST_LOG"',
++            'hyprctl': 'echo "hardware $*" >> "$TEST_LOG"; echo 4000',
++            'omarchy-runs-hyprsunset': 'exit 0', 'pgrep': 'echo 1', 'ps': 'echo 60', 'sleep': 'exit 0',
++            'omarchy-shell': 'exit 0', 'notify-send': 'exit 0',
++        }.items():
++            (commands / command).write_text('#!/bin/sh\n' + body + '\n')
++            (commands / command).chmod(0o755)
++
++        def run(token, *arguments):
++            log.write_text('')
++            result = subprocess.run(['bash', str(stage / name), *arguments], text=True, capture_output=True,
++                                    env=dict(os.environ, PATH=f'{commands}:{os.environ["PATH"]}',
++                                             TEST_CMDLINE=f'root=/dev/vda {token}', TEST_LOG=str(log)))
++            return result, log.read_text().splitlines()
++
++        for arguments in ([], ['--status'], ['--temperature', '4000'], ['--temperature', '6500']):
++            result, calls = run('omarchy.qemu=1', *arguments)
++            self.assertEqual((result.returncode, calls), (0, ['native ' + ' '.join(arguments)]), arguments)
++            result, calls = run('quiet', *arguments)
++            self.assertEqual(result.returncode, 0, result.stderr)
++            self.assertTrue(calls and all(call.startswith('hardware hyprsunset') for call in calls), calls)
++            if arguments[:1] == ['--temperature']:
++                self.assertIn('hardware hyprsunset temperature ' + arguments[1], calls)
++        for token in ('omarchy.qemu=1', 'quiet'):
++            for help_flag in ('-h', '--help'):
++                result, calls = run(token, help_flag)
++                self.assertEqual((result.returncode, calls), (0, []))
++                self.assertIn('--temperature 4000|6500', result.stdout)
++            for arguments in (['bogus'], ['--status', 'x'], ['--temperature'], ['--temperature', '5000'],
++                              ['--temperature', '4000', 'x']):
++                result, calls = run(token, *arguments)
++                self.assertEqual((result.returncode, calls), (1, []), arguments)
++                self.assertIn('Usage:', result.stderr)
++
+     def test_delivery_revision_and_runtime_ownership(self):
+         finalizer = (GUEST / 'scripts/finalize-rootfs.sh').read_text()
          catch_up = (self.overlay / 'usr/local/lib/try-omarchy/catch-up').read_text()
          for path in ['usr/local/bin/omarchy-native-nightlight', 'usr/local/share/try-omarchy/nightlight.frag', 'usr/local/lib/try-omarchy/install-nightlight', 'usr/share/try-omarchy/nightlight']:
              self.assertIn(path, finalizer)
