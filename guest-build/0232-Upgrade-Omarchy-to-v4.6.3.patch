@@ -1,0 +1,31 @@
+From 70833217f28d338930177943e6d41b9c1f05ad17 Mon Sep 17 00:00:00 2001
+From: Try Omarchy Release <actions@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:07:15 +0000
+Subject: [PATCH] Upgrade Omarchy to v4.6.3
+
+---
+ guest/spec.json | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/guest/spec.json b/guest/spec.json
+index 4888df4..b591078 100644
+--- a/guest/spec.json
++++ b/guest/spec.json
+@@ -23,10 +23,10 @@
+   },
+   "upstream": {
+     "repository": "https://github.com/omacom/omarchy",
+-    "commit": "ce72105dcd52e2708d291c824a55683700d11928",
+-    "tree": "664bf150b64448132fc51eae5ce44183b305de5d",
+-    "treeSha256": "11d4cf759cf518c37a9a05c7ea38f9cd0e086f432a0d3f76f285d43190ef7fda",
+-    "version": "4.6.2",
++    "commit": "470ba00c2fc246eaa5903863d9a81c48225687e1",
++    "tree": "103844d093c8f514d461715e56e5b7c827a38d0c",
++    "treeSha256": "8982ef01fd67f3595b308df11208d73b513b8e5b301ad94621f9279d4bb0836d",
++    "version": "4.6.3",
+     "versionFile": "4.0.0.alpha",
+     "channel": "stable",
+     "license": "MIT",
+-- 
+2.56.1
+
