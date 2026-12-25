@@ -848,3 +848,10 @@ Windows owns the network. The night light backport shares upstream's new
 argument check, so `--temperature` still works and `--help` prints usage. The
 notification, night light and `omarchy refresh pacman` backports have new
 digests.
+
+Patch 0232, with compatibility revision 93 and runtime `4.6.3-1`, moves the
+guest to Omarchy 4.6.3 (upstream `v4.6.3`, `470ba00c`). The package lock, the
+mirrorlist and every backport digest are unchanged from 4.6.2. Both new
+migrations turn Wi-Fi power save off on physical radios (Qualcomm QCC2072 and
+Intel BE211), so they do not run here. The Hermes setup and removal commands
+come over as upstream ships them.
