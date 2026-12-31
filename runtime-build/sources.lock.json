@@ -149,6 +149,10 @@
       {
         "file": "patches/qemu/0035-draw-a-guest-rounded-to-its-display-scale-unscaled.patch",
         "sha256": "bec928fbb663bf74518e923fa3b0e5c658377f4f2efffcf4d7d15e1bec2d8017"
+      },
+      {
+        "file": "patches/qemu/0036-skip-sdl-mouse-grab-for-absolute-pointers.patch",
+        "sha256": "f210cf77ce0dc73c8bee20dd425aaced87eb0b018c452240f9a3d2389188f817"
       }
     ]
   },

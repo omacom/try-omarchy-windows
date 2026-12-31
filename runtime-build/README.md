@@ -410,3 +410,16 @@ A full screen size rounded like that and arriving late does not grow a window
 that has already left full screen.
 Pointer position and cursor size go by the drawn part. `test-sdl-scanout.py`
 and `test-sdl-fullscreen-window.py` cover it.
+
+`0036-skip-sdl-mouse-grab-for-absolute-pointers.patch` stops QEMU from
+setting SDL's mouse grab while an absolute pointer such as `virtio-tablet`
+is active (#470). Leaving `SDL_WINDOW_MOUSE_GRABBED` set while the launcher
+clears or widens Win32 `ClipCursor` made SDL's 3-second
+`WIN_UpdateClipCursorForWindows` watchdog re-apply `ClipCursor(&clientRect)`
+whenever the VM window still held focus, snapping a pointer that had moved
+outside the VM window (or onto another monitor) back to its edge. QEMU now
+uses `SDL_SetWindowMouseGrab` and `SDL_SetWindowKeyboardGrab` separately,
+keeps mouse grab off for absolute pointers, clears any boot-time relative
+mouse grab across all consoles when the tablet attaches, and preserves
+mouse grab for relative pointers. `test-sdl-mouse-grab.py` and
+`test-sdl-cursor.py` cover it.

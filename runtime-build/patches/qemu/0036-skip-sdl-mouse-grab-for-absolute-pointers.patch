@@ -1,0 +1,80 @@
+diff --git a/ui/sdl2.c b/ui/sdl2.c
+index 39493ec..bf50719 100644
+--- a/ui/sdl2.c
++++ b/ui/sdl2.c
+@@ -543,6 +543,39 @@ static void sdl_cursor_focus(void)
+     SDL_ShowCursor(SDL_ENABLE);
+ }
+ 
++/*
++ * Absolute pointers (such as virtio-tablet) do not need SDL's mouse grab.
++ * Leaving SDL_WINDOW_MOUSE_GRABBED set on Windows makes SDL's 3-second
++ * WIN_UpdateClipCursorForWindows watchdog re-apply ClipCursor(&clientRect)
++ * even after the launcher clears or widens the clip, snapping a pointer
++ * that moved outside the VM window back inside it.
++ */
++static void sdl_set_window_grab(struct sdl2_console *scon, SDL_bool grabbed)
++{
++    bool absolute = qemu_input_is_absolute(scon->dcl.con) || absolute_enabled;
++    SDL_bool grab_kbd =
++        grabbed && SDL_GetHintBoolean(SDL_HINT_GRAB_KEYBOARD, SDL_FALSE)
++            ? SDL_TRUE : SDL_FALSE;
++
++    if (!scon->real_window) {
++        return;
++    }
++    SDL_SetWindowMouseGrab(scon->real_window,
++                           grabbed && !absolute ? SDL_TRUE : SDL_FALSE);
++    SDL_SetWindowKeyboardGrab(scon->real_window, grab_kbd);
++}
++
++static void sdl_sync_mouse_grab(SDL_bool grabbed)
++{
++    for (int i = 0; i < sdl2_num_outputs; i++) {
++        SDL_Window *win = sdl2_console[i].real_window;
++        if (win && (!grabbed ||
++                    (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS))) {
++            SDL_SetWindowMouseGrab(win, grabbed);
++        }
++    }
++}
++
+ static void sdl_grab_start(struct sdl2_console *scon)
+ {
+     QemuConsole *con = scon ? scon->dcl.con : NULL;
+@@ -558,7 +591,7 @@ static void sdl_grab_start(struct sdl2_console *scon)
+     if (!(SDL_GetWindowFlags(scon->real_window) & SDL_WINDOW_INPUT_FOCUS)) {
+         return;
+     }
+-    SDL_SetWindowGrab(scon->real_window, SDL_TRUE);
++    sdl_set_window_grab(scon, SDL_TRUE);
+     gui_grab = 1;
+     sdl_show_cursor(scon);
+     if (scon->guest_cursor && scon->guest_sprite &&
+@@ -570,7 +603,7 @@ static void sdl_grab_start(struct sdl2_console *scon)
+ 
+ static void sdl_grab_end(struct sdl2_console *scon)
+ {
+-    SDL_SetWindowGrab(scon->real_window, SDL_FALSE);
++    sdl_set_window_grab(scon, SDL_FALSE);
+     gui_grab = 0;
+     sdl_show_cursor(scon);
+     sdl_update_caption(scon);
+@@ -607,13 +640,16 @@ static void sdl_apply_pending_mouse_mode(struct sdl2_console *scon)
+         if (!absolute_enabled) {
+             absolute_enabled = 1;
+             SDL_SetRelativeMouseMode(SDL_FALSE);
++            sdl_sync_mouse_grab(SDL_FALSE);
+             absolute_mouse_grab(scon);
+         }
+     } else if (absolute_enabled) {
++        absolute_enabled = 0;
+         if (!gui_fullscreen) {
+             sdl_grab_end(scon);
++        } else if (gui_grab) {
++            sdl_sync_mouse_grab(SDL_TRUE);
+         }
+-        absolute_enabled = 0;
+     }
+ }
+ 
