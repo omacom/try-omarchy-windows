@@ -33,6 +33,8 @@ harness = r'''
 #define SDL_FALSE 0
 #define SDL_ENABLE 1
 #define SDL_DISABLE 0
+#define SDL_HINT_GRAB_KEYBOARD "SDL_GRAB_KEYBOARD"
+typedef int SDL_bool;
 #define SDL_WINDOW_INPUT_FOCUS 1
 #define SDL_WINDOW_FULLSCREEN_DESKTOP 2
 #define SDL_WINDOW_FULLSCREEN 0x10
@@ -109,7 +111,10 @@ static SDL_Cursor *SDL_CreateColorCursor(SDL_Surface *s,int x,int y) {
  ((uint32_t *)s->pixels)[0],((uint32_t *)s->pixels)[s->w*s->h-1]}; return c;
 }
 static int SDL_GetWindowFlags(SDL_Window *w) {return w->flags;}
-static void SDL_SetWindowGrab(SDL_Window *w,int grab) {}
+static SDL_bool SDL_GetHintBoolean(const char *name, SDL_bool fallback) {return fallback;}
+static int mouse_grabbed;
+static void SDL_SetWindowMouseGrab(SDL_Window *w,SDL_bool grab) {mouse_grabbed=grab;}
+static void SDL_SetWindowKeyboardGrab(SDL_Window *w,SDL_bool grab) {}
 static void SDL_WarpMouseInWindow(SDL_Window *w,int x,int y) {assert(w==focus);warps++;}
 static void SDL_GetMouseState(int *x,int *y) {*x=*y=50;}
 static void sdl_update_caption(struct sdl2_console *s) {}
@@ -187,13 +192,13 @@ int main(void) {
  focus=NULL;event(0,SDL_WINDOWEVENT_LEAVE);assert(visible && current==&arrow && !relative);
  focus=&windows[2];event(2,SDL_WINDOWEVENT_ENTER);assert(visible && current==&arrow);
  puts("ok - other head cannot overwrite state, focus selects head, leave and text use native arrow");
- focus=&windows[0];sdl_grab_end(&consoles[0]);assert(visible && current==first);
- sdl_grab_start(&consoles[0]);assert(visible && gui_grab);
+ focus=&windows[0];sdl_grab_end(&consoles[0]);assert(visible && current==first && !mouse_grabbed);
+ sdl_grab_start(&consoles[0]);assert(visible && gui_grab && !mouse_grabbed);
  sdl_mouse_warp(&consoles[0].dcl,0,0,false);sdl_grab_end(&consoles[0]);assert(!visible);
  sdl_mouse_warp(&consoles[0].dcl,0,0,true);
- qcon[0].absolute=false;sdl_grab_start(&consoles[0]);assert(visible && warps==1 && !relative);
+ qcon[0].absolute=false;sdl_grab_start(&consoles[0]);assert(visible && warps==1 && !relative && mouse_grabbed);
  sdl_mouse_warp(&consoles[0].dcl,0,0,false);assert(!visible && relative);
- sdl_grab_end(&consoles[0]);assert(visible && current==&arrow && !relative);
+ sdl_grab_end(&consoles[0]);assert(visible && current==&arrow && !relative && !mouse_grabbed);
  qcon[0].absolute=true;sdl_mouse_warp(&consoles[0].dcl,0,0,true);
  puts("ok - grab and release preserve absolute cursor policy and relative mode");
  toggle_full_screen(&consoles[0]);assert(current->w==128 && current->h==128 && current->hot_x==6);
